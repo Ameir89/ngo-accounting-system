@@ -1,4 +1,4 @@
-// frontend/src/contexts/AuthContext.jsx - Enhanced with better error handling
+// frontend/src/contexts/AuthContext.jsx - Complete Fix
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { authService } from '../services/auth';
 
@@ -18,14 +18,13 @@ export const AuthProvider = ({ children }) => {
   const [isInitialized, setIsInitialized] = useState(false);
   const [error, setError] = useState(null);
   
-  // Use refs to prevent infinite loops and unnecessary re-renders
+  // Use refs to prevent infinite loops
   const initializationRef = useRef(false);
   const autoLogoutCleanupRef = useRef(null);
   const refreshIntervalRef = useRef(null);
 
-  // Memoized auth check function
-  const checkAuth = useCallback(async () => {
-    // Prevent multiple initialization attempts
+  // Simple auth check function without useCallback to avoid dependencies issues
+  const checkAuth = async () => {
     if (initializationRef.current) {
       return;
     }
@@ -34,23 +33,19 @@ export const AuthProvider = ({ children }) => {
     try {
       setError(null);
       
-      // Check if user is authenticated with valid token
       if (authService.isAuthenticated()) {
         const currentUser = authService.getCurrentUser();
         const isTokenValid = authService.isTokenValid();
         
         if (currentUser && isTokenValid) {
-          // Try to refresh user data silently
           try {
             const refreshedUser = await authService.refreshUserData();
             setUser(refreshedUser || currentUser);
           } catch (refreshError) {
             console.warn('Failed to refresh user data, using cached user:', refreshError);
-            // Use cached user data if refresh fails (non-critical error)
             setUser(currentUser);
           }
         } else {
-          // Invalid token or user data
           console.warn('Invalid authentication state, clearing session');
           authService.clearSession();
           setUser(null);
@@ -62,7 +57,6 @@ export const AuthProvider = ({ children }) => {
       console.error('Auth check failed:', error);
       setError(error.message);
       
-      // Only logout if there was a real authentication error
       if (error.response?.status === 401) {
         authService.clearSession();
       }
@@ -71,70 +65,65 @@ export const AuthProvider = ({ children }) => {
       setLoading(false);
       setIsInitialized(true);
     }
-  }, []); // Empty dependency array is correct here
+  };
 
   // Initialize authentication state
   useEffect(() => {
     if (!isInitialized) {
       checkAuth();
     }
-  }, [checkAuth, isInitialized]);
+  }, [isInitialized]);
 
-  // Setup auto-logout and refresh intervals
+  // Setup monitoring after initialization
   useEffect(() => {
-    if (isInitialized && user) {
-      try {
-        // FIXED: Check if setupAutoLogout exists before calling it
-        if (authService.setupAutoLogout && typeof authService.setupAutoLogout === 'function') {
-          autoLogoutCleanupRef.current = authService.setupAutoLogout(30); // 30 minutes
-        } else {
-          console.warn('⚠️ setupAutoLogout method not available in authService');
-        }
+    if (!isInitialized || !user) return;
 
-        // Setup periodic token validation (every 5 minutes)
-        refreshIntervalRef.current = setInterval(() => {
-          try {
-            if (authService.isAuthenticated() && authService.isTokenValid()) {
-              // Token is still valid, optionally refresh user data
-              authService.refreshUserData().catch(error => {
-                console.warn('Background user data refresh failed:', error);
-                if (error.response?.status === 401) {
-                  handleLogout('token_expired');
-                }
-              });
-            } else {
-              // Token is invalid, logout user
-              handleLogout('token_invalid');
-            }
-          } catch (error) {
-            console.warn('Token validation error:', error);
-          }
-        }, 5 * 60 * 1000); // 5 minutes
-
-        return () => {
-          // Cleanup
-          try {
-            if (autoLogoutCleanupRef.current && typeof autoLogoutCleanupRef.current === 'function') {
-              autoLogoutCleanupRef.current();
-              autoLogoutCleanupRef.current = null;
-            }
-          } catch (error) {
-            console.warn('Error during auto-logout cleanup:', error);
-          }
-          
-          if (refreshIntervalRef.current) {
-            clearInterval(refreshIntervalRef.current);
-            refreshIntervalRef.current = null;
-          }
-        };
-      } catch (error) {
-        console.error('Error setting up auth monitoring:', error);
-        setError('Failed to setup authentication monitoring');
+    try {
+      // Setup auto-logout with a simpler approach
+      if (authService.setupAutoLogout) {
+        autoLogoutCleanupRef.current = authService.setupAutoLogout(30);
       }
-    }
-  }, [isInitialized, user]);
 
-  // Enhanced login function
+      // Setup periodic validation
+      refreshIntervalRef.current = setInterval(() => {
+        try {
+          if (authService.isAuthenticated() && authService.isTokenValid()) {
+            authService.refreshUserData().catch(error => {
+              console.warn('Background refresh failed:', error);
+              if (error.response?.status === 401) {
+                handleLogout('token_expired');
+              }
+            });
+          } else {
+            handleLogout('token_invalid');
+          }
+        } catch (error) {
+          console.warn('Token validation error:', error);
+        }
+      }, 5 * 60 * 1000);
+
+      return () => {
+        if (autoLogoutCleanupRef.current) {
+          try {
+            autoLogoutCleanupRef.current();
+            autoLogoutCleanupRef.current = null;
+          } catch (error) {
+            console.warn('Error during cleanup:', error);
+          }
+        }
+        
+        if (refreshIntervalRef.current) {
+          clearInterval(refreshIntervalRef.current);
+          refreshIntervalRef.current = null;
+        }
+      };
+    } catch (error) {
+      console.error('Error setting up auth monitoring:', error);
+      setError('Failed to setup authentication monitoring');
+    }
+  }, [isInitialized, user]); // Simple dependencies
+
+  // Login function
   const login = useCallback(async (credentials) => {
     try {
       setLoading(true);
@@ -154,20 +143,20 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // Enhanced logout function
+  // Logout function
   const handleLogout = useCallback(async (reason = 'user_initiated') => {
     try {
       setLoading(true);
       setError(null);
       
-      // Cleanup intervals
-      try {
-        if (autoLogoutCleanupRef.current && typeof autoLogoutCleanupRef.current === 'function') {
+      // Cleanup
+      if (autoLogoutCleanupRef.current) {
+        try {
           autoLogoutCleanupRef.current();
           autoLogoutCleanupRef.current = null;
+        } catch (error) {
+          console.warn('Error during logout cleanup:', error);
         }
-      } catch (error) {
-        console.warn('Error during logout cleanup:', error);
       }
       
       if (refreshIntervalRef.current) {
@@ -179,7 +168,6 @@ export const AuthProvider = ({ children }) => {
       setUser(null);
     } catch (error) {
       console.error('Logout error:', error);
-      // Force clear state even if logout fails
       setUser(null);
     } finally {
       setLoading(false);
@@ -212,7 +200,7 @@ export const AuthProvider = ({ children }) => {
     }
   }, [user]);
 
-  // Change password function
+  // Other auth functions with simple implementations
   const changePassword = useCallback(async (passwordData) => {
     try {
       setError(null);
@@ -225,7 +213,6 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // Request password reset function
   const requestPasswordReset = useCallback(async (email) => {
     try {
       setError(null);
@@ -238,7 +225,6 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // Reset password function
   const resetPassword = useCallback(async (resetData) => {
     try {
       setError(null);
@@ -251,7 +237,6 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // Get security events function
   const getSecurityEvents = useCallback((limit = 50) => {
     try {
       return authService.getSecurityEvents ? authService.getSecurityEvents(limit) : [];
@@ -261,7 +246,6 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  // Refresh user data function
   const refreshUserData = useCallback(async () => {
     try {
       setError(null);
@@ -275,7 +259,6 @@ export const AuthProvider = ({ children }) => {
       console.error('Failed to refresh user data:', error);
       setError(error.message);
       
-      // If auth error, logout user
       if (error.response?.status === 401) {
         await handleLogout('auth_failed');
       }
@@ -284,7 +267,7 @@ export const AuthProvider = ({ children }) => {
     }
   }, [handleLogout]);
 
-  // Memoize the context value to prevent unnecessary re-renders
+  // Memoize context value
   const contextValue = useMemo(() => ({
     // State
     user,
@@ -335,11 +318,11 @@ export const AuthProvider = ({ children }) => {
   );
 };
 
-// Enhanced useAuth hook with additional utilities
+// Simple useAuth hook
 export const useAuth = () => {
   const context = useAuthContext();
   
-  // Additional derived values
+  // Additional derived values with useMemo to prevent recalculation
   const isAdmin = useMemo(() => {
     return context.user?.role_name === 'Administrator';
   }, [context.user]);
@@ -366,12 +349,12 @@ export const useAuth = () => {
     return context.user?.role_name || 'Guest';
   }, [context.user]);
 
-  return {
+  return useMemo(() => ({
     ...context,
     isAdmin,
     userDisplayName,
     userRole,
-  };
+  }), [context, isAdmin, userDisplayName, userRole]);
 };
 
 // Permission-based component wrapper

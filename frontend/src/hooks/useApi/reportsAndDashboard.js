@@ -1,7 +1,7 @@
 // frontend/src/hooks/useApi/reportsAndDashboard.js - Dashboard and reports hooks
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiService } from "../../services/api";
-import { handleMutationError, createOptimisticUpdate } from "./core";
+import { createOptimisticUpdate, handleMutationError } from "./core";
 
 // ===== DASHBOARD HOOKS =====
 export const useDashboardData = (params = {}) => {
