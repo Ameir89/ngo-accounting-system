@@ -141,6 +141,20 @@ def create_journal_entry():
         if not account:
             return jsonify({'message': f'Account {line_data["account_id"]} not found'}), 400
         
+        #convert empty string to None for optional foregin keys
+        cost_center_id = line_data.get('cost_center_id')
+        if cost_center_id == '' or cost_center_id is None:
+            cost_center_id = None
+        else:
+            cost_center_id = int(cost_center_id)
+
+        project_id = line_data.get('project_id')
+        if project == '' or project_id is None:
+            project_id = None
+        else:
+            project_id = int(project_id)
+
+             
         line = JournalEntryLine(
             journal_entry_id=journal_entry.id,
             account_id=line_data['account_id'],
