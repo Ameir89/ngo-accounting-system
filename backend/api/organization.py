@@ -3,6 +3,7 @@ from flask import Blueprint, request, jsonify, g
 from flask_jwt_extended import jwt_required
 from datetime import datetime, date, timedelta
 from decimal import Decimal
+from sqlalchemy import text
 from models import db, OrganizationSettings, Currency
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
@@ -536,7 +537,7 @@ def get_system_health():
     """Get system health status"""
     try:
         # Test database connection
-        db.session.execute('SELECT 1')
+        db.session.execute(text('SELECT 1'))
         database_status = 'healthy'
         database_error = None
     except Exception as e:

@@ -13,53 +13,75 @@ import { useState } from "react";
 import SupplierForm from "../components/Forms/SupplierForm";
 import Modal from "../components/UI/Modal";
 import { useLanguage } from "../contexts/LanguageContext";
-import { useCreateSupplier, useSuppliers } from "../hooks/useApi/";
+import { useAuth } from "../contexts/AuthContext";
+import {
+  useCreateSupplier,
+  useDeleteSupplier,
+  useSuppliers,
+  useUpdateSupplier,
+} from "../hooks/useApi/other";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 
 const Suppliers = () => {
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState(null);
 
-  const { t, formatDate } = useLanguage();
+  const { t, formatCurrency, formatDate } = useLanguage();
+  const { hasPermission } = useAuth();
+  const canCreate = hasPermission("supplier_create");
+  const canUpdate = hasPermission("supplier_update");
+  const canDelete = hasPermission("supplier_delete");
 
-  const {
-    data: suppliersData,
-    isLoading,
-    error,
-  } = useSuppliers({
-    search: searchTerm,
-    status: statusFilter,
-    page: currentPage,
-    per_page: 20,
-  });
+  const params = { page: currentPage, per_page: 20 };
+  if (searchTerm) params.search = searchTerm;
+
+  const { data: suppliersData, isLoading, error } = useSuppliers(params);
 
   const createSupplierMutation = useCreateSupplier();
+  const updateSupplierMutation = useUpdateSupplier();
+  const deleteSupplierMutation = useDeleteSupplier();
 
+  // GET /suppliers returns { suppliers, pagination }; each supplier nests
+  // contact_info, business_info and statistics.
   const suppliers = suppliersData?.suppliers || [];
   const pagination = suppliersData?.pagination || {};
-
-  const statusOptions = [
-    { value: "", label: "All Statuses" },
-    { value: "active", label: t("active") },
-    { value: "inactive", label: t("inactive") },
-  ];
 
   const getStatusColor = (isActive) => {
     return isActive ? "badge-success" : "badge-warning";
   };
 
-  const handleCreateSupplier = async (supplierData) => {
+  const handleSubmitSupplier = async (supplierData) => {
     try {
-      await createSupplierMutation.mutateAsync(supplierData);
+      if (editingSupplier) {
+        await updateSupplierMutation.mutateAsync({
+          id: editingSupplier.id,
+          data: supplierData,
+        });
+      } else {
+        await createSupplierMutation.mutateAsync(supplierData);
+      }
       setShowForm(false);
       setEditingSupplier(null);
     } catch (error) {
-      // Error is handled by the mutation
+      // The API layer already shows the error toast
+    }
+  };
+
+  const handleDeleteSupplier = async (supplier) => {
+    if (
+      !window.confirm(
+        `Deactivate supplier "${supplier.name}"? Suppliers with pending orders or invoices cannot be deleted.`
+      )
+    )
+      return;
+    try {
+      await deleteSupplierMutation.mutateAsync(supplier.id);
+    } catch (error) {
+      // The API layer already shows the error toast
     }
   };
 
@@ -75,7 +97,6 @@ const Suppliers = () => {
 
   const clearFilters = () => {
     setSearchTerm("");
-    setStatusFilter("");
     setCurrentPage(1);
   };
 
@@ -113,25 +134,27 @@ const Suppliers = () => {
             Manage your organization's suppliers and vendors
           </p>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          <button
-            onClick={() => {
-              setEditingSupplier(null);
-              setShowForm(true);
-            }}
-            className="btn-primary"
-          >
-            <Plus className="h-4 w-4 mr-2" />
-            {t("Add Supplier")}
-          </button>
-        </div>
+        {canCreate && (
+          <div className="mt-4 flex md:mt-0 md:ml-4">
+            <button
+              onClick={() => {
+                setEditingSupplier(null);
+                setShowForm(true);
+              }}
+              className="btn-primary"
+            >
+              <Plus className="h-4 w-4 mr-2" />
+              {t("Add Supplier")}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filters */}
       <div className="card">
         <div className="card-body">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                 {t("search")}
               </label>
@@ -144,26 +167,12 @@ const Suppliers = () => {
                   className="form-input pl-10"
                   placeholder="Search suppliers..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                {t("status")}
-              </label>
-              <select
-                className="form-select mt-1"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-              >
-                {statusOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div className="flex items-end">
@@ -184,7 +193,7 @@ const Suppliers = () => {
                 <th className="table-header">Supplier</th>
                 <th className="table-header">Contact Info</th>
                 <th className="table-header">Payment Terms</th>
-                <th className="table-header">Tax Number</th>
+                <th className="table-header">Purchases</th>
                 <th className="table-header">{t("status")}</th>
                 <th className="table-header">Added</th>
                 <th className="table-header">{t("actions")}</th>
@@ -216,9 +225,12 @@ const Suppliers = () => {
                               {supplier.name_ar}
                             </div>
                           )}
-                          {supplier.contact_person && (
+                          <div className="text-xs text-gray-400">
+                            {supplier.supplier_number}
+                          </div>
+                          {supplier.contact_info?.contact_person && (
                             <div className="text-sm text-gray-500 dark:text-gray-400">
-                              Contact: {supplier.contact_person}
+                              Contact: {supplier.contact_info.contact_person}
                             </div>
                           )}
                         </div>
@@ -226,25 +238,33 @@ const Suppliers = () => {
                     </td>
                     <td className="table-cell">
                       <div className="space-y-1">
-                        {supplier.email && (
+                        {supplier.contact_info?.email && (
                           <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
                             <Mail className="h-4 w-4 mr-1" />
-                            {supplier.email}
+                            {supplier.contact_info.email}
                           </div>
                         )}
-                        {supplier.phone && (
+                        {supplier.contact_info?.phone && (
                           <div className="flex items-center text-sm text-gray-500 dark:text-gray-400">
                             <Phone className="h-4 w-4 mr-1" />
-                            {supplier.phone}
+                            {supplier.contact_info.phone}
                           </div>
                         )}
                       </div>
                     </td>
                     <td className="table-cell text-gray-500 dark:text-gray-400">
-                      {supplier.payment_terms || "-"}
+                      {supplier.business_info?.payment_terms || "-"}
                     </td>
-                    <td className="table-cell text-gray-500 dark:text-gray-400">
-                      {supplier.tax_number || "-"}
+                    <td className="table-cell">
+                      <div className="text-sm text-gray-900 dark:text-white">
+                        {formatCurrency(supplier.statistics?.total_purchases || 0)}
+                      </div>
+                      {supplier.statistics?.outstanding_balance > 0 && (
+                        <div className="text-xs text-red-600">
+                          Outstanding:{" "}
+                          {formatCurrency(supplier.statistics.outstanding_balance)}
+                        </div>
+                      )}
                     </td>
                     <td className="table-cell">
                       <span
@@ -267,19 +287,25 @@ const Suppliers = () => {
                         >
                           <Eye className="h-4 w-4" />
                         </button>
-                        <button
-                          onClick={() => handleEditSupplier(supplier)}
-                          className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
-                          title="Edit Supplier"
-                        >
-                          <Edit className="h-4 w-4" />
-                        </button>
-                        <button
-                          className="text-red-600 hover:text-red-900 dark:text-red-400"
-                          title="Delete Supplier"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canUpdate && (
+                          <button
+                            onClick={() => handleEditSupplier(supplier)}
+                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
+                            title="Edit Supplier"
+                          >
+                            <Edit className="h-4 w-4" />
+                          </button>
+                        )}
+                        {canDelete && supplier.is_active && (
+                          <button
+                            onClick={() => handleDeleteSupplier(supplier)}
+                            disabled={deleteSupplierMutation.isLoading}
+                            className="text-red-600 hover:text-red-900 dark:text-red-400"
+                            title="Delete Supplier"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -368,12 +394,15 @@ const Suppliers = () => {
         size="lg"
       >
         <SupplierForm
-          onSubmit={handleCreateSupplier}
+          key={editingSupplier?.id || "new"}
+          onSubmit={handleSubmitSupplier}
           onCancel={() => {
             setShowForm(false);
             setEditingSupplier(null);
           }}
-          loading={createSupplierMutation.isLoading}
+          loading={
+            createSupplierMutation.isLoading || updateSupplierMutation.isLoading
+          }
           editData={editingSupplier}
         />
       </Modal>
@@ -389,10 +418,14 @@ const Suppliers = () => {
           <SupplierDetailsView
             supplier={selectedSupplier}
             onClose={() => setShowDetails(false)}
-            onEdit={() => {
-              setShowDetails(false);
-              handleEditSupplier(selectedSupplier);
-            }}
+            onEdit={
+              canUpdate
+                ? () => {
+                    setShowDetails(false);
+                    handleEditSupplier(selectedSupplier);
+                  }
+                : null
+            }
           />
         )}
       </Modal>
@@ -400,9 +433,13 @@ const Suppliers = () => {
   );
 };
 
-// Supplier Details Component
+// Supplier Details Component (fields from GET /suppliers: contact_info,
+// business_info and statistics are nested)
 const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
-  const { formatDate } = useLanguage();
+  const { formatCurrency, formatDate } = useLanguage();
+  const contact = supplier.contact_info || {};
+  const business = supplier.business_info || {};
+  const stats = supplier.statistics || {};
 
   return (
     <div className="space-y-6">
@@ -422,6 +459,7 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
                   {supplier.name_ar}
                 </p>
               )}
+              <p className="text-sm text-gray-500">{supplier.supplier_number}</p>
               <span
                 className={`badge ${
                   supplier.is_active ? "badge-success" : "badge-warning"
@@ -431,10 +469,12 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
               </span>
             </div>
           </div>
-          <button onClick={onEdit} className="btn-secondary">
-            <Edit className="h-4 w-4 mr-2" />
-            Edit
-          </button>
+          {onEdit && (
+            <button onClick={onEdit} className="btn-secondary">
+              <Edit className="h-4 w-4 mr-2" />
+              Edit
+            </button>
+          )}
         </div>
       </div>
 
@@ -446,47 +486,47 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
             Contact Information
           </h4>
           <dl className="space-y-2">
-            {supplier.contact_person && (
+            {contact.contact_person && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">
                   Contact Person
                 </dt>
                 <dd className="text-sm text-gray-900">
-                  {supplier.contact_person}
+                  {contact.contact_person}
                 </dd>
               </div>
             )}
-            {supplier.email && (
+            {contact.email && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">Email</dt>
                 <dd className="text-sm text-gray-900">
                   <a
-                    href={`mailto:${supplier.email}`}
+                    href={`mailto:${contact.email}`}
                     className="text-indigo-600 hover:text-indigo-800"
                   >
-                    {supplier.email}
+                    {contact.email}
                   </a>
                 </dd>
               </div>
             )}
-            {supplier.phone && (
+            {contact.phone && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">Phone</dt>
                 <dd className="text-sm text-gray-900">
                   <a
-                    href={`tel:${supplier.phone}`}
+                    href={`tel:${contact.phone}`}
                     className="text-indigo-600 hover:text-indigo-800"
                   >
-                    {supplier.phone}
+                    {contact.phone}
                   </a>
                 </dd>
               </div>
             )}
-            {supplier.address && (
+            {contact.address && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">Address</dt>
                 <dd className="text-sm text-gray-900 whitespace-pre-line">
-                  {supplier.address}
+                  {contact.address}
                 </dd>
               </div>
             )}
@@ -499,31 +539,21 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
             Business Information
           </h4>
           <dl className="space-y-2">
-            {supplier.tax_number && (
+            {business.tax_number && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">
                   Tax Number
                 </dt>
-                <dd className="text-sm text-gray-900">{supplier.tax_number}</dd>
+                <dd className="text-sm text-gray-900">{business.tax_number}</dd>
               </div>
             )}
-            {supplier.payment_terms && (
+            {business.payment_terms && (
               <div>
                 <dt className="text-sm font-medium text-gray-500">
                   Payment Terms
                 </dt>
                 <dd className="text-sm text-gray-900">
-                  {supplier.payment_terms}
-                </dd>
-              </div>
-            )}
-            {supplier.bank_account && (
-              <div>
-                <dt className="text-sm font-medium text-gray-500">
-                  Bank Account
-                </dt>
-                <dd className="text-sm text-gray-900">
-                  {supplier.bank_account}
+                  {business.payment_terms}
                 </dd>
               </div>
             )}
@@ -537,28 +567,39 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
         </div>
       </div>
 
-      {/* Notes */}
-      {supplier.notes && (
-        <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-2">Notes</h4>
-          <div className="bg-gray-50 rounded-lg p-3">
-            <p className="text-sm text-gray-700 whitespace-pre-line">
-              {supplier.notes}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Transaction History Placeholder */}
+      {/* Activity statistics */}
       <div>
-        <h4 className="text-sm font-medium text-gray-900 mb-3">
-          Recent Transactions
-        </h4>
-        <div className="bg-gray-50 rounded-lg p-4 text-center text-gray-500">
-          <p>No recent transactions found</p>
-          <p className="text-xs mt-1">
-            Transaction history would be displayed here
-          </p>
+        <h4 className="text-sm font-medium text-gray-900 mb-3">Activity</h4>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="bg-gray-50 rounded-lg p-3">
+            <div className="text-xs text-gray-500">Purchase Orders</div>
+            <div className="text-lg font-semibold text-gray-900">
+              {stats.total_orders || 0}
+            </div>
+            {stats.pending_orders > 0 && (
+              <div className="text-xs text-yellow-600">
+                {stats.pending_orders} pending
+              </div>
+            )}
+          </div>
+          <div className="bg-gray-50 rounded-lg p-3">
+            <div className="text-xs text-gray-500">Invoices</div>
+            <div className="text-lg font-semibold text-gray-900">
+              {stats.total_invoices || 0}
+            </div>
+          </div>
+          <div className="bg-gray-50 rounded-lg p-3">
+            <div className="text-xs text-gray-500">Total Purchases</div>
+            <div className="text-lg font-semibold text-gray-900">
+              {formatCurrency(stats.total_purchases || 0)}
+            </div>
+          </div>
+          <div className="bg-gray-50 rounded-lg p-3">
+            <div className="text-xs text-gray-500">Outstanding Balance</div>
+            <div className="text-lg font-semibold text-gray-900">
+              {formatCurrency(stats.outstanding_balance || 0)}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -567,9 +608,11 @@ const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
-        <button onClick={onEdit} className="btn-primary">
-          Edit Supplier
-        </button>
+        {onEdit && (
+          <button onClick={onEdit} className="btn-primary">
+            Edit Supplier
+          </button>
+        )}
       </div>
     </div>
   );

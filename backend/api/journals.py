@@ -59,6 +59,13 @@ def get_journal_entries():
         page=page, per_page=per_page, error_out=False
     )
     
+    # Reversal links of the whole page in one query (reference_number = 'REV:<number>')
+    reversal_refs = [f"REV:{entry.entry_number}" for entry in entries.items]
+    reversals = {
+        reversal.reference_number: reversal
+        for reversal in JournalEntry.query.filter(JournalEntry.reference_number.in_(reversal_refs or ['']))
+    }
+
     entries_data = []
     for entry in entries.items:
         lines_data = []
@@ -92,6 +99,10 @@ def get_journal_entries():
             'created_by_name': f"{entry.created_by_user.first_name} {entry.created_by_user.last_name}",
             'created_at': entry.created_at.isoformat(),
             'posted_at': entry.posted_at.isoformat() if entry.posted_at else None,
+            'is_reversal': bool(entry.reference_number and entry.reference_number.startswith('REV:')),
+            'reversed_by': ({'id': reversals[f"REV:{entry.entry_number}"].id,
+                             'entry_number': reversals[f"REV:{entry.entry_number}"].entry_number}
+                            if f"REV:{entry.entry_number}" in reversals else None),
             'lines': lines_data
         })
     

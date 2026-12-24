@@ -1,36 +1,50 @@
 // frontend/src/pages/ChartOfAccounts.jsx
-import { Edit, Eye, Plus, Search, Trash2 } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import { useState } from "react";
 import AccountForm from "../components/Forms/AccountForm";
+import AccountsTable from "../components/Tables/AccountsTable";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 import Modal from "../components/UI/Modal";
+import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { useAccounts, useCreateAccount } from "../hooks/useApi/";
+import {
+  useAccounts,
+  useCreateAccount,
+  useDeleteAccount,
+  useUpdateAccount,
+} from "../hooks/useApi/accounts";
 
 const ChartOfAccounts = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedType, setSelectedType] = useState("");
-  const [showForm, setShowForm] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
+  const [showForm, setShowForm] = useState(false);
+  const [editingAccount, setEditingAccount] = useState(null);
+  const [viewingAccount, setViewingAccount] = useState(null);
 
-  const { t } = useLanguage();
+  const { t, formatDate } = useLanguage();
+  const { hasPermission } = useAuth();
 
+  // Backend filters: search, type, page, per_page
   const {
     data: accountsData,
     isLoading,
     error,
+    refetch,
   } = useAccounts({
-    search: searchTerm,
-    type: selectedType,
     page: currentPage,
     per_page: 20,
+    ...(searchTerm ? { search: searchTerm } : {}),
+    ...(selectedType ? { type: selectedType } : {}),
   });
 
   const createAccountMutation = useCreateAccount();
+  const updateAccountMutation = useUpdateAccount();
+  const deleteAccountMutation = useDeleteAccount();
 
   if (isLoading) return <LoadingSpinner />;
-  if (error) return <ErrorMessage message={error.message} />;
+  if (error) return <ErrorMessage message={error.message} onRetry={refetch} />;
 
   const accounts = accountsData?.accounts || [];
   const totalPages = accountsData?.pages || 1;
@@ -44,24 +58,50 @@ const ChartOfAccounts = () => {
     { value: "expense", label: t("expense") },
   ];
 
-  const getAccountTypeColor = (type) => {
-    const colors = {
-      asset: "badge-info",
-      liability: "badge-danger",
-      equity: "badge-success",
-      revenue: "badge-success",
-      expense: "badge-warning",
-    };
-    return colors[type] || "badge-info";
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingAccount(null);
   };
 
-  const handleCreateAccount = async (accountData) => {
+  const handleSubmitAccount = async (accountData) => {
     try {
-      await createAccountMutation.mutateAsync(accountData);
-      setShowForm(false);
-    } catch (error) {
-      // Error is handled by the mutation
+      if (editingAccount) {
+        await updateAccountMutation.mutateAsync({
+          id: editingAccount.id,
+          data: accountData,
+        });
+      } else {
+        await createAccountMutation.mutateAsync(accountData);
+      }
+      closeForm();
+    } catch {
+      // The api.js interceptor already reported the error; keep the form open
     }
+  };
+
+  const handleEdit = (account) => {
+    setEditingAccount(account);
+    setShowForm(true);
+  };
+
+  const handleDelete = async (account) => {
+    if (
+      !window.confirm(
+        `Deactivate account ${account.code} - ${account.name}? Accounts with sub-accounts or journal lines cannot be deleted.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteAccountMutation.mutateAsync(account.id);
+    } catch {
+      // Reported by the api.js interceptor
+    }
+  };
+
+  const withPageReset = (setter) => (e) => {
+    setter(e.target.value);
+    setCurrentPage(1);
   };
 
   return (
@@ -76,12 +116,14 @@ const ChartOfAccounts = () => {
             Manage your organization's chart of accounts
           </p>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          <button onClick={() => setShowForm(true)} className="btn-primary">
-            <Plus className="h-4 w-4 mr-2" />
-            {t("Add Account")}
-          </button>
-        </div>
+        {hasPermission("account_create") && (
+          <div className="mt-4 flex md:mt-0 md:ml-4">
+            <button onClick={() => setShowForm(true)} className="btn-primary">
+              <Plus className="h-4 w-4 mr-2" />
+              {t("Add Account")}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filters */}
@@ -101,7 +143,7 @@ const ChartOfAccounts = () => {
                   className="form-input pl-10"
                   placeholder="Search accounts..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={withPageReset(setSearchTerm)}
                 />
               </div>
             </div>
@@ -113,7 +155,7 @@ const ChartOfAccounts = () => {
               <select
                 className="form-select mt-1"
                 value={selectedType}
-                onChange={(e) => setSelectedType(e.target.value)}
+                onChange={withPageReset(setSelectedType)}
               >
                 {accountTypes.map((type) => (
                   <option key={type.value} value={type.value}>
@@ -128,6 +170,7 @@ const ChartOfAccounts = () => {
                 onClick={() => {
                   setSearchTerm("");
                   setSelectedType("");
+                  setCurrentPage(1);
                 }}
                 className="btn-secondary"
               >
@@ -140,79 +183,12 @@ const ChartOfAccounts = () => {
 
       {/* Accounts Table */}
       <div className="card">
-        <div className="overflow-x-auto">
-          <table className="table">
-            <thead className="bg-gray-50 dark:bg-gray-700">
-              <tr>
-                <th className="table-header">{t("code")}</th>
-                <th className="table-header">{t("name")}</th>
-                <th className="table-header">{t("type")}</th>
-                <th className="table-header">Parent Account</th>
-                <th className="table-header">Level</th>
-                <th className="table-header">Status</th>
-                <th className="table-header">{t("actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-              {accounts.map((account) => (
-                <tr key={account.id}>
-                  <td className="table-cell font-medium text-gray-900 dark:text-white">
-                    {account.code}
-                  </td>
-                  <td className="table-cell">
-                    <div>
-                      <div className="text-sm font-medium text-gray-900 dark:text-white">
-                        {account.name}
-                      </div>
-                      {account.name_ar && (
-                        <div className="text-sm text-gray-500 dark:text-gray-400">
-                          {account.name_ar}
-                        </div>
-                      )}
-                    </div>
-                  </td>
-                  <td className="table-cell">
-                    <span
-                      className={`badge ${getAccountTypeColor(
-                        account.account_type
-                      )}`}
-                    >
-                      {t(account.account_type)}
-                    </span>
-                  </td>
-                  <td className="table-cell text-gray-500 dark:text-gray-400">
-                    {account.parent_name || "-"}
-                  </td>
-                  <td className="table-cell text-gray-500 dark:text-gray-400">
-                    {account.level}
-                  </td>
-                  <td className="table-cell">
-                    <span
-                      className={`badge ${
-                        account.is_active ? "badge-success" : "badge-danger"
-                      }`}
-                    >
-                      {account.is_active ? t("active") : t("inactive")}
-                    </span>
-                  </td>
-                  <td className="table-cell">
-                    <div className="flex items-center space-x-2">
-                      <button className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400">
-                        <Eye className="h-4 w-4" />
-                      </button>
-                      <button className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400">
-                        <Edit className="h-4 w-4" />
-                      </button>
-                      <button className="text-red-600 hover:text-red-900 dark:text-red-400">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <AccountsTable
+          accounts={accounts}
+          onView={setViewingAccount}
+          onEdit={hasPermission("account_update") ? handleEdit : undefined}
+          onDelete={hasPermission("account_delete") ? handleDelete : undefined}
+        />
 
         {/* Pagination */}
         {totalPages > 1 && (
@@ -268,14 +244,70 @@ const ChartOfAccounts = () => {
       {/* Account Form Modal */}
       <Modal
         isOpen={showForm}
-        onClose={() => setShowForm(false)}
-        title="Add New Account"
+        onClose={closeForm}
+        title={editingAccount ? `Edit Account ${editingAccount.code}` : "Add New Account"}
       >
         <AccountForm
-          onSubmit={handleCreateAccount}
-          onCancel={() => setShowForm(false)}
-          loading={createAccountMutation.isLoading}
+          key={editingAccount?.id || "new"}
+          editData={editingAccount}
+          onSubmit={handleSubmitAccount}
+          onCancel={closeForm}
+          loading={createAccountMutation.isLoading || updateAccountMutation.isLoading}
         />
+      </Modal>
+
+      {/* Account Details Modal */}
+      <Modal
+        isOpen={!!viewingAccount}
+        onClose={() => setViewingAccount(null)}
+        title={`Account ${viewingAccount?.code || ""}`}
+      >
+        {viewingAccount && (
+          <dl className="grid grid-cols-2 gap-4 text-sm">
+            <div>
+              <dt className="font-medium text-gray-500">{t("code")}</dt>
+              <dd className="text-gray-900 dark:text-white">{viewingAccount.code}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">{t("type")}</dt>
+              <dd className="text-gray-900 dark:text-white">{t(viewingAccount.account_type)}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">{t("name")}</dt>
+              <dd className="text-gray-900 dark:text-white">{viewingAccount.name}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">{t("name")} (AR)</dt>
+              <dd className="text-gray-900 dark:text-white" dir="rtl">{viewingAccount.name_ar || "-"}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Parent Account</dt>
+              <dd className="text-gray-900 dark:text-white">{viewingAccount.parent_name || "-"}</dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Level / Sub-accounts</dt>
+              <dd className="text-gray-900 dark:text-white">
+                {viewingAccount.level} / {viewingAccount.children_count}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Status</dt>
+              <dd className="text-gray-900 dark:text-white">
+                {viewingAccount.is_active ? t("active") : t("inactive")}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Created</dt>
+              <dd className="text-gray-900 dark:text-white">
+                {viewingAccount.created_at ? formatDate(viewingAccount.created_at) : "-"}
+              </dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="font-medium text-gray-500">{t("description")}</dt>
+              <dd className="text-gray-900 dark:text-white">{viewingAccount.description || "-"}</dd>
+            </div>
+          </dl>
+        )}
       </Modal>
     </div>
   );

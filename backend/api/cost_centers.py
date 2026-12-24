@@ -8,6 +8,32 @@ from services.audit_service import log_audit_trail
 
 cost_centers_bp = Blueprint('cost_centers', __name__)
 
+def _serialize_cost_center(cost_center):
+    active_projects_count = Project.query.filter_by(
+        cost_center_id=cost_center.id,
+        is_active=True
+    ).count()
+    return {
+        'id': cost_center.id,
+        'code': cost_center.code,
+        'name': cost_center.name,
+        'name_ar': cost_center.name_ar,
+        'description': cost_center.description,
+        'active_projects_count': active_projects_count,
+        'is_active': cost_center.is_active,
+        'created_at': cost_center.created_at.isoformat() if cost_center.created_at else None
+    }
+
+
+@cost_centers_bp.route('/<int:cost_center_id>', methods=['GET'])
+@check_permission('cost_center_read')
+def get_cost_center(cost_center_id):
+    cost_center = db.session.get(CostCenter, cost_center_id)
+    if cost_center is None:
+        return jsonify({'message': 'Cost center not found'}), 404
+    return jsonify(_serialize_cost_center(cost_center))
+
+
 @cost_centers_bp.route('', methods=['GET'])
 @check_permission('cost_center_read')
 def get_cost_centers():
@@ -34,24 +60,7 @@ def get_cost_centers():
         page=page, per_page=per_page, error_out=False
     )
     
-    cost_centers_data = []
-    for cost_center in cost_centers.items:
-        # Count active projects
-        active_projects_count = Project.query.filter_by(
-            cost_center_id=cost_center.id, 
-            is_active=True
-        ).count()
-        
-        cost_centers_data.append({
-            'id': cost_center.id,
-            'code': cost_center.code,
-            'name': cost_center.name,
-            'name_ar': cost_center.name_ar,
-            'description': cost_center.description,
-            'active_projects_count': active_projects_count,
-            'is_active': cost_center.is_active,
-            'created_at': cost_center.created_at.isoformat()
-        })
+    cost_centers_data = [_serialize_cost_center(cc) for cc in cost_centers.items]
     
     return jsonify({
         'cost_centers': cost_centers_data,

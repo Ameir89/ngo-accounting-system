@@ -6,6 +6,7 @@ from sqlalchemy import or_, func, and_
 from datetime import datetime, date, timedelta
 from models import db, User, Role, AuditLog
 from utils.decorators import check_permission
+from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from utils.validators import validate_email, validate_password
 from services.audit_service import log_audit_trail
@@ -15,6 +16,13 @@ import secrets
 import json
 
 users_bp = Blueprint('users', __name__)
+
+
+def _is_user_admin(user):
+    """Full administrators ('*') and roles granted user_admin may manage other
+    users' roles, status and passwords."""
+    permissions = json.loads(user.role.permissions or '[]') if user and user.role else []
+    return '*' in permissions or 'user_admin' in permissions
 validator = RequestValidator()
 
 @users_bp.route('', methods=['GET'])
@@ -51,7 +59,7 @@ def get_users():
         query = query.filter(User.role_id == role_id)
     
     if is_active is not None:
-        query = query.filter(User.is_active == is_active)
+        query = query.filter(User.is_active == parse_bool(is_active))
     
     users = query.order_by(User.first_name, User.last_name).paginate(
         page=page, per_page=per_page, error_out=False
@@ -312,7 +320,7 @@ def update_user(user_id):
     current_user = g.current_user
     
     # Security check: users can only update their own profile unless they're admin
-    if user.id != current_user.id and not ('*' in json.loads(current_user.role.permissions or '[]')):
+    if user.id != current_user.id and not _is_user_admin(current_user):
         return jsonify({'message': 'Insufficient permissions to update this user'}), 403
     
     old_values = {
@@ -368,7 +376,7 @@ def update_user(user_id):
         user.language = data['language']
     
     # Admin-only updates
-    is_admin = '*' in json.loads(current_user.role.permissions or '[]')
+    is_admin = _is_user_admin(current_user)
     
     if 'role_id' in data and is_admin:
         role = Role.query.get(data['role_id'])
@@ -431,7 +439,7 @@ def change_user_password(user_id):
     data = request.get_json()
     
     # Security check: users can only change their own password unless they're admin
-    is_admin = '*' in json.loads(current_user.role.permissions or '[]')
+    is_admin = _is_user_admin(current_user)
     if user.id != current_user.id and not is_admin:
         return jsonify({'message': 'Insufficient permissions to change this user\'s password'}), 403
     
@@ -534,7 +542,7 @@ def get_user_activity(user_id):
     current_user = g.current_user
     
     # Security check: users can only view their own activity unless they're admin
-    is_admin = '*' in json.loads(current_user.role.permissions or '[]')
+    is_admin = _is_user_admin(current_user)
     if user.id != current_user.id and not is_admin:
         return jsonify({'message': 'Insufficient permissions to view this user\'s activity'}), 403
     

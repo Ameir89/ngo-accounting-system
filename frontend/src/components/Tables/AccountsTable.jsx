@@ -40,7 +40,7 @@ const AccountsTable = ({
             <th className="table-header">{t('name')}</th>
             <th className="table-header">{t('type')}</th>
             <th className="table-header">Parent Account</th>
-            <th className="table-header">Balance</th>
+            <th className="table-header">Level</th>
             <th className="table-header">Status</th>
             <th className="table-header">{t('actions')}</th>
           </tr>
@@ -72,8 +72,8 @@ const AccountsTable = ({
                 <td className="table-cell text-gray-500 dark:text-gray-400">
                   {account.parent_name || '-'}
                 </td>
-                <td className="table-cell font-medium text-gray-900 dark:text-white">
-                  {account.balance ? `$${account.balance.toLocaleString()}` : '$0.00'}
+                <td className="table-cell text-gray-500 dark:text-gray-400">
+                  {account.level}
                 </td>
                 <td className="table-cell">
                   <span className={`badge ${account.is_active ? 'badge-success' : 'badge-danger'}`}>
@@ -100,7 +100,7 @@ const AccountsTable = ({
                         <Edit className="h-4 w-4" />
                       </button>
                     )}
-                    {onDelete && (
+                    {onDelete && account.is_active && (
                       <button 
                         onClick={() => onDelete(account)}
                         className="text-red-600 hover:text-red-900 dark:text-red-400"

@@ -7,7 +7,7 @@ privilege:
 
 - Administrator      everything ('*'), including users and system settings.
 - Financial Manager  runs finance end to end: posts and reverses entries,
-                     manages budgets, grants, donors, suppliers, payments
+                     manages and approves budgets (not one they submitted), grants, donors, suppliers, payments
                      and assets. No user or system administration.
 - Accountant         prepares transactions (journal drafts, supplier
                      invoices) and reads what is needed for that. Cannot
@@ -25,8 +25,8 @@ PERMISSION_GROUPS = {
     'account': ['account_read', 'account_create', 'account_update', 'account_delete'],
     'journal': ['journal_read', 'journal_create', 'journal_update', 'journal_delete', 'journal_post'],
     'cost_center': ['cost_center_read', 'cost_center_create', 'cost_center_update', 'cost_center_delete'],
-    'project': ['project_read', 'project_create'],
-    'budget': ['budget_read', 'budget_create'],
+    'project': ['project_read', 'project_create', 'project_update', 'project_delete'],
+    'budget': ['budget_read', 'budget_create', 'budget_update', 'budget_delete', 'budget_approve'],
     'donor': ['donor_read', 'donor_create', 'donor_update', 'donor_delete'],
     'grant': ['grant_read', 'grant_create', 'grant_update', 'grant_delete'],
     'currency': ['currency_read', 'currency_create', 'currency_update'],
@@ -51,7 +51,8 @@ _FINANCE_WRITE = [
     'account_create', 'account_update', 'account_delete',
     'journal_create', 'journal_update', 'journal_delete', 'journal_post',
     'cost_center_create', 'cost_center_update', 'cost_center_delete',
-    'project_create', 'budget_create',
+    'project_create', 'project_update', 'project_delete',
+    'budget_create', 'budget_update', 'budget_delete', 'budget_approve',
     'donor_create', 'donor_update', 'donor_delete',
     'grant_create', 'grant_update', 'grant_delete',
     'currency_create', 'currency_update',

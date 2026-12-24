@@ -392,9 +392,21 @@ class Budget(db.Model):
     total_budget = Column(Numeric(15, 2), default=0)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Workflow: draft -> submitted -> approved (or back to draft when rejected).
+    # Only drafts can be edited or deleted.
+    status = Column(String(20), nullable=False, default='draft', server_default='draft')
+    created_by = Column(Integer, ForeignKey('users.id'))
+    submitted_by = Column(Integer, ForeignKey('users.id'))
+    submitted_at = Column(DateTime)
+    approved_by = Column(Integer, ForeignKey('users.id'))
+    approved_at = Column(DateTime)
+    review_notes = Column(Text)
     
     # Relationships
     project = relationship("Project", back_populates="budgets")
+    creator = relationship("User", foreign_keys=[created_by])
+    submitter = relationship("User", foreign_keys=[submitted_by])
+    approver = relationship("User", foreign_keys=[approved_by])
     lines = relationship("BudgetLine", back_populates="budget", cascade="all, delete-orphan")
 
 class BudgetLine(db.Model):

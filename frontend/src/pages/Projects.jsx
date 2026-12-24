@@ -2,87 +2,133 @@
 import {
   BarChart3,
   CheckCircle,
-  Clock,
   Edit,
   Eye,
   FolderOpen,
   Plus,
   Search,
   Target,
-  Users,
+  Trash2,
+  TrendingDown,
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
-import toast from "react-hot-toast";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 import Modal from "../components/UI/Modal";
+import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
+import { useCostCenters } from "../hooks/useApi/other";
 import {
   useCreateProject,
   useDeleteProject,
+  useProject,
+  useProjectExpenses,
   useProjects,
   useUpdateProject,
-  useCostCenters,
-} from "../hooks/useApi/";
+} from "../hooks/useApi/projects";
+
+const PER_PAGE = 20;
+
+// Status is computed by the backend: inactive, completed (past end date) or active
+const STATUS_BADGES = {
+  active: "badge-success",
+  completed: "badge-info",
+  inactive: "badge-gray",
+};
+const STATUS_ICONS = {
+  active: Target,
+  completed: CheckCircle,
+  inactive: XCircle,
+};
+
+const useDateFormatter = () => {
+  const { formatDate } = useLanguage();
+  return (value) => (value ? formatDate(value) : "-");
+};
+
+const utilizationColor = (percent) =>
+  percent >= 90 ? "bg-red-500" : percent >= 75 ? "bg-yellow-500" : "bg-green-500";
 
 const Projects = () => {
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [costCenterFilter, setCostCenterFilter] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [showForm, setShowForm] = useState(false);
-  const [selectedProject, setSelectedProject] = useState(null);
-  const [showDetails, setShowDetails] = useState(false);
   const [editingProject, setEditingProject] = useState(null);
+  const [detailsProjectId, setDetailsProjectId] = useState(null);
+  const [deleteConflict, setDeleteConflict] = useState(null); // { project, references, message }
 
   const { t, formatCurrency } = useLanguage();
+  const { hasPermission } = useAuth();
+  const can = {
+    create: hasPermission("project_create"),
+    update: hasPermission("project_update"),
+    delete: hasPermission("project_delete"),
+  };
 
-  const {
-    data: projectsData,
-    isLoading,
-    error,
-    refetch,
-  } = useProjects({
-    search: searchTerm,
-    status: statusFilter,
-    page: currentPage,
-    per_page: 20,
-  });
+  const listParams = { page: currentPage, per_page: PER_PAGE };
+  if (searchTerm) listParams.search = searchTerm;
+  if (costCenterFilter) listParams.cost_center_id = costCenterFilter;
 
-  const createProjectMutation = useCreateProject();
-  const updateProjectMutation = useUpdateProject();
+  const { data: projectsData, isLoading, error, refetch } = useProjects(listParams);
+  // Summary figures across projects (first 100)
+  const { data: summaryData } = useProjects({ per_page: 100 });
+  const { data: costCentersData } = useCostCenters({ per_page: 100 });
+
   const deleteProjectMutation = useDeleteProject();
+  const updateProjectMutation = useUpdateProject();
 
   const projects = projectsData?.projects || [];
-  const pagination = projectsData?.pagination || {};
+  const costCenters = costCentersData?.cost_centers || [];
+  const summaryProjects = summaryData?.projects || [];
+  const summary = {
+    total: summaryData?.total ?? summaryProjects.length,
+    active: summaryProjects.filter((p) => p.status === "active").length,
+    budget: summaryProjects.reduce((sum, p) => sum + (p.budget_amount || 0), 0),
+    expenses: summaryProjects.reduce((sum, p) => sum + (p.total_expenses || 0), 0),
+  };
 
-  const statusOptions = [
-    { value: "", label: "All Statuses" },
-    { value: "planning", label: "Planning" },
-    { value: "active", label: "Active" },
-    { value: "on_hold", label: "On Hold" },
-    { value: "completed", label: "Completed" },
-    { value: "cancelled", label: "Cancelled" },
-  ];
-
-  const handleSubmit = async (projectData) => {
+  const handleDelete = async (project) => {
+    if (!window.confirm(`Delete project "${project.name}"?`)) return;
     try {
-      if (editingProject) {
-        await updateProjectMutation.mutateAsync({
-          id: editingProject.id,
-          data: projectData,
+      await deleteProjectMutation.mutateAsync(project.id);
+      if (detailsProjectId === project.id) setDetailsProjectId(null);
+    } catch (err) {
+      // The API layer already shows the message; for a project in use
+      // offer to deactivate it instead.
+      if (err?.response?.status === 409) {
+        setDetailsProjectId(null);
+        setDeleteConflict({
+          project,
+          message: err.response.data?.message,
+          references: err.response.data?.references || {},
         });
-        toast.success("Project updated successfully");
-      } else {
-        await createProjectMutation.mutateAsync(projectData);
-        toast.success("Project created successfully");
       }
-      setShowForm(false);
-      setEditingProject(null);
-      refetch();
-    } catch (error) {
-      toast.error(error.message || "Operation failed");
     }
+  };
+
+  const handleDeactivate = async () => {
+    try {
+      await updateProjectMutation.mutateAsync({
+        id: deleteConflict.project.id,
+        data: { is_active: false },
+      });
+      setDeleteConflict(null);
+    } catch {
+      // reported by the API layer
+    }
+  };
+
+  const openEdit = (project) => {
+    setDetailsProjectId(null);
+    setEditingProject(project);
+    setShowForm(true);
+  };
+
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingProject(null);
   };
 
   if (isLoading) return <LoadingSpinner message="Loading projects..." />;
@@ -94,58 +140,60 @@ const Projects = () => {
       <div className="md:flex md:items-center md:justify-between">
         <div className="flex-1 min-w-0">
           <h2 className="text-2xl font-bold leading-7 text-gray-900 dark:text-white sm:text-3xl sm:truncate">
-            Project Management
+            {t("projects", "Projects")}
           </h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Manage projects, track budgets, and monitor progress
+            Manage projects, track budgets and monitor spending
           </p>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          <button
-            onClick={() => {
-              setEditingProject(null);
-              setShowForm(true);
-            }}
-            className="btn-primary"
-          >
-            <Plus className="h-4 w-4 mr-2" />
-            New Project
-          </button>
-        </div>
+        {can.create && (
+          <div className="mt-4 flex md:mt-0 md:ml-4">
+            <button
+              onClick={() => {
+                setEditingProject(null);
+                setShowForm(true);
+              }}
+              className="btn-primary"
+            >
+              <Plus className="h-4 w-4 mr-2" />
+              New Project
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
           title="Total Projects"
-          value="24"
+          value={summary.total}
           icon={FolderOpen}
           color="bg-blue-500"
         />
         <SummaryCard
           title="Active Projects"
-          value="18"
+          value={summary.active}
           icon={Target}
           color="bg-green-500"
         />
         <SummaryCard
           title="Total Budget"
-          value={formatCurrency(2450000)}
+          value={formatCurrency(summary.budget)}
           icon={BarChart3}
           color="bg-purple-500"
         />
         <SummaryCard
-          title="On Schedule"
-          value="15"
-          icon={CheckCircle}
-          color="bg-emerald-500"
+          title="Total Expenses"
+          value={formatCurrency(summary.expenses)}
+          icon={TrendingDown}
+          color="bg-orange-500"
         />
       </div>
 
       {/* Filters */}
       <div className="card">
         <div className="card-body">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                 Search
@@ -157,39 +205,34 @@ const Projects = () => {
                 <input
                   type="text"
                   className="form-input pl-10"
-                  placeholder="Search projects..."
+                  placeholder="Search by name, code or description..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
                 />
               </div>
             </div>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Status
+                Cost Center
               </label>
               <select
                 className="form-select mt-1"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                value={costCenterFilter}
+                onChange={(e) => {
+                  setCostCenterFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
               >
-                {statusOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
+                <option value="">All Cost Centers</option>
+                {costCenters.map((center) => (
+                  <option key={center.id} value={center.id}>
+                    {center.code} - {center.name}
                   </option>
                 ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                Priority
-              </label>
-              <select className="form-select mt-1">
-                <option value="">All Priorities</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
               </select>
             </div>
 
@@ -197,7 +240,8 @@ const Projects = () => {
               <button
                 onClick={() => {
                   setSearchTerm("");
-                  setStatusFilter("");
+                  setCostCenterFilter("");
+                  setCurrentPage(1);
                 }}
                 className="btn-secondary"
               >
@@ -209,58 +253,124 @@ const Projects = () => {
       </div>
 
       {/* Projects Grid */}
-      <ProjectsGrid
-        projects={projects}
-        onView={(project) => {
-          setSelectedProject(project);
-          setShowDetails(true);
-        }}
-        onEdit={(project) => {
-          setEditingProject(project);
-          setShowForm(true);
-        }}
-      />
+      {projects.length === 0 ? (
+        <div className="card">
+          <div className="card-body text-center py-12">
+            <FolderOpen className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+            <p className="text-gray-500 dark:text-gray-400">No projects found</p>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {projects.map((project) => (
+            <ProjectCard
+              key={project.id}
+              project={project}
+              can={can}
+              onView={() => setDetailsProjectId(project.id)}
+              onEdit={() => openEdit(project)}
+              onDelete={() => handleDelete(project)}
+            />
+          ))}
+        </div>
+      )}
+
+      {projectsData?.pages > 1 && (
+        <div className="flex items-center justify-between">
+          <p className="text-sm text-gray-700 dark:text-gray-300">
+            Page {currentPage} of {projectsData.pages} ({projectsData.total} projects)
+          </p>
+          <div className="flex space-x-2">
+            <button
+              onClick={() => setCurrentPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              className="btn-secondary"
+            >
+              Previous
+            </button>
+            <button
+              onClick={() => setCurrentPage(currentPage + 1)}
+              disabled={currentPage >= projectsData.pages}
+              className="btn-secondary"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Form Modal */}
       <Modal
         isOpen={showForm}
-        onClose={() => {
-          setShowForm(false);
-          setEditingProject(null);
-        }}
+        onClose={closeForm}
         title={editingProject ? "Edit Project" : "Create New Project"}
         size="xl"
       >
-        <ProjectForm
-          onSubmit={handleSubmit}
-          onCancel={() => {
-            setShowForm(false);
-            setEditingProject(null);
-          }}
-          loading={
-            createProjectMutation.isLoading || updateProjectMutation.isLoading
-          }
-          editData={editingProject}
-        />
+        {showForm && (
+          <ProjectForm
+            key={editingProject?.id || "new"}
+            editData={editingProject}
+            costCenters={costCenters}
+            onDone={closeForm}
+          />
+        )}
       </Modal>
 
       {/* Details Modal */}
       <Modal
-        isOpen={showDetails}
-        onClose={() => setShowDetails(false)}
-        title={`Project Details - ${selectedProject?.name || ""}`}
+        isOpen={!!detailsProjectId}
+        onClose={() => setDetailsProjectId(null)}
+        title="Project Details"
         size="xl"
       >
-        {selectedProject && (
+        {detailsProjectId && (
           <ProjectDetails
-            project={selectedProject}
-            onClose={() => setShowDetails(false)}
-            onEdit={() => {
-              setShowDetails(false);
-              setEditingProject(selectedProject);
-              setShowForm(true);
-            }}
+            projectId={detailsProjectId}
+            can={can}
+            onClose={() => setDetailsProjectId(null)}
+            onEdit={openEdit}
+            onDelete={handleDelete}
           />
+        )}
+      </Modal>
+
+      {/* Delete conflict: project is referenced */}
+      <Modal
+        isOpen={!!deleteConflict}
+        onClose={() => setDeleteConflict(null)}
+        title="Project cannot be deleted"
+        size="md"
+      >
+        {deleteConflict && (
+          <div className="space-y-4">
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              {deleteConflict.message ||
+                "Project is in use and cannot be deleted; deactivate it instead"}
+            </p>
+            <ul className="text-sm text-gray-600 dark:text-gray-400 list-disc pl-5">
+              {Object.entries(deleteConflict.references)
+                .filter(([, count]) => count > 0)
+                .map(([name, count]) => (
+                  <li key={name}>
+                    {count} {name.replace(/_/g, " ")}
+                  </li>
+                ))}
+            </ul>
+            <div className="flex justify-end space-x-3">
+              <button onClick={() => setDeleteConflict(null)} className="btn-secondary">
+                Close
+              </button>
+              {can.update && deleteConflict.project.is_active && (
+                <button
+                  onClick={handleDeactivate}
+                  disabled={updateProjectMutation.isLoading}
+                  className="btn-primary"
+                >
+                  {updateProjectMutation.isLoading ? "Saving..." : "Deactivate Project"}
+                </button>
+              )}
+            </div>
+          </div>
         )}
       </Modal>
     </div>
@@ -282,7 +392,7 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
             <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
               {title}
             </dt>
-            <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
+            <dd className="text-2xl font-semibold text-gray-900 dark:text-white break-words">
               {value}
             </dd>
           </dl>
@@ -292,70 +402,21 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
   </div>
 );
 
-// Projects Grid Component
-const ProjectsGrid = ({ projects, onView, onEdit }) => {
-  if (projects.length === 0) {
-    return (
-      <div className="card">
-        <div className="card-body text-center py-12">
-          <FolderOpen className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-          <p className="text-gray-500 dark:text-gray-400">No projects found</p>
-        </div>
-      </div>
-    );
-  }
-
+const StatusBadge = ({ status }) => {
+  const StatusIcon = STATUS_ICONS[status] || Target;
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-      {projects.map((project) => (
-        <ProjectCard
-          key={project.id}
-          project={project}
-          onView={onView}
-          onEdit={onEdit}
-        />
-      ))}
-    </div>
+    <span className={`badge ${STATUS_BADGES[status] || "badge-info"} flex items-center capitalize`}>
+      <StatusIcon className="h-3 w-3 mr-1" />
+      {status}
+    </span>
   );
 };
 
 // Project Card Component
-const ProjectCard = ({ project, onView, onEdit }) => {
-  const { formatCurrency, formatDate } = useLanguage();
-
-  const getStatusColor = (status) => {
-    const colors = {
-      planning: "badge-warning",
-      active: "badge-success",
-      on_hold: "badge-warning",
-      completed: "badge-info",
-      cancelled: "badge-danger",
-    };
-    return colors[status] || "badge-info";
-  };
-
-  const getStatusIcon = (status) => {
-    const icons = {
-      planning: Clock,
-      active: Target,
-      on_hold: Clock,
-      completed: CheckCircle,
-      cancelled: XCircle,
-    };
-    return icons[status] || Clock;
-  };
-
-  const getPriorityColor = (priority) => {
-    const colors = {
-      high: "text-red-600",
-      medium: "text-yellow-600",
-      low: "text-green-600",
-    };
-    return colors[priority] || "text-gray-600";
-  };
-
-  const StatusIcon = getStatusIcon(project.status);
-  const budgetUsed = (project.used_budget / project.total_budget) * 100;
+const ProjectCard = ({ project, can, onView, onEdit, onDelete }) => {
+  const { formatCurrency } = useLanguage();
+  const fmtDate = useDateFormatter();
+  const budgetUsed = project.budget_utilization || 0;
 
   return (
     <div className="card hover:shadow-md transition-shadow duration-200">
@@ -366,20 +427,9 @@ const ProjectCard = ({ project, onView, onEdit }) => {
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white line-clamp-1">
               {project.name}
             </h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              {project.code}
-            </p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{project.code}</p>
           </div>
-          <div className="flex items-center space-x-2">
-            <span
-              className={`badge ${getStatusColor(
-                project.status
-              )} flex items-center`}
-            >
-              <StatusIcon className="h-3 w-3 mr-1" />
-              {project.status.replace("_", " ")}
-            </span>
-          </div>
+          <StatusBadge status={project.status} />
         </div>
 
         {/* Description */}
@@ -387,99 +437,61 @@ const ProjectCard = ({ project, onView, onEdit }) => {
           {project.description || "No description available"}
         </p>
 
-        {/* Progress */}
-        <div className="mb-4">
-          <div className="flex items-center justify-between text-sm mb-1">
-            <span className="text-gray-700 dark:text-gray-300">Progress</span>
-            <span className="font-medium">{project.progress || 0}%</span>
-          </div>
-          <div className="w-full bg-gray-200 rounded-full h-2">
-            <div
-              className="bg-blue-500 h-2 rounded-full"
-              style={{ width: `${project.progress || 0}%` }}
-            ></div>
-          </div>
-        </div>
-
         {/* Budget */}
         <div className="mb-4">
           <div className="flex items-center justify-between text-sm mb-1">
-            <span className="text-gray-700 dark:text-gray-300">
-              Budget Used
+            <span className="text-gray-700 dark:text-gray-300">Budget Used</span>
+            <span className="font-medium">
+              {project.budget_amount > 0 ? `${budgetUsed.toFixed(1)}%` : "No budget"}
             </span>
-            <span className="font-medium">{budgetUsed.toFixed(1)}%</span>
           </div>
           <div className="w-full bg-gray-200 rounded-full h-2">
             <div
-              className={`h-2 rounded-full ${
-                budgetUsed >= 90
-                  ? "bg-red-500"
-                  : budgetUsed >= 75
-                  ? "bg-yellow-500"
-                  : "bg-green-500"
-              }`}
+              className={`h-2 rounded-full ${utilizationColor(budgetUsed)}`}
               style={{ width: `${Math.min(budgetUsed, 100)}%` }}
             ></div>
           </div>
           <div className="flex justify-between text-xs text-gray-500 mt-1">
-            <span>{formatCurrency(project.used_budget || 0)}</span>
-            <span>{formatCurrency(project.total_budget || 0)}</span>
+            <span>{formatCurrency(project.total_expenses || 0)}</span>
+            <span>{formatCurrency(project.budget_amount || 0)}</span>
           </div>
         </div>
 
         {/* Metadata */}
         <div className="space-y-2 mb-4">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-gray-500">Start Date</span>
+            <span className="text-gray-500">Cost Center</span>
             <span className="text-gray-900 dark:text-white">
-              {formatDate(project.start_date)}
+              {project.cost_center_name || "-"}
             </span>
+          </div>
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-gray-500">Start Date</span>
+            <span className="text-gray-900 dark:text-white">{fmtDate(project.start_date)}</span>
           </div>
           <div className="flex items-center justify-between text-sm">
             <span className="text-gray-500">End Date</span>
-            <span className="text-gray-900 dark:text-white">
-              {formatDate(project.end_date)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-gray-500">Priority</span>
-            <span
-              className={`font-medium capitalize ${getPriorityColor(
-                project.priority
-              )}`}
-            >
-              {project.priority || "medium"}
-            </span>
-          </div>
-        </div>
-
-        {/* Team */}
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center text-sm text-gray-500">
-            <Users className="h-4 w-4 mr-1" />
-            <span>{project.team_size || 0} members</span>
-          </div>
-          <div className="text-sm text-gray-500">
-            Manager: {project.manager_name || "Not assigned"}
+            <span className="text-gray-900 dark:text-white">{fmtDate(project.end_date)}</span>
           </div>
         </div>
 
         {/* Actions */}
         <div className="flex justify-end space-x-2 pt-4 border-t border-gray-200 dark:border-gray-700">
-          <button
-            onClick={() => onView(project)}
-            className="btn-secondary text-sm"
-          >
+          <button onClick={onView} className="btn-secondary text-sm">
             <Eye className="h-4 w-4 mr-1" />
             View
           </button>
-          <button
-            onClick={() => onEdit(project)}
-            className="btn-primary text-sm"
-          >
-            <Edit className="h-4 w-4 mr-1" />
-            Edit
-          </button>
+          {can.update && (
+            <button onClick={onEdit} className="btn-primary text-sm">
+              <Edit className="h-4 w-4 mr-1" />
+              Edit
+            </button>
+          )}
+          {can.delete && (
+            <button onClick={onDelete} className="btn-danger text-sm" title="Delete Project">
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -487,310 +499,235 @@ const ProjectCard = ({ project, onView, onEdit }) => {
 };
 
 // Project Form Component
-const ProjectForm = ({ onSubmit, onCancel, loading, editData }) => {
+const ProjectForm = ({ editData, costCenters, onDone }) => {
+  const createMutation = useCreateProject();
+  const updateMutation = useUpdateProject();
+  const loading = createMutation.isLoading || updateMutation.isLoading;
+
   const [formData, setFormData] = useState({
-    code: editData?.code || "",
     name: editData?.name || "",
+    name_ar: editData?.name_ar || "",
     description: editData?.description || "",
-    status: editData?.status || "planning",
-    priority: editData?.priority || "medium",
     start_date: editData?.start_date || "",
     end_date: editData?.end_date || "",
-    total_budget: editData?.total_budget || "",
-    manager_id: editData?.manager_id || "",
+    budget_amount: editData?.budget_amount ?? "",
     cost_center_id: editData?.cost_center_id || "",
-    is_billable: editData?.is_billable ?? true,
+    is_active: editData?.is_active ?? true,
   });
-
   const [errors, setErrors] = useState({});
 
-  const { data: centersData } = useCostCenters({
-    search: "",
-    status: "",
-    page: 0,
-    per_page: 100,
-  });
+  const setField = (field, value) => setFormData((prev) => ({ ...prev, [field]: value }));
 
-  const costCenters = centersData?.cost_centers || [];
   const validateForm = () => {
     const newErrors = {};
-
-    if (!formData.code) newErrors.code = "Project code is required";
-    if (!formData.name) newErrors.name = "Project name is required";
-    if (!formData.start_date) newErrors.start_date = "Start date is required";
-    if (!formData.end_date) newErrors.end_date = "End date is required";
-    if (
-      formData.start_date &&
-      formData.end_date &&
-      new Date(formData.start_date) >= new Date(formData.end_date)
-    ) {
-      newErrors.end_date = "End date must be after start date";
+    if (!formData.name.trim()) newErrors.name = "Project name is required";
+    if (!formData.cost_center_id) newErrors.cost_center_id = "Cost center is required";
+    if (formData.start_date && formData.end_date && formData.end_date < formData.start_date) {
+      newErrors.end_date = "End date cannot be before start date";
     }
-    if (formData.total_budget && isNaN(parseFloat(formData.total_budget))) {
-      newErrors.total_budget = "Invalid budget amount";
+    if (formData.budget_amount !== "" && !(parseFloat(formData.budget_amount) >= 0)) {
+      newErrors.budget_amount = "Budget must be a number of 0 or more";
     }
-
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (validateForm()) {
-      onSubmit({
-        ...formData,
-        total_budget: parseFloat(formData.total_budget) || 0,
-      });
+    if (!validateForm()) return;
+
+    const payload = {
+      name: formData.name.trim(),
+      name_ar: formData.name_ar || null,
+      description: formData.description || null,
+      start_date: formData.start_date || null,
+      end_date: formData.end_date || null,
+      budget_amount: formData.budget_amount === "" ? null : parseFloat(formData.budget_amount),
+      cost_center_id: Number(formData.cost_center_id),
+    };
+
+    try {
+      if (editData) {
+        await updateMutation.mutateAsync({
+          id: editData.id,
+          data: { ...payload, is_active: formData.is_active },
+        });
+      } else {
+        await createMutation.mutateAsync(payload);
+      }
+      onDone();
+    } catch {
+      // reported by the API layer
     }
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {/* Basic Information */}
-      <div>
-        <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-          Project Information
-        </h3>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Project Code
+          </label>
+          <input
+            type="text"
+            value={editData?.code || "Assigned automatically from the cost center"}
+            className="form-input mt-1 bg-gray-50 text-gray-500"
+            disabled
+          />
+        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Project Code *
-            </label>
-            <input
-              type="text"
-              value={formData.code}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, code: e.target.value }))
-              }
-              className={`form-input mt-1 ${
-                errors.code ? "border-red-500" : ""
-              }`}
-              placeholder="e.g., PROJ001"
-            />
-            {errors.code && (
-              <p className="mt-1 text-sm text-red-600">{errors.code}</p>
-            )}
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Cost Center *
+          </label>
+          <select
+            value={formData.cost_center_id}
+            onChange={(e) => setField("cost_center_id", e.target.value)}
+            className={`form-select mt-1 ${errors.cost_center_id ? "border-red-500" : ""}`}
+          >
+            <option value="">Select a cost center</option>
+            {costCenters.map((center) => (
+              <option key={center.id} value={center.id}>
+                {center.code} - {center.name}
+              </option>
+            ))}
+          </select>
+          {errors.cost_center_id && (
+            <p className="mt-1 text-sm text-red-600">{errors.cost_center_id}</p>
+          )}
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Project Name *
-            </label>
-            <input
-              type="text"
-              value={formData.name}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className={`form-input mt-1 ${
-                errors.name ? "border-red-500" : ""
-              }`}
-              placeholder="e.g., Education Initiative"
-            />
-            {errors.name && (
-              <p className="mt-1 text-sm text-red-600">{errors.name}</p>
-            )}
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Project Name *
+          </label>
+          <input
+            type="text"
+            value={formData.name}
+            onChange={(e) => setField("name", e.target.value)}
+            className={`form-input mt-1 ${errors.name ? "border-red-500" : ""}`}
+            placeholder="e.g., Education Initiative"
+          />
+          {errors.name && <p className="mt-1 text-sm text-red-600">{errors.name}</p>}
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Status
-            </label>
-            <select
-              value={formData.status}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, status: e.target.value }))
-              }
-              className="form-select mt-1"
-            >
-              <option value="planning">Planning</option>
-              <option value="active">Active</option>
-              <option value="on_hold">On Hold</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Arabic Name
+          </label>
+          <input
+            type="text"
+            dir="rtl"
+            value={formData.name_ar}
+            onChange={(e) => setField("name_ar", e.target.value)}
+            className="form-input mt-1"
+          />
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Priority
-            </label>
-            <select
-              value={formData.priority}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, priority: e.target.value }))
-              }
-              className="form-select mt-1"
-            >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-            </select>
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Start Date
+          </label>
+          <input
+            type="date"
+            value={formData.start_date}
+            onChange={(e) => setField("start_date", e.target.value)}
+            className="form-input mt-1"
+          />
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Start Date *
-            </label>
-            <input
-              type="date"
-              value={formData.start_date}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, start_date: e.target.value }))
-              }
-              className={`form-input mt-1 ${
-                errors.start_date ? "border-red-500" : ""
-              }`}
-            />
-            {errors.start_date && (
-              <p className="mt-1 text-sm text-red-600">{errors.start_date}</p>
-            )}
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            End Date
+          </label>
+          <input
+            type="date"
+            value={formData.end_date}
+            onChange={(e) => setField("end_date", e.target.value)}
+            className={`form-input mt-1 ${errors.end_date ? "border-red-500" : ""}`}
+          />
+          {errors.end_date && <p className="mt-1 text-sm text-red-600">{errors.end_date}</p>}
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              End Date *
-            </label>
-            <input
-              type="date"
-              value={formData.end_date}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, end_date: e.target.value }))
-              }
-              className={`form-input mt-1 ${
-                errors.end_date ? "border-red-500" : ""
-              }`}
-            />
-            {errors.end_date && (
-              <p className="mt-1 text-sm text-red-600">{errors.end_date}</p>
-            )}
-          </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+            Budget Amount
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            min="0"
+            value={formData.budget_amount}
+            onChange={(e) => setField("budget_amount", e.target.value)}
+            className={`form-input mt-1 ${errors.budget_amount ? "border-red-500" : ""}`}
+            placeholder="0.00"
+          />
+          {errors.budget_amount && (
+            <p className="mt-1 text-sm text-red-600">{errors.budget_amount}</p>
+          )}
+        </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Total Budget
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              value={formData.total_budget}
-              onChange={(e) =>
-                setFormData((prev) => ({
-                  ...prev,
-                  total_budget: e.target.value,
-                }))
-              }
-              className={`form-input mt-1 ${
-                errors.total_budget ? "border-red-500" : ""
-              }`}
-              placeholder="0.00"
-            />
-            {errors.total_budget && (
-              <p className="mt-1 text-sm text-red-600">{errors.total_budget}</p>
-            )}
-          </div>
-
+        {editData && (
           <div>
             <label className="flex items-center mt-6">
               <input
                 type="checkbox"
-                checked={formData.is_billable}
-                onChange={(e) =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    is_billable: e.target.checked,
-                  }))
-                }
+                checked={formData.is_active}
+                onChange={(e) => setField("is_active", e.target.checked)}
                 className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
               />
-              <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">
-                Billable Project
-              </span>
+              <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Active</span>
             </label>
           </div>
+        )}
+      </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              Cost Center
-            </label>
-            <select
-              value={formData.cost_center_id}
-              onChange={(e) =>
-                setFormData((prev) => ({
-                  ...prev,
-                  cost_center_id: e.target.value,
-                }))
-              }
-              className="form-select mt-1"
-            >
-              <option value="">Select a cost center</option>
-              {costCenters.map((center) => (
-                <option key={center.id} value={center.id}>
-                  {center.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="mt-6">
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-            Description
-          </label>
-          <textarea
-            value={formData.description}
-            onChange={(e) =>
-              setFormData((prev) => ({ ...prev, description: e.target.value }))
-            }
-            rows={4}
-            className="form-textarea mt-1"
-            placeholder="Describe the project objectives and scope..."
-          />
-        </div>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+          Description
+        </label>
+        <textarea
+          value={formData.description}
+          onChange={(e) => setField("description", e.target.value)}
+          rows={4}
+          className="form-textarea mt-1"
+          placeholder="Describe the project objectives and scope..."
+        />
       </div>
 
       {/* Form Actions */}
       <div className="flex items-center justify-end space-x-3 pt-6 border-t border-gray-200 dark:border-gray-700">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="btn-secondary"
-          disabled={loading}
-        >
+        <button type="button" onClick={onDone} className="btn-secondary" disabled={loading}>
           Cancel
         </button>
         <button type="submit" disabled={loading} className="btn-primary">
-          {loading
-            ? "Saving..."
-            : editData
-            ? "Update Project"
-            : "Create Project"}
+          {loading ? "Saving..." : editData ? "Update Project" : "Create Project"}
         </button>
       </div>
     </form>
   );
 };
 
-// Project Details Component
-const ProjectDetails = ({ project, onClose, onEdit }) => {
-  const { formatCurrency, formatDate } = useLanguage();
+// Project Details Component (GET /projects/<id> + /projects/<id>/expenses)
+const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
+  const { formatCurrency } = useLanguage();
+  const fmtDate = useDateFormatter();
+  const [period, setPeriod] = useState({ start_date: "", end_date: "" });
+  const { data: project, isLoading, error, refetch } = useProject(projectId);
 
-  const getStatusColor = (status) => {
-    const colors = {
-      planning: "badge-warning",
-      active: "badge-success",
-      on_hold: "badge-warning",
-      completed: "badge-info",
-      cancelled: "badge-danger",
-    };
-    return colors[status] || "badge-info";
-  };
+  const expenseParams = {};
+  if (period.start_date) expenseParams.start_date = period.start_date;
+  if (period.end_date) expenseParams.end_date = period.end_date;
+  const { data: expenses, isLoading: expensesLoading } = useProjectExpenses(
+    projectId,
+    expenseParams
+  );
 
-  const budgetUsed =
-    project.total_budget > 0
-      ? Math.round((project.used_budget / project.total_budget) * 100)
-      : 0;
+  if (isLoading) return <LoadingSpinner message="Loading project..." />;
+  if (error) return <ErrorMessage message={error.message} onRetry={refetch} />;
+
+  const budgetUsed = project.budget_utilization || 0;
+  const expenseLines = expenses?.expenses_by_account || [];
 
   return (
     <div className="space-y-6">
@@ -798,183 +735,180 @@ const ProjectDetails = ({ project, onClose, onEdit }) => {
       <div className="border-b border-gray-200 pb-4">
         <div className="flex items-start justify-between">
           <div>
-            <h3 className="text-xl font-semibold text-gray-900">
+            <h3 className="text-xl font-semibold text-gray-900 dark:text-white">
               {project.name}
             </h3>
+            {project.name_ar && (
+              <p className="text-gray-600 mt-1" dir="rtl">
+                {project.name_ar}
+              </p>
+            )}
             <p className="text-gray-600 mt-1">{project.code}</p>
             <div className="flex items-center space-x-3 mt-3">
-              <span className={`badge ${getStatusColor(project.status)}`}>
-                {project.status.replace("_", " ")}
-              </span>
+              <StatusBadge status={project.status} />
               <span className="text-sm text-gray-500">
-                Priority: {project.priority || "medium"}
+                Cost center: {project.cost_center_name || "-"}
               </span>
             </div>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-bold text-gray-900">
-              {project.progress || 0}%
+            <div className="text-2xl font-bold text-gray-900 dark:text-white">
+              {budgetUsed.toFixed(1)}%
             </div>
-            <div className="text-sm text-gray-500">Complete</div>
+            <div className="text-sm text-gray-500">Budget used</div>
           </div>
         </div>
       </div>
 
-      {/* Project Information Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-3">
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
             Project Details
           </h4>
-          <dl className="space-y-2">
-            <div>
-              <dt className="text-sm font-medium text-gray-500">Start Date</dt>
-              <dd className="text-sm text-gray-900">
-                {formatDate(project.start_date)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">End Date</dt>
-              <dd className="text-sm text-gray-900">
-                {formatDate(project.end_date)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">
-                Project Manager
-              </dt>
-              <dd className="text-sm text-gray-900">
-                {project.manager_name || "Not assigned"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">Team Size</dt>
-              <dd className="text-sm text-gray-900">
-                {project.team_size || 0} members
-              </dd>
-            </div>
+          <dl className="space-y-2 text-sm">
+            <DetailRow label="Start Date" value={fmtDate(project.start_date)} />
+            <DetailRow label="End Date" value={fmtDate(project.end_date)} />
+            <DetailRow label="Created" value={fmtDate(project.created_at)} />
           </dl>
         </div>
-
         <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-3">
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
             Budget Information
           </h4>
-          <dl className="space-y-2">
-            <div>
-              <dt className="text-sm font-medium text-gray-500">
-                Total Budget
-              </dt>
-              <dd className="text-sm text-gray-900">
-                {formatCurrency(project.total_budget || 0)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">Used Budget</dt>
-              <dd className="text-sm text-gray-900">
-                {formatCurrency(project.used_budget || 0)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">
-                Remaining Budget
-              </dt>
-              <dd className="text-sm text-gray-900">
-                {formatCurrency(
-                  (project.total_budget || 0) - (project.used_budget || 0)
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">
-                Billing Status
-              </dt>
-              <dd className="text-sm text-gray-900">
-                {project.is_billable ? "Billable" : "Non-billable"}
-              </dd>
-            </div>
+          <dl className="space-y-2 text-sm">
+            <DetailRow label="Budget" value={formatCurrency(project.budget_amount || 0)} />
+            <DetailRow label="Expenses" value={formatCurrency(project.total_expenses || 0)} />
+            <DetailRow label="Remaining" value={formatCurrency(project.remaining_budget || 0)} />
           </dl>
+          <div className="w-full bg-gray-200 rounded-full h-3 mt-3">
+            <div
+              className={`h-3 rounded-full ${utilizationColor(budgetUsed)}`}
+              style={{ width: `${Math.min(budgetUsed, 100)}%` }}
+            ></div>
+          </div>
         </div>
       </div>
 
-      {/* Description */}
       {project.description && (
         <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-2">
-            Description
-          </h4>
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-2">Description</h4>
           <div className="bg-gray-50 rounded-lg p-3">
-            <p className="text-sm text-gray-700 whitespace-pre-line">
-              {project.description}
-            </p>
+            <p className="text-sm text-gray-700 whitespace-pre-line">{project.description}</p>
           </div>
         </div>
       )}
 
-      {/* Progress Visualization */}
+      {/* Grants and budgets linked to the project */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-3">
-            Project Progress
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-2">
+            Grants ({project.grants?.length || 0})
           </h4>
-          <div className="bg-gray-50 rounded-lg p-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-gray-700">
-                Progress
-              </span>
-              <span className="text-sm font-medium text-gray-900">
-                {project.progress || 0}%
-              </span>
-            </div>
-            <div className="w-full bg-gray-200 rounded-full h-3">
-              <div
-                className="bg-blue-500 h-3 rounded-full"
-                style={{ width: `${project.progress || 0}%` }}
-              ></div>
-            </div>
-          </div>
+          {project.grants?.length > 0 ? (
+            <ul className="divide-y divide-gray-200 text-sm">
+              {project.grants.map((grant) => (
+                <li key={grant.id} className="py-2 flex justify-between">
+                  <span>
+                    {grant.grant_number} - {grant.title}
+                    {grant.status && (
+                      <span className="ml-2 text-xs text-gray-500">({grant.status})</span>
+                    )}
+                  </span>
+                  <span className="font-medium">{formatCurrency(grant.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-gray-500">No grants linked to this project</p>
+          )}
         </div>
-
         <div>
-          <h4 className="text-sm font-medium text-gray-900 mb-3">
-            Budget Utilization
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-2">
+            Budgets ({project.budgets?.length || 0})
           </h4>
-          <div className="bg-gray-50 rounded-lg p-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-medium text-gray-700">
-                Budget Used
-              </span>
-              <span className="text-sm font-medium text-gray-900">
-                {budgetUsed}%
-              </span>
-            </div>
-            <div className="w-full bg-gray-200 rounded-full h-3">
-              <div
-                className={`h-3 rounded-full ${
-                  budgetUsed >= 90
-                    ? "bg-red-500"
-                    : budgetUsed >= 75
-                    ? "bg-yellow-500"
-                    : "bg-green-500"
-                }`}
-                style={{ width: `${Math.min(budgetUsed, 100)}%` }}
-              ></div>
-            </div>
-          </div>
+          {project.budgets?.length > 0 ? (
+            <ul className="divide-y divide-gray-200 text-sm">
+              {project.budgets.map((budget) => (
+                <li key={budget.id} className="py-2 flex justify-between">
+                  <span>
+                    {budget.name} ({budget.budget_year})
+                  </span>
+                  <span className="font-medium">{formatCurrency(budget.total_budget)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-gray-500">No budgets for this project</p>
+          )}
         </div>
       </div>
 
-      {/* Milestones Placeholder */}
+      {/* Expenses by account */}
       <div>
-        <h4 className="text-sm font-medium text-gray-900 mb-3">
-          Project Milestones
-        </h4>
-        <div className="bg-gray-50 rounded-lg p-4 text-center text-gray-500">
-          <p>No milestones defined</p>
-          <p className="text-xs mt-1">
-            Project milestones and deliverables would be displayed here
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white">
+            Expenses by Account
+          </h4>
+          <div className="flex items-end space-x-2">
+            <div>
+              <label className="block text-xs text-gray-500">From</label>
+              <input
+                type="date"
+                value={period.start_date}
+                onChange={(e) => setPeriod((p) => ({ ...p, start_date: e.target.value }))}
+                className="form-input text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500">To</label>
+              <input
+                type="date"
+                value={period.end_date}
+                onChange={(e) => setPeriod((p) => ({ ...p, end_date: e.target.value }))}
+                className="form-input text-sm"
+              />
+            </div>
+          </div>
         </div>
+        {expensesLoading ? (
+          <LoadingSpinner message="Loading expenses..." />
+        ) : expenseLines.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="table">
+              <thead className="bg-gray-50 dark:bg-gray-700">
+                <tr>
+                  <th className="table-header">Account</th>
+                  <th className="table-header">Transactions</th>
+                  <th className="table-header">Amount</th>
+                  <th className="table-header">% of Total</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+                {expenseLines.map((line) => (
+                  <tr key={line.account_id}>
+                    <td className="table-cell">
+                      {line.account_code} - {line.account_name}
+                    </td>
+                    <td className="table-cell">{line.transaction_count}</td>
+                    <td className="table-cell">{formatCurrency(line.amount)}</td>
+                    <td className="table-cell">{line.percentage_of_total.toFixed(1)}%</td>
+                  </tr>
+                ))}
+                <tr className="font-medium">
+                  <td className="table-cell" colSpan="2">
+                    Total
+                  </td>
+                  <td className="table-cell">{formatCurrency(expenses.total_expenses)}</td>
+                  <td className="table-cell"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="bg-gray-50 rounded-lg p-4 text-center text-gray-500 text-sm">
+            No posted expenses for this project in the selected period
+          </div>
+        )}
       </div>
 
       {/* Action Buttons */}
@@ -982,12 +916,26 @@ const ProjectDetails = ({ project, onClose, onEdit }) => {
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
-        <button onClick={onEdit} className="btn-primary">
-          Edit Project
-        </button>
+        {can.delete && (
+          <button onClick={() => onDelete(project)} className="btn-danger">
+            Delete
+          </button>
+        )}
+        {can.update && (
+          <button onClick={() => onEdit(project)} className="btn-primary">
+            Edit Project
+          </button>
+        )}
       </div>
     </div>
   );
 };
+
+const DetailRow = ({ label, value }) => (
+  <div className="flex justify-between">
+    <dt className="font-medium text-gray-500">{label}</dt>
+    <dd className="text-gray-900 dark:text-white text-right">{value}</dd>
+  </div>
+);
 
 export default Projects;

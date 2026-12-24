@@ -14,16 +14,8 @@ const BudgetChart = ({
 }) => {
   const { formatCurrency } = useLanguage();
 
-  // Default data if none provided
-  const defaultData = [
-    { category: 'Programs', budgeted: 120000, actual: 115000, variance: -5000 },
-    { category: 'Administration', budgeted: 45000, actual: 48000, variance: 3000 },
-    { category: 'Fundraising', budgeted: 25000, actual: 22000, variance: -3000 },
-    { category: 'Operations', budgeted: 35000, actual: 37000, variance: 2000 },
-    { category: 'Training', budgeted: 18000, actual: 16000, variance: -2000 },
-  ];
-
-  const chartData = data.length > 0 ? data : defaultData;
+  // No made-up fallback: an empty data set shows an empty state.
+  const chartData = data || [];
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
@@ -45,6 +37,22 @@ const BudgetChart = ({
     }
     return null;
   };
+
+  if (chartData.length === 0) {
+    return (
+      <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>
+        {title && (
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">{title}</h3>
+        )}
+        <div
+          className="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+          style={{ height }}
+        >
+          No data for this period
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>

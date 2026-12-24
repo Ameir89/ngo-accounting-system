@@ -190,8 +190,10 @@ async function refreshTokens() {
       },
     });
 
-    const response = await refreshApi.post("/auth/refresh", {
-      refresh_token: refreshToken,
+    // The backend reads the refresh token from the Authorization header
+    // (@jwt_required(refresh=True)), not from the body.
+    const response = await refreshApi.post("/auth/refresh", null, {
+      headers: { Authorization: `Bearer ${refreshToken}` },
     });
 
     const {
@@ -586,7 +588,6 @@ export const apiService = {
     getOverview: (params = {}) => api.get("/dashboard/overview", { params }),
     getFinancialSummary: (params = {}) =>
       api.get("/dashboard/financial-summary", { params }),
-    // getSummary: (params = {}) => api.get('/dashboard/summary', { params }),
     getRevenueChart: (params = {}) =>
       api.get("/dashboard/charts/revenue-trend", { params }),
     getExpenseChart: (params = {}) =>
@@ -634,6 +635,8 @@ export const apiService = {
     update: (id, data) => api.put(`/journal-entries/${id}`, data),
     delete: (id) => api.delete(`/journal-entries/${id}`),
     post: (id) => api.post(`/journal-entries/${id}/post`),
+    // Posted entries are corrected by a reversing entry ({reason, reversal_date?})
+    reverse: (id, data) => api.post(`/journal-entries/${id}/reverse`, data),
   },
 
   accounts: {
@@ -658,6 +661,7 @@ export const apiService = {
     getAll: (params = {}) => api.get("/grants", { params }),
     getById: (id) => api.get(`/grants/${id}`),
     getUtilization: (id) => api.get(`/grants/${id}/utilization`),
+    getSummary: () => api.get("/grants/summary"),
     create: (data) => api.post("/grants", data),
     update: (id, data) => api.put(`/grants/${id}`, data),
     delete: (id) => api.delete(`/grants/${id}`),
@@ -666,6 +670,8 @@ export const apiService = {
   fixedAssets: {
     getAll: (params = {}) => api.get("/assets", { params }),
     getById: (id) => api.get(`/assets/${id}`),
+    getDepreciation: (id) => api.get(`/assets/${id}/depreciation`),
+    getSummary: () => api.get("/assets/summary"),
     create: (data) => api.post("/assets", data),
     update: (id, data) => api.put(`/assets/${id}`, data),
     delete: (id) => api.delete(`/assets/${id}`),
@@ -693,10 +699,15 @@ export const apiService = {
     getAll: (params = {}) => api.get("/budgets", { params }),
     getById: (id) => api.get(`/budgets/${id}`),
     getLines: (budgetId) => api.get(`/budgets/${budgetId}/lines`),
-    getVarianceAnalysis: (budgetId) => api.get(`/budgets/${budgetId}/variance`),
+    getVarianceAnalysis: (budgetId) =>
+      api.get(`/budgets/${budgetId}/variance-analysis`),
     create: (data) => api.post("/budgets", data),
     update: (id, data) => api.put(`/budgets/${id}`, data),
     delete: (id) => api.delete(`/budgets/${id}`),
+    // Workflow: draft -> submitted -> approved (reject returns it to draft)
+    submit: (id) => api.post(`/budgets/${id}/submit`),
+    approve: (id, data = {}) => api.post(`/budgets/${id}/approve`, data),
+    reject: (id, data) => api.post(`/budgets/${id}/reject`, data),
   },
 
   reports: {
@@ -707,6 +718,65 @@ export const apiService = {
     incomeStatement: (params = {}) =>
       api.get("/reports/income-statement", { params }),
     cashFlow: (params = {}) => api.get("/reports/cash-flow", { params }),
+    grantUtilization: (params = {}) =>
+      api.get("/reports/grant-utilization", { params }),
+    projectFinancialSummary: (params = {}) =>
+      api.get("/reports/project-financial-summary", { params }),
+    budgetComparison: (params = {}) =>
+      api.get("/reports/budget-comparison", { params }),
+  },
+
+  donors: {
+    getAll: (params = {}) => api.get("/donors", { params }),
+    create: (data) => api.post("/donors", data),
+    update: (id, data) => api.put(`/donors/${id}`, data),
+    delete: (id) => api.delete(`/donors/${id}`),
+  },
+
+  currencies: {
+    getAll: (params = {}) => api.get("/currencies", { params }),
+  },
+
+  users: {
+    getAll: (params = {}) => api.get("/users", { params }),
+    getById: (id) => api.get(`/users/${id}`),
+    create: (data) => api.post("/users", data),
+    update: (id, data) => api.put(`/users/${id}`, data),
+    resetPassword: (id, data = {}) =>
+      api.post(`/users/${id}/reset-password`, data),
+    getActivity: (id, params = {}) =>
+      api.get(`/users/${id}/activity`, { params }),
+    getRoles: () => api.get("/users/roles"),
+    createRole: (data) => api.post("/users/roles", data),
+    updateRole: (id, data) => api.put(`/users/roles/${id}`, data),
+  },
+
+  organization: {
+    getSettings: () => api.get("/organization/settings"),
+    updateSettings: (data) => api.put("/organization/settings", data),
+    getSystemHealth: () => api.get("/organization/system-health"),
+  },
+
+  audit: {
+    getAll: (params = {}) => api.get("/audit/logs", { params }),
+    getById: (id) => api.get(`/audit/logs/${id}`),
+    getAnalytics: (params = {}) => api.get("/audit/analytics", { params }),
+    export: (params = {}) =>
+      api.get("/audit/export", { params, responseType: "blob" }),
+  },
+
+  dataExchange: {
+    backupDatabase: () => api.post("/data-exchange/backup/database"),
+    exportTrialBalance: (params = {}) =>
+      api.get("/data-exchange/export/trial-balance", {
+        params,
+        responseType: "blob",
+      }),
+    exportFinancialStatements: (params = {}) =>
+      api.get("/data-exchange/export/financial-statements", {
+        params,
+        responseType: "blob",
+      }),
   },
 
   health: {

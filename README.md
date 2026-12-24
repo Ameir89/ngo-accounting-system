@@ -59,8 +59,30 @@ npm start
 - `CORS_ORIGINS`: comma-separated list of allowed browser origins (not needed when nginx serves the
   frontend and proxies `/api` on the same origin).
 - Frontend: set `REACT_APP_API_URL` (e.g. in `frontend/.env.local`) to the backend URL including `/api/v1`.
-- Existing databases: run `python database_setup.py sync-roles` after upgrading. It adds new tables
-  (token revocation) and updates the default role permissions; custom roles are not changed.
+
+## 🗄️ Database schema (migrations)
+
+The schema is managed by Alembic revisions in `backend/migrations` (Flask-Migrate); `db.create_all()` is
+no longer used to change it.
+
+```bash
+cd backend
+python database_setup.py upgrade     # apply pending migrations, then report any drift
+python database_setup.py check       # compare the database with the models (exit 1 on drift)
+python database_setup.py sync-roles  # upgrade + refresh the default role permissions
+python database_setup.py cleanup     # delete expired sessions, lockouts and reset tokens
+```
+
+- **Upgrading an existing installation** (a database created before migrations existed): back it up, then
+  run `python database_setup.py sync-roles`. It detects the missing migration history, creates only the
+  new tables, stamps the baseline revision and applies later revisions; existing data is not modified.
+  Default roles get the new permissions (`project_update`, `project_delete`, `budget_update`,
+  `budget_delete`, `budget_approve`); custom roles are not changed.
+- **Changing the schema**: edit `models.py`, then `flask --app app.py db revision --autogenerate -m "..."`,
+  review the generated file (name constraints, PostgreSQL enums), and commit it. A test fails if the
+  models and the migrations disagree.
+- Budgets follow draft → submitted → approved. Only drafts can be edited or deleted, and whoever created or
+  submitted a budget cannot approve it. Budgets that existed before the upgrade start as drafts.
 
 ## 🧪 Tests
 
@@ -69,7 +91,9 @@ cd backend
 python -m pytest
 ```
 
-CI (`.github/workflows/ci.yml`) runs the backend tests and a frontend production build on every push and PR.
+CI (`.github/workflows/ci.yml`) runs the backend tests, the migrations on PostgreSQL 15
+(`MIGRATION_TEST_DATABASE_URL`) and a frontend production build on every push and PR. The backend tests also
+check that every request in `frontend/src/services/api.js` matches a backend route.
 
 ## 📚 Documentation
 

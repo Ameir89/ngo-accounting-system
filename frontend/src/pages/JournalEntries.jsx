@@ -1,56 +1,81 @@
 // frontend/src/pages/JournalEntries.jsx
-import {
-  Calendar,
-  CheckCircle,
-  Edit,
-  Eye,
-  Filter,
-  Plus,
-  Search,
-  Trash2,
-  XCircle,
-} from "lucide-react";
-import { useState } from "react";
-import toast from "react-hot-toast";
+import { Calendar, Filter, Plus, Search } from "lucide-react";
+import { useMemo, useState } from "react";
 import JournalEntryForm from "../components/Forms/JournalEntryForm";
-import Modal from "../components/UI/Modal";
-import { useLanguage } from "../contexts/LanguageContext";
+import JournalEntriesTable from "../components/Tables/JournalEntriesTable";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
+import Modal from "../components/UI/Modal";
+import { useAuth } from "../contexts/AuthContext";
+import { useLanguage } from "../contexts/LanguageContext";
 import {
   useCreateJournalEntry,
+  useDeleteJournalEntry,
   useJournalEntries,
+  useJournalEntry,
   usePostJournalEntry,
-} from "../hooks/useApi/";
+  useReverseJournalEntry,
+  useUpdateJournalEntry,
+} from "../hooks/useApi/journalEntries";
+
+const PER_PAGE = 20;
 
 const JournalEntries = () => {
   const [searchTerm, setSearchTerm] = useState("");
-  const [dateFilter, setDateFilter] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [showForm, setShowForm] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
-  const [selectedEntry, setSelectedEntry] = useState(null);
-  const [showDetails, setShowDetails] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [detailsId, setDetailsId] = useState(null);
+  const [reversing, setReversing] = useState(null);
 
-  const { t, formatCurrency, formatDate } = useLanguage();
+  const { t } = useLanguage();
+  const { hasPermission } = useAuth();
+  const canCreate = hasPermission("journal_create");
+  const canUpdate = hasPermission("journal_update");
+  const canDelete = hasPermission("journal_delete");
+  const canPost = hasPermission("journal_post");
 
-  const {
-    data: entriesData,
-    isLoading,
-    error,
-    refetch,
-  } = useJournalEntries({
-    search: searchTerm,
-    date: dateFilter,
-    status: statusFilter,
+  // Backend filters: start_date, end_date, is_posted (+ page, per_page)
+  const queryParams = {
     page: currentPage,
-    per_page: 20,
-  });
+    per_page: PER_PAGE,
+    ...(startDate ? { start_date: startDate } : {}),
+    ...(endDate ? { end_date: endDate } : {}),
+    ...(statusFilter ? { is_posted: statusFilter === "posted" } : {}),
+  };
+  const { data: entriesData, isLoading, error, refetch } =
+    useJournalEntries(queryParams);
+
+  // Full entry (with currency_id) for editing
+  const { data: editingEntry, isLoading: isEditingLoading } =
+    useJournalEntry(editingId);
 
   const createEntryMutation = useCreateJournalEntry();
+  const updateEntryMutation = useUpdateJournalEntry();
   const postEntryMutation = usePostJournalEntry();
+  const deleteEntryMutation = useDeleteJournalEntry();
+  const reverseEntryMutation = useReverseJournalEntry();
 
-  const entries = entriesData?.entries || [];
-  const pagination = entriesData?.pagination || {};
+  const busy =
+    postEntryMutation.isLoading ||
+    deleteEntryMutation.isLoading ||
+    reverseEntryMutation.isLoading;
+
+  // The backend has no text search: filter the loaded page client-side.
+  const entries = useMemo(() => {
+    const list = entriesData?.entries || [];
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return list;
+    return list.filter((entry) =>
+      [entry.entry_number, entry.description, entry.reference_number]
+        .filter(Boolean)
+        .some((value) => value.toLowerCase().includes(term))
+    );
+  }, [entriesData, searchTerm]);
+  const totalPages = entriesData?.pages || 0;
+  const totalEntries = entriesData?.total || 0;
 
   const statusOptions = [
     { value: "", label: "All Statuses" },
@@ -58,55 +83,80 @@ const JournalEntries = () => {
     { value: "posted", label: t("posted") },
   ];
 
-  const getStatusColor = (isPosted) => {
-    return isPosted ? "badge-success" : "badge-warning";
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingId(null);
   };
 
-  const getStatusIcon = (isPosted) => {
-    return isPosted ? CheckCircle : XCircle;
-  };
-
-  const handleCreateEntry = async (entryData) => {
+  const handleSubmitEntry = async (payload) => {
     try {
-      await createEntryMutation.mutateAsync(entryData);
-      setShowForm(false);
-      toast.success("Journal entry created successfully");
-    } catch (error) {
-      toast.error(
-        error.response?.data?.message || "Failed to create journal entry"
-      );
+      if (editingId) {
+        await updateEntryMutation.mutateAsync({ id: editingId, data: payload });
+      } else {
+        await createEntryMutation.mutateAsync(payload);
+      }
+      closeForm();
+    } catch {
+      // The api.js interceptor already reported the error; keep the form open
     }
   };
 
-  const handlePostEntry = async (entryId) => {
+  const handleEdit = (entry) => {
+    setEditingId(entry.id);
+    setShowForm(true);
+  };
+
+  const handlePostEntry = async (entry) => {
     if (
       !window.confirm(
-        "Are you sure you want to post this journal entry? This action cannot be undone."
+        `Post journal entry ${entry.entry_number}? Posted entries cannot be edited or deleted; they can only be reversed.`
       )
     ) {
       return;
     }
-
     try {
-      await postEntryMutation.mutateAsync(entryId);
-      toast.success("Journal entry posted successfully");
-      refetch();
-    } catch (error) {
-      toast.error(
-        error.response?.data?.message || "Failed to post journal entry"
-      );
+      await postEntryMutation.mutateAsync(entry.id);
+    } catch {
+      // Reported by the api.js interceptor
     }
   };
 
-  const handleViewDetails = (entry) => {
-    setSelectedEntry(entry);
-    setShowDetails(true);
+  const handleDeleteEntry = async (entry) => {
+    if (!window.confirm(`Delete draft journal entry ${entry.entry_number}?`)) {
+      return;
+    }
+    try {
+      await deleteEntryMutation.mutateAsync(entry.id);
+      if (detailsId === entry.id) setDetailsId(null);
+    } catch {
+      // Reported by the api.js interceptor
+    }
+  };
+
+  const handleReverseEntry = async ({ reason, reversal_date }) => {
+    try {
+      await reverseEntryMutation.mutateAsync({
+        id: reversing.id,
+        reason,
+        reversal_date,
+      });
+      setReversing(null);
+      setDetailsId(null);
+    } catch {
+      // Reported by the api.js interceptor; keep the dialog open
+    }
   };
 
   const clearFilters = () => {
     setSearchTerm("");
-    setDateFilter("");
+    setStartDate("");
+    setEndDate("");
     setStatusFilter("");
+    setCurrentPage(1);
+  };
+
+  const withPageReset = (setter) => (e) => {
+    setter(e.target.value);
     setCurrentPage(1);
   };
 
@@ -145,18 +195,20 @@ const JournalEntries = () => {
             Manage your organization's journal entries and transactions
           </p>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          <button onClick={() => setShowForm(true)} className="btn-primary">
-            <Plus className="h-4 w-4 mr-2" />
-            {t("New Journal Entry")}
-          </button>
-        </div>
+        {canCreate && (
+          <div className="mt-4 flex md:mt-0 md:ml-4">
+            <button onClick={() => setShowForm(true)} className="btn-primary">
+              <Plus className="h-4 w-4 mr-2" />
+              {t("New Journal Entry")}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filters */}
       <div className="card">
         <div className="card-body">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-5">
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                 {t("search")}
@@ -168,29 +220,34 @@ const JournalEntries = () => {
                 <input
                   type="text"
                   className="form-input pl-10"
-                  placeholder="Search entries..."
+                  placeholder="Search this page..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                {t("date")}
-              </label>
-              <div className="mt-1 relative">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                  <Calendar className="h-5 w-5 text-gray-400" />
+            {[
+              ["From", startDate, setStartDate],
+              ["To", endDate, setEndDate],
+            ].map(([label, value, setter]) => (
+              <div key={label}>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {label}
+                </label>
+                <div className="mt-1 relative">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                    <Calendar className="h-5 w-5 text-gray-400" />
+                  </div>
+                  <input
+                    type="date"
+                    className="form-input pl-10"
+                    value={value}
+                    onChange={withPageReset(setter)}
+                  />
                 </div>
-                <input
-                  type="date"
-                  className="form-input pl-10"
-                  value={dateFilter}
-                  onChange={(e) => setDateFilter(e.target.value)}
-                />
               </div>
-            </div>
+            ))}
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -199,7 +256,7 @@ const JournalEntries = () => {
               <select
                 className="form-select mt-1"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={withPageReset(setStatusFilter)}
               >
                 {statusOptions.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -221,120 +278,31 @@ const JournalEntries = () => {
 
       {/* Journal Entries Table */}
       <div className="card">
-        <div className="overflow-x-auto">
-          <table className="table">
-            <thead className="bg-gray-50 dark:bg-gray-700">
-              <tr>
-                <th className="table-header">Entry #</th>
-                <th className="table-header">{t("date")}</th>
-                <th className="table-header">{t("description")}</th>
-                <th className="table-header">Reference</th>
-                <th className="table-header">Total Amount</th>
-                <th className="table-header">{t("status")}</th>
-                <th className="table-header">Created By</th>
-                <th className="table-header">{t("actions")}</th>
-              </tr>
-            </thead>
-            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-              {entries.length > 0 ? (
-                entries.map((entry) => {
-                  const StatusIcon = getStatusIcon(entry.is_posted);
-                  return (
-                    <tr
-                      key={entry.id}
-                      className="hover:bg-gray-50 dark:hover:bg-gray-700"
-                    >
-                      <td className="table-cell font-medium text-gray-900 dark:text-white">
-                        {entry.entry_number}
-                      </td>
-                      <td className="table-cell text-gray-500 dark:text-gray-400">
-                        {formatDate(entry.entry_date)}
-                      </td>
-                      <td className="table-cell">
-                        <div className="max-w-xs truncate">
-                          <span className="text-sm font-medium text-gray-900 dark:text-white">
-                            {entry.description}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="table-cell text-gray-500 dark:text-gray-400">
-                        {entry.reference_number || "-"}
-                      </td>
-                      <td className="table-cell font-medium text-gray-900 dark:text-white">
-                        {formatCurrency(entry.total_debit)}
-                      </td>
-                      <td className="table-cell">
-                        <span
-                          className={`badge ${getStatusColor(
-                            entry.is_posted
-                          )} flex items-center`}
-                        >
-                          <StatusIcon className="h-3 w-3 mr-1" />
-                          {entry.is_posted ? t("posted") : t("draft")}
-                        </span>
-                      </td>
-                      <td className="table-cell text-gray-500 dark:text-gray-400">
-                        {entry.created_by_name || "System"}
-                      </td>
-                      <td className="table-cell">
-                        <div className="flex items-center space-x-2">
-                          <button
-                            onClick={() => handleViewDetails(entry)}
-                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
-                            title="View Details"
-                          >
-                            <Eye className="h-4 w-4" />
-                          </button>
-
-                          {!entry.is_posted && (
-                            <>
-                              <button
-                                className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
-                                title="Edit Entry"
-                              >
-                                <Edit className="h-4 w-4" />
-                              </button>
-
-                              <button
-                                onClick={() => handlePostEntry(entry.id)}
-                                className="text-green-600 hover:text-green-900 dark:text-green-400"
-                                title="Post Entry"
-                                disabled={postEntryMutation.isLoading}
-                              >
-                                <CheckCircle className="h-4 w-4" />
-                              </button>
-
-                              <button
-                                className="text-red-600 hover:text-red-900 dark:text-red-400"
-                                title="Delete Entry"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td
-                    colSpan="8"
-                    className="table-cell text-center text-gray-500 dark:text-gray-400 py-8"
-                  >
-                    {t("No journal entries found")}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        <JournalEntriesTable
+          entries={entries}
+          onView={(entry) => setDetailsId(entry.id)}
+          onEdit={canUpdate ? handleEdit : undefined}
+          onPost={canPost ? handlePostEntry : undefined}
+          onDelete={canDelete ? handleDeleteEntry : undefined}
+          onReverse={canPost ? setReversing : undefined}
+          busy={busy}
+        />
 
         {/* Pagination */}
-        {pagination.pages > 1 && (
+        {totalPages > 1 && (
           <div className="bg-white dark:bg-gray-800 px-4 py-3 flex items-center justify-between border-t border-gray-200 dark:border-gray-700 sm:px-6">
-            <div className="flex-1 flex justify-between sm:hidden">
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              Showing{" "}
+              <span className="font-medium">
+                {(currentPage - 1) * PER_PAGE + 1}
+              </span>{" "}
+              to{" "}
+              <span className="font-medium">
+                {Math.min(currentPage * PER_PAGE, totalEntries)}
+              </span>{" "}
+              of <span className="font-medium">{totalEntries}</span> results
+            </p>
+            <div className="flex items-center space-x-2">
               <button
                 onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
                 disabled={currentPage === 1}
@@ -342,79 +310,79 @@ const JournalEntries = () => {
               >
                 Previous
               </button>
+              <span className="text-sm text-gray-700 dark:text-gray-300">
+                Page {currentPage} of {totalPages}
+              </span>
               <button
                 onClick={() =>
-                  setCurrentPage(Math.min(pagination.pages, currentPage + 1))
+                  setCurrentPage(Math.min(totalPages, currentPage + 1))
                 }
-                disabled={currentPage === pagination.pages}
+                disabled={currentPage === totalPages}
                 className="btn-secondary"
               >
                 Next
               </button>
             </div>
-            <div className="hidden sm:flex-1 sm:flex sm:items-center sm:justify-between">
-              <div>
-                <p className="text-sm text-gray-700 dark:text-gray-300">
-                  Showing{" "}
-                  <span className="font-medium">
-                    {(currentPage - 1) * 20 + 1}
-                  </span>{" "}
-                  to{" "}
-                  <span className="font-medium">
-                    {Math.min(currentPage * 20, pagination.total)}
-                  </span>{" "}
-                  of <span className="font-medium">{pagination.total}</span>{" "}
-                  results
-                </p>
-              </div>
-              <div className="flex items-center space-x-2">
-                {[...Array(Math.min(5, pagination.pages))].map((_, index) => {
-                  const page = index + 1;
-                  return (
-                    <button
-                      key={page}
-                      onClick={() => setCurrentPage(page)}
-                      className={`px-3 py-2 text-sm rounded-md ${
-                        currentPage === page
-                          ? "bg-indigo-600 text-white"
-                          : "text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                      }`}
-                    >
-                      {page}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
           </div>
         )}
       </div>
 
-      {/* Journal Entry Form Modal */}
+      {/* Journal Entry Form Modal (create or edit draft) */}
       <Modal
         isOpen={showForm}
-        onClose={() => setShowForm(false)}
-        title="Create New Journal Entry"
+        onClose={closeForm}
+        title={editingId ? "Edit Draft Journal Entry" : "Create New Journal Entry"}
         size="xl"
       >
-        <JournalEntryForm
-          onSubmit={handleCreateEntry}
-          onCancel={() => setShowForm(false)}
-          loading={createEntryMutation.isLoading}
-        />
+        {editingId && (isEditingLoading || !editingEntry) ? (
+          <LoadingSpinner size="md" message="Loading entry..." />
+        ) : (
+          <JournalEntryForm
+            key={editingId || "new"}
+            editData={editingId ? editingEntry : null}
+            onSubmit={handleSubmitEntry}
+            onCancel={closeForm}
+            loading={createEntryMutation.isLoading || updateEntryMutation.isLoading}
+          />
+        )}
       </Modal>
 
       {/* Entry Details Modal */}
       <Modal
-        isOpen={showDetails}
-        onClose={() => setShowDetails(false)}
-        title={`Journal Entry ${selectedEntry?.entry_number || ""}`}
+        isOpen={!!detailsId}
+        onClose={() => setDetailsId(null)}
+        title="Journal Entry Details"
         size="lg"
       >
-        {selectedEntry && (
+        {detailsId && (
           <EntryDetailsView
-            entry={selectedEntry}
-            onClose={() => setShowDetails(false)}
+            entryId={detailsId}
+            onClose={() => setDetailsId(null)}
+            onEdit={
+              canUpdate
+                ? (entry) => {
+                    setDetailsId(null);
+                    handleEdit(entry);
+                  }
+                : undefined
+            }
+            onReverse={canPost ? setReversing : undefined}
+          />
+        )}
+      </Modal>
+
+      {/* Reverse Entry Modal */}
+      <Modal
+        isOpen={!!reversing}
+        onClose={() => setReversing(null)}
+        title={`Reverse Journal Entry ${reversing?.entry_number || ""}`}
+      >
+        {reversing && (
+          <ReverseEntryForm
+            entry={reversing}
+            loading={reverseEntryMutation.isLoading}
+            onSubmit={handleReverseEntry}
+            onCancel={() => setReversing(null)}
           />
         )}
       </Modal>
@@ -422,9 +390,86 @@ const JournalEntries = () => {
   );
 };
 
-// Entry Details Component
-const EntryDetailsView = ({ entry, onClose }) => {
+// Reverse dialog: a posted entry is corrected by a new posted entry with
+// debits and credits swapped (POST /journal-entries/<id>/reverse).
+const ReverseEntryForm = ({ entry, loading, onSubmit, onCancel }) => {
+  const [reason, setReason] = useState("");
+  const [reversalDate, setReversalDate] = useState(
+    new Date().toISOString().split("T")[0]
+  );
+  const dateTooEarly = reversalDate && reversalDate < entry.entry_date;
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!reason.trim() || dateTooEarly) return;
+        onSubmit({ reason: reason.trim(), reversal_date: reversalDate });
+      }}
+    >
+      <p className="text-sm text-gray-600 dark:text-gray-400">
+        A new posted entry will be created with the debits and credits of{" "}
+        <strong>{entry.entry_number}</strong> swapped. The original entry stays
+        unchanged in the books.
+      </p>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          Reason *
+        </label>
+        <textarea
+          className="form-textarea"
+          rows={2}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder="Why is this entry being reversed?"
+          required
+        />
+      </div>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          Reversal Date
+        </label>
+        <input
+          type="date"
+          className="form-input"
+          value={reversalDate}
+          min={entry.entry_date}
+          onChange={(e) => setReversalDate(e.target.value)}
+        />
+        {dateTooEarly && (
+          <p className="mt-1 text-sm text-red-600">
+            The reversal date cannot be before the original entry date.
+          </p>
+        )}
+      </div>
+      <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700">
+        <button type="button" onClick={onCancel} className="btn-secondary" disabled={loading}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="btn-primary"
+          disabled={loading || !reason.trim() || dateTooEarly}
+        >
+          {loading ? "Reversing..." : "Reverse Entry"}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+// Entry Details Component (GET /journal-entries/<id>)
+const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
   const { formatCurrency, formatDate } = useLanguage();
+  const { data: entry, isLoading } = useJournalEntry(entryId);
+
+  if (isLoading || !entry) {
+    return <LoadingSpinner size="md" message="Loading entry..." />;
+  }
+
+  const canReverse =
+    onReverse && entry.is_posted && !entry.is_reversal && !entry.reversed_by;
 
   return (
     <div className="space-y-6">
@@ -433,7 +478,7 @@ const EntryDetailsView = ({ entry, onClose }) => {
         <div className="grid grid-cols-2 gap-4">
           <div>
             <h3 className="text-sm font-medium text-gray-500">Entry Number</h3>
-            <p className="text-lg font-semibold text-gray-900">
+            <p className="text-lg font-semibold text-gray-900 dark:text-white">
               {entry.entry_number}
             </p>
           </div>
@@ -446,40 +491,64 @@ const EntryDetailsView = ({ entry, onClose }) => {
             >
               {entry.is_posted ? "Posted" : "Draft"}
             </span>
+            {entry.is_reversal && (
+              <span className="badge badge-info ml-2">Reversal</span>
+            )}
+            {entry.reversed_by && (
+              <p className="text-xs text-gray-500 mt-1">
+                Reversed by {entry.reversed_by.entry_number}
+              </p>
+            )}
           </div>
           <div>
             <h3 className="text-sm font-medium text-gray-500">Entry Date</h3>
-            <p className="text-sm text-gray-900">
+            <p className="text-sm text-gray-900 dark:text-white">
               {formatDate(entry.entry_date)}
             </p>
           </div>
           <div>
             <h3 className="text-sm font-medium text-gray-500">Reference</h3>
-            <p className="text-sm text-gray-900">
+            <p className="text-sm text-gray-900 dark:text-white">
               {entry.reference_number || "-"}
+            </p>
+          </div>
+          <div>
+            <h3 className="text-sm font-medium text-gray-500">Currency</h3>
+            <p className="text-sm text-gray-900 dark:text-white">
+              {entry.currency_code}
+              {entry.exchange_rate !== 1 ? ` @ ${entry.exchange_rate}` : ""}
+            </p>
+          </div>
+          <div>
+            <h3 className="text-sm font-medium text-gray-500">Created By</h3>
+            <p className="text-sm text-gray-900 dark:text-white">
+              {entry.created_by_name}
             </p>
           </div>
         </div>
         <div className="mt-4">
           <h3 className="text-sm font-medium text-gray-500">Description</h3>
-          <p className="text-sm text-gray-900">{entry.description}</p>
+          <p className="text-sm text-gray-900 dark:text-white">{entry.description}</p>
         </div>
       </div>
 
       {/* Entry Lines */}
       <div>
-        <h3 className="text-lg font-medium text-gray-900 mb-4">
+        <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
           Journal Entry Lines
         </h3>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
+            <thead className="bg-gray-50 dark:bg-gray-700">
               <tr>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
                   Account
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
                   Description
+                </th>
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                  Project / Cost Center
                 </th>
                 <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
                   Debit
@@ -490,24 +559,25 @@ const EntryDetailsView = ({ entry, onClose }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {entry.lines?.map((line, index) => (
-                <tr key={index}>
-                  <td className="px-4 py-3 text-sm">
-                    <div>
-                      <div className="font-medium text-gray-900">
-                        {line.account_code} - {line.account_name}
-                      </div>
-                    </div>
+              {entry.lines?.map((line) => (
+                <tr key={line.id}>
+                  <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+                    {line.account_name}
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-500">
                     {line.description || "-"}
                   </td>
-                  <td className="px-4 py-3 text-sm text-right font-medium text-gray-900">
+                  <td className="px-4 py-3 text-sm text-gray-500">
+                    {[line.project_name, line.cost_center_name]
+                      .filter(Boolean)
+                      .join(" / ") || "-"}
+                  </td>
+                  <td className="px-4 py-3 text-sm text-right font-medium text-gray-900 dark:text-white">
                     {line.debit_amount > 0
                       ? formatCurrency(line.debit_amount)
                       : "-"}
                   </td>
-                  <td className="px-4 py-3 text-sm text-right font-medium text-gray-900">
+                  <td className="px-4 py-3 text-sm text-right font-medium text-gray-900 dark:text-white">
                     {line.credit_amount > 0
                       ? formatCurrency(line.credit_amount)
                       : "-"}
@@ -515,10 +585,10 @@ const EntryDetailsView = ({ entry, onClose }) => {
                 </tr>
               ))}
             </tbody>
-            <tfoot className="bg-gray-50">
+            <tfoot className="bg-gray-50 dark:bg-gray-700">
               <tr>
                 <td
-                  colSpan="2"
+                  colSpan="3"
                   className="px-4 py-3 text-sm font-medium text-right"
                 >
                   Totals:
@@ -540,8 +610,15 @@ const EntryDetailsView = ({ entry, onClose }) => {
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
-        {!entry.is_posted && (
-          <button className="btn-primary">Edit Entry</button>
+        {!entry.is_posted && onEdit && entry.entry_type === "manual" && (
+          <button className="btn-primary" onClick={() => onEdit(entry)}>
+            Edit Entry
+          </button>
+        )}
+        {canReverse && (
+          <button className="btn-primary" onClick={() => onReverse(entry)}>
+            Reverse Entry
+          </button>
         )}
       </div>
     </div>

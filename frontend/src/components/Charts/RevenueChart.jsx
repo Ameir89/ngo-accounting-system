@@ -14,17 +14,8 @@ const RevenueChart = ({
 }) => {
   const { formatCurrency } = useLanguage();
 
-  // Default data if none provided
-  const defaultData = [
-    { month: 'Jan', grants: 30000, donations: 15000, services: 8000, total: 53000 },
-    { month: 'Feb', grants: 35000, donations: 18000, services: 9000, total: 62000 },
-    { month: 'Mar', grants: 28000, donations: 12000, services: 7500, total: 47500 },
-    { month: 'Apr', grants: 42000, donations: 22000, services: 11000, total: 75000 },
-    { month: 'May', grants: 38000, donations: 16000, services: 9500, total: 63500 },
-    { month: 'Jun', grants: 45000, donations: 25000, services: 12000, total: 82000 },
-  ];
-
-  const chartData = data.length > 0 ? data : defaultData;
+  // No made-up fallback: an empty data set shows an empty state.
+  const chartData = data || [];
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
@@ -41,6 +32,22 @@ const RevenueChart = ({
     }
     return null;
   };
+
+  if (chartData.length === 0) {
+    return (
+      <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>
+        {title && (
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">{title}</h3>
+        )}
+        <div
+          className="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+          style={{ height }}
+        >
+          No data for this period
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>

@@ -73,9 +73,14 @@ def test_downgrade_and_upgrade_again(setup_app):
 
 
 def test_adopts_database_created_with_create_all(setup_app):
-    # A pre-migration database: everything except the newer auth-state tables
-    old_tables = [t for t in db.metadata.sorted_tables if t.name not in AUTH_STATE_TABLES]
-    db.metadata.create_all(db.engine, tables=old_tables)
+    # A pre-migration database as db.create_all() built it before Phase 2: the
+    # baseline schema without the auth-state tables and without alembic_version.
+    upgrade(directory=database_setup.MIGRATIONS_DIR, revision=database_setup.BASELINE_REVISION)
+    with db.engine.begin() as connection:
+        connection.execute(text('DROP TABLE alembic_version'))
+        for table in AUTH_STATE_TABLES:
+            connection.execute(text(f'DROP TABLE {table}'))
+    assert not AUTH_STATE_TABLES & _tables()
     with db.engine.begin() as connection:
         connection.execute(text(
             "INSERT INTO currencies (code, name, symbol, is_base_currency, is_active) "

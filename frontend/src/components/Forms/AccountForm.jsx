@@ -1,54 +1,90 @@
+import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { useLanguage } from "../../contexts/LanguageContext";
-import { useAccounts } from "../../hooks/useApi/";
+import { useAccounts } from "../../hooks/useApi/accounts";
 
+// account_type values accepted by backend/api/accounts.py (AccountType enum)
+const ACCOUNT_TYPES = ["asset", "liability", "equity", "revenue", "expense"];
+
+/**
+ * Create or edit an account.
+ * Create sends { code, name, name_ar, account_type, parent_id, description }.
+ * Edit sends only what PUT /accounts/<id> changes: { name, name_ar, description, is_active };
+ * code, type and parent are fixed once the account exists.
+ */
 const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
   const { t } = useLanguage();
-  const { data: accountsData } = useAccounts({ type: "", per_page: 1000 });
+  const isEdit = !!editData;
+  const { data: accountsData } = useAccounts({ per_page: 1000 });
   const {
     register,
     handleSubmit,
     watch,
     setValue,
+    getValues,
     formState: { errors },
   } = useForm({
-    defaultValues: editData || {
-      code: "",
-      name: "",
-      name_ar: "",
-      account_type: "asset",
-      parent_id: "",
-      description: "",
+    defaultValues: {
+      code: editData?.code || "",
+      name: editData?.name || "",
+      name_ar: editData?.name_ar || "",
+      account_type: editData?.account_type || "asset",
+      parent_id: editData?.parent_id ? String(editData.parent_id) : "",
+      description: editData?.description || "",
+      is_active: editData ? !!editData.is_active : true,
     },
   });
 
   const accountType = watch("account_type");
-  const parentId = watch("parent_id");
 
-  // Filter parent accounts based on selected type
+  // Parents must be active accounts of the same type
   const availableParents =
     accountsData?.accounts?.filter(
       (account) =>
-        account.account_type === accountType && account.id !== editData?.id
+        account.is_active &&
+        account.account_type === accountType &&
+        account.id !== editData?.id
     ) || [];
 
-  const accountTypes = [
-    { value: "asset", label: t("asset") },
-    { value: "liability", label: t("liability") },
-    { value: "equity", label: t("equity") },
-    { value: "revenue", label: t("revenue") },
-    { value: "expense", label: t("expense") },
-  ];
+  // Changing the type invalidates a parent of another type
+  useEffect(() => {
+    if (isEdit) return;
+    const parentId = getValues("parent_id");
+    if (
+      parentId &&
+      !availableParents.some((account) => String(account.id) === parentId)
+    ) {
+      setValue("parent_id", "");
+    }
+  }, [accountType, isEdit, availableParents, getValues, setValue]);
+
+  const submit = (data) => {
+    const common = {
+      name: data.name.trim(),
+      name_ar: data.name_ar?.trim() || null,
+      description: data.description?.trim() || null,
+    };
+    if (isEdit) {
+      onSubmit({ ...common, is_active: !!data.is_active });
+    } else {
+      onSubmit({
+        ...common,
+        code: data.code.trim(),
+        account_type: data.account_type,
+        parent_id: data.parent_id ? Number(data.parent_id) : null,
+      });
+    }
+  };
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+    <form onSubmit={handleSubmit(submit)} className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div>
           <label className="block text-sm font-medium text-gray-700">
             {t("accountCode")}
           </label>
           <input
-            {...register("code", {
+            {...register("code", isEdit ? {} : {
               required: "Account code is required",
               pattern: {
                 value: /^[A-Za-z0-9]{3,20}$/,
@@ -57,6 +93,7 @@ const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
             })}
             className="form-input"
             placeholder="e.g., 1100"
+            disabled={isEdit}
           />
           {errors.code && (
             <p className="mt-1 text-sm text-red-600">{errors.code.message}</p>
@@ -70,10 +107,11 @@ const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
           <select
             {...register("account_type", { required: true })}
             className="form-select"
+            disabled={isEdit}
           >
-            {accountTypes.map((type) => (
-              <option key={type.value} value={type.value}>
-                {type.label}
+            {ACCOUNT_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {t(type)}
               </option>
             ))}
           </select>
@@ -109,14 +147,22 @@ const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
           <label className="block text-sm font-medium text-gray-700">
             {t("parentAccount")}
           </label>
-          <select {...register("parent_id")} className="form-select">
-            <option value="">-- {t("No Parent Account")} --</option>
-            {availableParents.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.code} - {account.name}
-              </option>
-            ))}
-          </select>
+          {isEdit ? (
+            <input
+              className="form-input"
+              value={editData.parent_name || `-- ${t("No Parent Account")} --`}
+              disabled
+            />
+          ) : (
+            <select {...register("parent_id")} className="form-select">
+              <option value="">-- {t("No Parent Account")} --</option>
+              {availableParents.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.code} - {account.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="md:col-span-2">
@@ -130,7 +176,30 @@ const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
             placeholder="Optional description..."
           />
         </div>
+
+        {isEdit && (
+          <div className="md:col-span-2 flex items-center">
+            <input
+              id="account-is-active"
+              type="checkbox"
+              {...register("is_active")}
+              className="form-checkbox"
+            />
+            <label
+              htmlFor="account-is-active"
+              className="ml-2 text-sm text-gray-700"
+            >
+              {t("active")}
+            </label>
+          </div>
+        )}
       </div>
+
+      {isEdit && (
+        <p className="text-xs text-gray-500">
+          Code, type and parent cannot be changed after an account is created.
+        </p>
+      )}
 
       <div className="flex items-center justify-end space-x-3">
         <button

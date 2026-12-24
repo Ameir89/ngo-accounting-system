@@ -12,6 +12,7 @@ from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import project_actual, budget_actual
+from utils.query_params import parse_bool
 
 reports_bp = Blueprint('reports', __name__)
 validator = RequestValidator()
@@ -35,7 +36,29 @@ def trial_balance():
         as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
-    
+
+    response_data = build_trial_balance(as_of_date)
+
+    if report_format == 'json':
+        return jsonify(response_data)
+    elif report_format == 'pdf':
+        # Generate PDF report
+        from services.report_generator import EnhancedReportGenerator
+        generator = EnhancedReportGenerator()
+        pdf_buffer = generator.generate_trial_balance_pdf(response_data)
+        
+        return send_file(
+            pdf_buffer,
+            as_attachment=True,
+            download_name=f'trial_balance_{as_of_date.strftime("%Y%m%d")}.pdf',
+            mimetype='application/pdf'
+        )
+    else:
+        return jsonify({'message': 'Format not yet implemented'}), 501
+
+
+def build_trial_balance(as_of_date):
+    """Trial balance as of a date (dict). Shared by the report and the exports."""
     # Sum only lines of POSTED entries dated on/before as_of_date.
     # The posted/date filter must be applied to the lines themselves (inner join
     # inside the subquery); filtering only in the ON clause of a second outer
@@ -161,23 +184,7 @@ def trial_balance():
             for acc_type, totals in account_type_totals.items()
         }
     }
-    
-    if report_format == 'json':
-        return jsonify(response_data)
-    elif report_format == 'pdf':
-        # Generate PDF report
-        from services.report_generator import EnhancedReportGenerator
-        generator = EnhancedReportGenerator()
-        pdf_buffer = generator.generate_trial_balance_pdf(response_data)
-        
-        return send_file(
-            pdf_buffer,
-            as_attachment=True,
-            download_name=f'trial_balance_{as_of_date.strftime("%Y%m%d")}.pdf',
-            mimetype='application/pdf'
-        )
-    else:
-        return jsonify({'message': 'Format not yet implemented'}), 501
+    return response_data
 
 @reports_bp.route('/balance-sheet', methods=['GET'])
 @check_permission('reports_read')
@@ -188,7 +195,7 @@ def trial_balance():
 def balance_sheet():
     """Generate balance sheet (statement of financial position)"""
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
-    comparative = request.args.get('comparative', False)
+    comparative = parse_bool(request.args.get('comparative', False))
     
     try:
         as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
@@ -352,7 +359,7 @@ def income_statement():
     """Generate income statement (statement of activities for NGO)"""
     start_date_str = request.args.get('start_date')
     end_date_str = request.args.get('end_date')
-    comparative = request.args.get('comparative', False)
+    comparative = parse_bool(request.args.get('comparative', False))
     
     try:
         start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()

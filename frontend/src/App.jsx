@@ -1,5 +1,6 @@
 // frontend/src/App.jsx - Optimized Version
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "./services/queryClient";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Toaster } from "react-hot-toast";
@@ -39,26 +40,7 @@ const BudgetManagement = lazy(() => import("./pages/BudgetManagement"));
 const AuditTrail = lazy(() => import("./pages/AuditTrail"));
 const UserManagement = lazy(() => import("./pages/UserManagement"));
 
-// Optimized Query Client with better defaults
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: (failureCount, error) => {
-        // Don't retry on 4xx errors
-        if (error?.response?.status >= 400 && error?.response?.status < 500) {
-          return false;
-        }
-        return failureCount < 3;
-      },
-      staleTime: 5 * 60 * 1000, // 5 minutes
-      gcTime: 10 * 60 * 1000, // 10 minutes (renamed from cacheTime)
-    },
-    mutations: {
-      retry: 1,
-    },
-  },
-});
+// The app's QueryClient is shared with non-React code (services/queryClient.js)
 
 // Route-level permission guard. The server enforces permissions on every
 // API call; this keeps users from landing on pages they cannot use.

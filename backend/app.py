@@ -169,6 +169,7 @@ def create_app(config_name=None, config_overrides=None):
     
     # Enhanced health check endpoint
     @app.route('/health')
+    @app.route('/api/v1/health')  # the frontend calls it under the API prefix
     # @limiter.limit("10 per minute")
     def health_check():
         try:

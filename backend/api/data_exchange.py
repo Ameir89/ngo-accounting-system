@@ -1,5 +1,5 @@
 # backend/api/data_exchange.py - Data Import/Export API
-from flask import Blueprint, request, jsonify, send_file
+from flask import current_app, Blueprint, request, jsonify, send_file
 from flask_jwt_extended import jwt_required
 from werkzeug.utils import secure_filename
 import os
@@ -117,10 +117,8 @@ def export_trial_balance():
     
     try:
         if export_format == 'pdf':
-            # Use report generator for PDF
-            from api.reports import trial_balance
-            # Get trial balance data
-            trial_balance_data = trial_balance()  # This would need to be refactored
+            from api.reports import build_trial_balance
+            trial_balance_data = build_trial_balance(as_of_date)
             
             report_generator = EnhancedReportGenerator()
             pdf_buffer = report_generator.generate_trial_balance_pdf(trial_balance_data)
@@ -243,23 +241,23 @@ def download_journal_entries_template():
 @data_exchange_bp.route('/backup/database', methods=['POST'])
 @check_permission('system_admin')
 def backup_database():
-    """Create a database backup"""
+    """Create a database backup (pg_dump custom format in BACKUP_FOLDER)"""
+    from services.backup_service import BackupError, run_database_backup
+    from services.audit_service import log_audit_trail
+
     try:
-        from services.automated_tasks import AutomatedTaskService
-        
-        # Trigger backup
-        backup_success = AutomatedTaskService.daily_backup()
-        
-        if backup_success:
-            return jsonify({
-                'message': 'Database backup completed successfully',
-                'timestamp': datetime.utcnow().isoformat()
-            })
-        else:
-            return jsonify({'message': 'Database backup failed'}), 500
-    
-    except Exception as e:
-        return jsonify({'message': f'Backup error: {str(e)}'}), 500
+        result = run_database_backup()
+    except BackupError as error:
+        current_app.logger.error("Database backup failed: %s", error)
+        return jsonify({'message': f'Database backup failed: {error}'}), 503
+
+    log_audit_trail('system', 0, 'DATABASE_BACKUP', new_values=result)
+    return jsonify({
+        'message': 'Database backup completed successfully',
+        'timestamp': result['created_at'],
+        'file': result['file'],
+        'size_bytes': result['size_bytes'],
+    })
 
 @data_exchange_bp.route('/export/financial-statements', methods=['GET'])
 @check_permission('reports_read')

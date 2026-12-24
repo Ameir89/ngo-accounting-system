@@ -1,6 +1,8 @@
 # backend/tests/test_reports.py
 from datetime import date, timedelta
 
+import pytest
+
 from tests.conftest import account_id, balanced_lines
 
 TB_URL = '/api/v1/reports/trial-balance'
@@ -37,3 +39,20 @@ def test_trial_balance_keeps_deactivated_account_with_balance(client, login, cre
 def test_trial_balance_requires_permission(client, login):
     assert client.get(TB_URL).status_code == 401
     assert client.get(TB_URL, headers=login('clerk')).status_code == 403
+
+
+@pytest.mark.parametrize('export_format', ['csv', 'excel'])
+def test_trial_balance_export_matches_report(client, login, create_entry, export_format):
+    import io
+    import pandas as pd
+    create_entry(balanced_lines(250), post=True)
+    headers = login('auditor')
+    report = client.get('/api/v1/reports/trial-balance', headers=headers).get_json()
+    response = client.get(f'/api/v1/data-exchange/export/trial-balance?format={export_format}', headers=headers)
+    assert response.status_code == 200, response.get_data(as_text=True)[:200]
+    data = io.BytesIO(response.data)
+    frame = pd.read_csv(data, encoding='utf-8-sig') if export_format == 'csv' else pd.read_excel(data)
+    total = frame[frame['Account Name'] == 'TOTAL'].iloc[0]
+    assert total['Debit'] == report['summary']['total_debit'] == 250
+    assert total['Credit'] == report['summary']['total_credit'] == 250
+    assert len(frame) == report['summary']['accounts_count'] + 1

@@ -10,6 +10,32 @@ from services.audit_service import log_audit_trail
 
 accounts_bp = Blueprint('accounts', __name__)
 
+def _serialize_account(account):
+    return {
+        'id': account.id,
+        'code': account.code,
+        'name': account.name,
+        'name_ar': account.name_ar,
+        'account_type': account.account_type.value,
+        'parent_id': account.parent_id,
+        'parent_name': account.parent.name if account.parent else None,
+        'level': account.level,
+        'is_active': account.is_active,
+        'children_count': len(account.children),
+        'description': account.description,
+        'created_at': account.created_at.isoformat() if account.created_at else None
+    }
+
+
+@accounts_bp.route('/<int:account_id>', methods=['GET'])
+@check_permission('account_read')
+def get_account(account_id):
+    account = db.session.get(Account, account_id)
+    if account is None:
+        return jsonify({'message': 'Account not found'}), 404
+    return jsonify(_serialize_account(account))
+
+
 @accounts_bp.route('', methods=['GET'])
 @check_permission('account_read')
 def get_accounts():
@@ -20,7 +46,6 @@ def get_accounts():
     search = request.args.get('search')
     
     query = Account.query
-    print(Account.account_type)
     # filter by account_type only if provided
     if account_type:
         account_type_upper = account_type.upper()
@@ -42,22 +67,7 @@ def get_accounts():
         page=page, per_page=per_page, error_out=False
     )
     
-    accounts_data = []
-    for account in accounts.items:
-        accounts_data.append({
-            'id': account.id,
-            'code': account.code,
-            'name': account.name,
-            'name_ar': account.name_ar,
-            'account_type': account.account_type.value,
-            'parent_id': account.parent_id,
-            'parent_name': account.parent.name if account.parent else None,
-            'level': account.level,
-            'is_active': account.is_active,
-            'children_count': len(account.children),
-            'description': account.description,
-            'created_at': account.created_at.isoformat()
-        })
+    accounts_data = [_serialize_account(account) for account in accounts.items]
     
     return jsonify({
         'accounts': accounts_data,
