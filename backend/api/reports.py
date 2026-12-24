@@ -35,7 +35,23 @@ def trial_balance():
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
     
-    # Optimized query to get all accounts with their balances
+    # Sum only lines of POSTED entries dated on/before as_of_date.
+    # The posted/date filter must be applied to the lines themselves (inner join
+    # inside the subquery); filtering only in the ON clause of a second outer
+    # join would still let lines of unposted or future entries through.
+    posted_lines = db.session.query(
+        JournalEntryLine.account_id.label('account_id'),
+        func.sum(JournalEntryLine.debit_amount).label('total_debit'),
+        func.sum(JournalEntryLine.credit_amount).label('total_credit')
+    ).join(
+        JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
+    ).filter(
+        JournalEntry.is_posted == True,
+        JournalEntry.entry_date <= as_of_date
+    ).group_by(JournalEntryLine.account_id).subquery()
+
+    # Inactive accounts are kept: a deactivated account may still carry a balance,
+    # and dropping it would unbalance the trial balance.
     query = db.session.query(
         Account.id,
         Account.code,
@@ -44,19 +60,10 @@ def trial_balance():
         Account.account_type,
         Account.parent_id,
         Account.level,
-        func.coalesce(func.sum(JournalEntryLine.debit_amount), 0).label('total_debit'),
-        func.coalesce(func.sum(JournalEntryLine.credit_amount), 0).label('total_credit')
+        func.coalesce(posted_lines.c.total_debit, 0).label('total_debit'),
+        func.coalesce(posted_lines.c.total_credit, 0).label('total_credit')
     ).outerjoin(
-        JournalEntryLine, Account.id == JournalEntryLine.account_id
-    ).outerjoin(
-        JournalEntry, and_(
-            JournalEntryLine.journal_entry_id == JournalEntry.id,
-            JournalEntry.entry_date <= as_of_date,
-            JournalEntry.is_posted == True
-        )
-    ).filter(Account.is_active == True).group_by(
-        Account.id, Account.code, Account.name, Account.name_ar, 
-        Account.account_type, Account.parent_id, Account.level
+        posted_lines, Account.id == posted_lines.c.account_id
     ).order_by(Account.code)
     
     results = query.all()

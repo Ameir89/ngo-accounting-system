@@ -60,6 +60,25 @@ const queryClient = new QueryClient({
   },
 });
 
+// Route-level permission guard. The server enforces permissions on every
+// API call; this keeps users from landing on pages they cannot use.
+const RequirePermission = ({ permission, children }) => {
+  const { hasPermission } = useAuth();
+  if (permission && !hasPermission(permission)) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 text-center">
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+          Access denied
+        </h2>
+        <p className="mt-2 text-gray-600 dark:text-gray-400">
+          You do not have permission to view this page.
+        </p>
+      </div>
+    );
+  }
+  return children;
+};
+
 // Enhanced Protected Route with better loading
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
@@ -151,48 +170,100 @@ const App = () => {
                           >
                             <Suspense fallback={<PageFallback />}>
                               <Routes>
-                                <Route path="/" element={<Dashboard />} />
+                                <Route path="/" element={
+                                    <RequirePermission permission="dashboard_read">
+                                      <Dashboard />
+                                    </RequirePermission>
+                                  } />
                                 <Route
                                   path="/accounts"
-                                  element={<ChartOfAccounts />}
+                                  element={
+                                    <RequirePermission permission="account_read">
+                                      <ChartOfAccounts />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/journal-entries"
-                                  element={<JournalEntries />}
+                                  element={
+                                    <RequirePermission permission="journal_read">
+                                      <JournalEntries />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/cost-centers"
-                                  element={<CostCenters />}
+                                  element={
+                                    <RequirePermission permission="cost_center_read">
+                                      <CostCenters />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/audit-trail"
-                                  element={<AuditTrail />}
+                                  element={
+                                    <RequirePermission permission="audit_read">
+                                      <AuditTrail />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/users"
-                                  element={<UserManagement />}
+                                  element={
+                                    <RequirePermission permission="user_read">
+                                      <UserManagement />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/projects"
-                                  element={<Projects />}
+                                  element={
+                                    <RequirePermission permission="project_read">
+                                      <Projects />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/budgets"
-                                  element={<BudgetManagement />}
+                                  element={
+                                    <RequirePermission permission="budget_read">
+                                      <BudgetManagement />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="/suppliers"
-                                  element={<Suppliers />}
+                                  element={
+                                    <RequirePermission permission="supplier_read">
+                                      <Suppliers />
+                                    </RequirePermission>
+                                  }
                                 />
-                                <Route path="/grants" element={<Grants />} />
+                                <Route path="/grants" element={
+                                    <RequirePermission permission="grant_read">
+                                      <Grants />
+                                    </RequirePermission>
+                                  } />
                                 <Route
                                   path="/fixed-assets"
-                                  element={<FixedAssets />}
+                                  element={
+                                    <RequirePermission permission="asset_read">
+                                      <FixedAssets />
+                                    </RequirePermission>
+                                  }
                                 />
-                                <Route path="/reports" element={<Reports />} />
+                                <Route path="/reports" element={
+                                    <RequirePermission permission="reports_read">
+                                      <Reports />
+                                    </RequirePermission>
+                                  } />
                                 <Route
                                   path="/settings"
-                                  element={<Settings />}
+                                  element={
+                                    <RequirePermission permission="organization_read">
+                                      <Settings />
+                                    </RequirePermission>
+                                  }
                                 />
                                 <Route
                                   path="*"

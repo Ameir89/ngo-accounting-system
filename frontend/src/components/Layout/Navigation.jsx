@@ -105,9 +105,14 @@ const NavigationSection = memo(
     const { hasPermission } = useAuth();
     const location = useLocation();
 
+    // Hide items the user has no permission for. The server enforces
+    // permissions anyway; this only keeps the menu honest.
     const visibleItems = useMemo(
-      () => section.items || [], // Disabled permission check - show all items
-      [section.items]
+      () =>
+        (section.items || []).filter(
+          (item) => !item.permission || hasPermission(item.permission)
+        ),
+      [section.items, hasPermission]
     );
 
     const isParentActive = useMemo(() => {
@@ -484,7 +489,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             name: t("System Settings"),
             href: "/settings",
             icon: Settings,
-            permission: "settings_read",
+            permission: "organization_read",
             description: "Configure system preferences",
             badge: null,
           },

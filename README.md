@@ -22,7 +22,7 @@ A comprehensive financial management solution designed specifically for non-gove
 ```bash
 git clone <repository-url>
 cd ngo-accounting-system
-cp .env.example .env
+cp .env.production.example .env   # then replace every CHANGE_ME value
 docker-compose up -d
 docker-compose exec backend python database_setup.py create
 ```
@@ -48,7 +48,28 @@ npm start
 
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:5000
-- **Default Login**: admin / admin123
+- **Initial Login**: username `admin`. The password is taken from `ADMIN_PASSWORD` when running `database_setup.py`,
+  or a random one is generated and printed once. Change it after the first login.
+
+## 🔐 Configuration & upgrades
+
+- Copy `.env.production.example` and replace every `CHANGE_ME`. In production the backend refuses to
+  start without strong `SECRET_KEY` / `JWT_SECRET_KEY` values.
+- Behind nginx set `TRUSTED_PROXY_COUNT=1`; set `FORCE_HTTPS=true` only once TLS is in place.
+- `CORS_ORIGINS`: comma-separated list of allowed browser origins (not needed when nginx serves the
+  frontend and proxies `/api` on the same origin).
+- Frontend: set `REACT_APP_API_URL` (e.g. in `frontend/.env.local`) to the backend URL including `/api/v1`.
+- Existing databases: run `python database_setup.py sync-roles` after upgrading. It adds new tables
+  (token revocation) and updates the default role permissions; custom roles are not changed.
+
+## 🧪 Tests
+
+```bash
+cd backend
+python -m pytest
+```
+
+CI (`.github/workflows/ci.yml`) runs the backend tests and a frontend production build on every push and PR.
 
 ## 📚 Documentation
 

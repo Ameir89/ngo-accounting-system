@@ -11,6 +11,7 @@ from models import (
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from utils.numbering import next_number
 
 suppliers_bp = Blueprint('suppliers', __name__)
 validator = RequestValidator()
@@ -133,13 +134,7 @@ def create_supplier():
         return jsonify({'message': 'Supplier with this email already exists'}), 400
     
     # Generate supplier number
-    last_supplier = Supplier.query.order_by(Supplier.id.desc()).first()
-    supplier_number = f"SUP{(last_supplier.id + 1 if last_supplier else 1):06d}"
-    
-    # Check for duplicate supplier number
-    while Supplier.query.filter_by(supplier_number=supplier_number).first():
-        supplier_count = Supplier.query.count()
-        supplier_number = f"SUP{supplier_count + 1:06d}"
+    supplier_number = next_number(Supplier.supplier_number, 'SUP', 6)
     
     try:
         supplier = Supplier(
@@ -372,10 +367,7 @@ def create_purchase_order():
     
     # Generate PO number
     year_month = order_date.strftime('%Y%m')
-    po_count = PurchaseOrder.query.filter(
-        PurchaseOrder.po_number.like(f'PO{year_month}%')
-    ).count()
-    po_number = f"PO{year_month}{po_count + 1:04d}"
+    po_number = next_number(PurchaseOrder.po_number, f'PO{year_month}', 4)
     
     try:
         # Create purchase order
@@ -719,8 +711,7 @@ def record_payment(invoice_id):
         }), 400
     
     # Generate payment number
-    payment_count = Payment.query.count()
-    payment_number = f"PAY{payment_count + 1:06d}"
+    payment_number = next_number(Payment.payment_number, 'PAY', 6)
     
     try:
         # Create payment record

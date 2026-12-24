@@ -143,10 +143,11 @@ const tokenManager = new TokenManager();
 // Axios Configuration
 // -----------------------------
 const API_CONFIG = {
+  // REACT_APP_API_URL is read at build/start time. Set it in frontend/.env.local
+  // (e.g. REACT_APP_API_URL=http://localhost:5000/api/v1) or in the deployment.
+  // Never hardcode a server address here.
   development: {
-    baseURL:
-      "http://188.34.167.110:5013/api/v1",
-      // process.env.REACT_APP_API_URL || "http://188.34.167.110:5013/api/v1",
+    baseURL: process.env.REACT_APP_API_URL || "http://localhost:5000/api/v1",
     timeout: 30000,
   },
   production: {
