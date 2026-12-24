@@ -11,6 +11,7 @@ from models import (
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from utils.numbering import next_number
 from services.financial_calculations import FinancialCalculationService
 
 grants_bp = Blueprint('grants', __name__)
@@ -190,10 +191,7 @@ def create_grant():
     
     # Generate grant number
     year = start_date.year
-    grant_count = Grant.query.filter(
-        Grant.grant_number.like(f'GR{year}%')
-    ).count()
-    grant_number = f"GR{year}{grant_count + 1:04d}"
+    grant_number = next_number(Grant.grant_number, f'GR{year}', 4)
     
     # Check for duplicate grant number
     if Grant.query.filter_by(grant_number=grant_number).first():
@@ -361,7 +359,7 @@ def update_grant(grant_id):
     
     if 'status' in data:
         try:
-            grant.status = GrantStatus(data['status'].upper())
+            grant.status = GrantStatus(str(data['status']).lower())
         except ValueError:
             return jsonify({'message': 'Invalid status. Use: active, expired, completed'}), 400
     

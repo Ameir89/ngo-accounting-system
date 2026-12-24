@@ -9,6 +9,10 @@ from models import db, Role, User, Currency, Account, AccountType, OrganizationS
 from werkzeug.security import generate_password_hash
 from datetime import date
 from dotenv import load_dotenv
+import secrets
+import string
+from utils.validators import validate_password
+from utils.permissions import DEFAULT_ROLES, role_permissions_json
 
 
 def create_app():
@@ -24,7 +28,6 @@ def create_app():
     
     app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL')
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-    app.config['SECRET_KEY'] = 'dev-secret-key'
     
     db.init_app(app)
     return app
@@ -39,41 +42,38 @@ def create_default_roles():
     """Create default user roles"""
     print("Creating default roles...")
     
-    roles_data = [
-        {
-            'name': 'Administrator',
-            'description': 'Full system access',
-            'permissions': '["*"]'
-        },
-        {
-            'name': 'Financial Manager',
-            'description': 'Financial management and reporting',
-            'permissions': '["account_create", "account_read", "account_update", "journal_create", "journal_read", "journal_update", "journal_post", "cost_center_read", "project_read", "budget_read", "grant_read", "supplier_read", "asset_read", "reports_read", "dashboard_read"]'
-        },
-        {
-            'name': 'Accountant',
-            'description': 'Accounting operations',
-            'permissions': '["account_read", "journal_create", "journal_read", "cost_center_read", "project_read", "reports_read", "dashboard_read"]'
-        },
-        {
-            'name': 'Data Entry Clerk',
-            'description': 'Data entry operations',
-            'permissions': '["account_read", "journal_create", "journal_read", "cost_center_read", "project_read", "dashboard_read"]'
-        },
-        {
-            'name': 'Auditor',
-            'description': 'Audit and review access',
-            'permissions': '["account_read", "journal_read", "cost_center_read", "project_read", "budget_read", "grant_read", "supplier_read", "asset_read", "reports_read", "dashboard_read", "audit_read"]'
-        }
-    ]
-    
-    for role_data in roles_data:
+    for role_data in DEFAULT_ROLES:
         if not Role.query.filter_by(name=role_data['name']).first():
-            role = Role(**role_data)
-            db.session.add(role)
+            db.session.add(Role(
+                name=role_data['name'],
+                description=role_data['description'],
+                permissions=role_permissions_json(role_data),
+            ))
     
     db.session.commit()
     print("Default roles created successfully!")
+
+def sync_default_roles():
+    """Update the permissions of the default roles in an existing database.
+
+    Only roles named in DEFAULT_ROLES are touched; custom roles are left as they are.
+    """
+    print("Synchronising default role permissions...")
+    for role_data in DEFAULT_ROLES:
+        role = Role.query.filter_by(name=role_data['name']).first()
+        new_permissions = role_permissions_json(role_data)
+        if not role:
+            db.session.add(Role(name=role_data['name'], description=role_data['description'],
+                                permissions=new_permissions))
+            print(f"  created  {role_data['name']}")
+        elif role.permissions != new_permissions:
+            role.permissions = new_permissions
+            role.description = role_data['description']
+            print(f"  updated  {role_data['name']}")
+        else:
+            print(f"  ok       {role_data['name']}")
+    db.session.commit()
+    print("Default roles synchronised.")
 
 def create_admin_user():
     """Create default admin user"""
@@ -85,10 +85,21 @@ def create_admin_user():
         return
     
     if not User.query.filter_by(username='admin').first():
+        password = os.environ.get('ADMIN_PASSWORD')
+        generated = False
+        if password:
+            if len(password) < 12 or not validate_password(password):
+                print("Error: ADMIN_PASSWORD must be at least 12 characters and contain upper- and "
+                      "lower-case letters, a digit and a special character.")
+                sys.exit(1)
+        else:
+            password = _generate_admin_password()
+            generated = True
+
         admin_user = User(
             username='admin',
-            email='admin@ngo.org',
-            password=generate_password_hash('admin123'),
+            email=os.environ.get('ADMIN_EMAIL', 'admin@ngo.org'),
+            password=generate_password_hash(password),
             first_name='System',
             last_name='Administrator',
             role_id=admin_role.id,
@@ -98,9 +109,22 @@ def create_admin_user():
         db.session.commit()
         print("Admin user created successfully!")
         print("Username: admin")
-        print("Password: admin123")
+        if generated:
+            # Shown once, never stored in plain text. Change it after the first login.
+            print(f"Generated password (shown only once, change it after first login): {password}")
+        else:
+            print("Password: taken from ADMIN_PASSWORD")
     else:
         print("Admin user already exists!")
+
+
+def _generate_admin_password(length=20):
+    """Random password that satisfies validate_password()."""
+    alphabet = string.ascii_letters + string.digits + '!@#$%^&*'
+    while True:
+        candidate = ''.join(secrets.choice(alphabet) for _ in range(length))
+        if validate_password(candidate):
+            return candidate
 
 def create_default_currencies():
     """Create default currencies"""
@@ -252,9 +276,20 @@ def main():
         elif command == 'reset':
             print("Dropping all tables...")
             db.drop_all()
-            main()
+            # Re-create in the same context (calling main() again would re-read
+            # 'reset' from argv and loop forever).
+            create_database()
+            create_default_currencies()
+            create_default_roles()
+            create_admin_user()
+            create_chart_of_accounts()
+            create_organization_settings()
+            print("Database reset completed successfully!")
+        elif command == 'sync-roles':
+            create_database()  # adds any new tables (e.g. token_blocklist); existing tables are untouched
+            sync_default_roles()
         else:
-            print("Usage: python database_setup.py [create|reset]")
+            print("Usage: python database_setup.py [create|reset|sync-roles]")
 
 if __name__ == '__main__':
     main()

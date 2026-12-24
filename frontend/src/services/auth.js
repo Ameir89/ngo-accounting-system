@@ -1,6 +1,24 @@
 // frontend/src/services/auth.js - Fixed with missing setupAutoLogout method
 import { apiService, tokenUtils } from './api';
 
+/**
+ * Role name and permissions of a user object as returned by the API.
+ * Login returns { role: { name }, permissions: [...] };
+ * /auth/me returns { role: { name, permissions: [...] } }.
+ */
+export const getRoleName = (user) => {
+  if (!user) return null;
+  if (typeof user.role === 'string') return user.role;
+  return user.role?.name || user.role_name || null;
+};
+
+export const getUserPermissions = (user) => {
+  if (!user) return [];
+  const permissions = user.permissions || user.role?.permissions || [];
+  return Array.isArray(permissions) ? permissions : [];
+};
+
+
 // Enhanced authentication service that works with the new token refresh system
 export const authService = {
   /**
@@ -143,7 +161,7 @@ export const authService = {
       }
 
       const response = await apiService.auth.getMe();
-      const user = response.data;
+      const user = response.data?.user || response.data;
       
       if (user) {
         localStorage.setItem('user', JSON.stringify(user));
@@ -338,38 +356,14 @@ export const authService = {
    */
   hasPermission: (permission, user = null) => {
     const currentUser = user || authService.getCurrentUser();
-    
-    if (!currentUser || !currentUser.role_name) return false;
-    
-    // Admin has all permissions
-    if (currentUser.role_name === 'Administrator') return true;
-    
-    // Define role-based permissions
-    const rolePermissions = {
-      'Financial Manager': [
-        'account_create', 'account_read', 'account_update',
-        'journal_create', 'journal_read', 'journal_update', 'journal_post',
-        'cost_center_read', 'project_read', 'budget_read',
-        'grant_read', 'supplier_read', 'asset_read',
-        'reports_read', 'dashboard_read'
-      ],
-      'Accountant': [
-        'account_read', 'journal_create', 'journal_read',
-        'cost_center_read', 'project_read', 'reports_read', 'dashboard_read'
-      ],
-      'Data Entry Clerk': [
-        'account_read', 'journal_create', 'journal_read',
-        'cost_center_read', 'project_read', 'dashboard_read'
-      ],
-      'Auditor': [
-        'account_read', 'journal_read', 'cost_center_read', 'project_read',
-        'budget_read', 'grant_read', 'supplier_read', 'asset_read',
-        'reports_read', 'dashboard_read', 'audit_read'
-      ]
-    };
+    if (!currentUser) return false;
+    if (!permission) return true;
 
-    const userPermissions = rolePermissions[currentUser.role_name] || [];
-    return userPermissions.includes(permission);
+    // Permissions come from the server (login: user.permissions, /auth/me:
+    // user.role.permissions). The server stays the authority: this check
+    // only decides what the UI shows.
+    const permissions = getUserPermissions(currentUser);
+    return permissions.includes('*') || permissions.includes(permission);
   },
 
   /**
@@ -386,7 +380,7 @@ export const authService = {
       user: user ? {
         id: user.id,
         username: user.username,
-        role: user.role_name,
+        role: getRoleName(user),
         email: user.email
       } : null,
       tokens: tokenDebug,
@@ -507,12 +501,12 @@ export const authUtils = {
   // Role helpers
   isAdmin: (user = null) => {
     const currentUser = user || authService.getCurrentUser();
-    return currentUser?.role_name === 'Administrator';
+    return getRoleName(currentUser) === 'Administrator';
   },
 
   isFinancialManager: (user = null) => {
     const currentUser = user || authService.getCurrentUser();
-    return currentUser?.role_name === 'Financial Manager';
+    return getRoleName(currentUser) === 'Financial Manager';
   },
 
   // Authentication state helpers

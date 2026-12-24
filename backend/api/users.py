@@ -9,6 +9,7 @@ from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from utils.validators import validate_email, validate_password
 from services.audit_service import log_audit_trail
+from services.token_service import revoke_all_user_tokens
 import secrets
 import json
 
@@ -381,6 +382,8 @@ def update_user(user_id):
         if user.id == current_user.id and not data['is_active']:
             return jsonify({'message': 'Cannot deactivate your own account'}), 400
         user.is_active = data['is_active']
+        if not user.is_active:
+            revoke_all_user_tokens(user.id, commit=False)
     elif 'is_active' in data and not is_admin:
         return jsonify({'message': 'Insufficient permissions to change account status'}), 403
     
@@ -462,6 +465,7 @@ def change_user_password(user_id):
     try:
         # Update password
         user.password = generate_password_hash(data['new_password'])
+        revoke_all_user_tokens(user.id, commit=False)
         db.session.commit()
         
         log_audit_trail('users', user.id, 'PASSWORD_CHANGED', 
@@ -492,6 +496,7 @@ def reset_user_password(user_id):
     try:
         # Update password
         user.password = generate_password_hash(temp_password)
+        revoke_all_user_tokens(user.id, commit=False)
         db.session.commit()
         
         log_audit_trail('users', user.id, 'PASSWORD_RESET', 

@@ -23,6 +23,8 @@ from models import db, User, Role, AuditLog
 from utils.validators import validate_email, validate_password
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from utils.rate_limit import limiter
+from services.token_service import revoke_token, revoke_all_user_tokens
 
 auth_bp = Blueprint('auth', __name__)
 validator = RequestValidator()
@@ -79,10 +81,10 @@ def clear_failed_attempts(ip_address):
 
 def get_client_info(request):
     """Extract client information from request"""
-    # Get real IP address considering proxies
-    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr)
-    if client_ip and ',' in client_ip:
-        client_ip = client_ip.split(',')[0].strip()
+    # remote_addr is the real client IP: behind a proxy, ProxyFix (TRUSTED_PROXY_COUNT)
+    # rewrites it from X-Forwarded-For. Reading the header directly would let any
+    # client spoof its IP and bypass the login lockout.
+    client_ip = request.remote_addr
     
     user_agent = request.headers.get('User-Agent', '')[:200]  # Truncate long user agents
     
@@ -93,6 +95,7 @@ def get_client_info(request):
     }
 
 @auth_bp.route('/login', methods=['POST'])
+@limiter.limit(lambda: current_app.config.get('LOGIN_RATE_LIMIT', '10 per minute'))
 @validator.validate_request('login')
 def login():
     """Enhanced user authentication with comprehensive security"""
@@ -118,7 +121,7 @@ def login():
                            'username': data['username'], 
                            'reason': 'user_not_found_or_inactive',
                            **client_info
-                       })
+                       }, user_id=(user.id if user else None))
         return jsonify({'message': 'Invalid credentials'}), 401
     
     # Verify password
@@ -129,7 +132,7 @@ def login():
                            'username': data['username'], 
                            'reason': 'incorrect_password',
                            **client_info
-                       })
+                       }, user_id=user.id)
         return jsonify({'message': 'Invalid credentials'}), 401
     
     # Check for 2FA requirement
@@ -145,7 +148,7 @@ def login():
         if not verify_totp_code(user, data['totp_code']):
             record_failed_attempt(client_info['ip_address'], data['username'])
             log_audit_trail('users', user.id, 'LOGIN_2FA_FAILED', 
-                           new_values={'username': data['username'], **client_info})
+                           new_values={'username': data['username'], **client_info}, user_id=user.id)
             return jsonify({'message': 'Invalid 2FA code'}), 401
     
     # Check concurrent sessions limit
@@ -192,7 +195,7 @@ def login():
                    new_values={
                        'session_id': session_id,
                        **client_info
-                   })
+                   }, user_id=user.id)
     
     # Get user permissions
     try:
@@ -265,7 +268,7 @@ def refresh_token():
     )
     
     log_audit_trail('users', user.id, 'TOKEN_REFRESHED', 
-                   new_values={'session_id': session_id, **client_info})
+                   new_values={'session_id': session_id, **client_info}, user_id=user.id)
     
     return jsonify({
         'access_token': new_access_token,
@@ -285,11 +288,14 @@ def logout():
     # Remove session from active sessions
     if session_id and int(current_user_id) in active_sessions:
         active_sessions[int(current_user_id)].discard(session_id)
+
+    # Revoke this access token so it cannot be reused until it expires
+    revoke_token(jwt_claims)
     
     client_info = get_client_info(request)
     
     log_audit_trail('users', current_user_id, 'LOGOUT', 
-                   new_values={'session_id': session_id, **client_info})
+                   new_values={'session_id': session_id, **client_info}, user_id=current_user_id)
     
     return jsonify({
         'message': 'Logged out successfully',
@@ -308,11 +314,13 @@ def logout_all_sessions():
         active_sessions[int(current_user_id)].clear()
     else:
         session_count = 0
+
+    revoke_all_user_tokens(current_user_id)
     
     client_info = get_client_info(request)
     
     log_audit_trail('users', current_user_id, 'LOGOUT_ALL_SESSIONS', 
-                   new_values={'sessions_terminated': session_count, **client_info})
+                   new_values={'sessions_terminated': session_count, **client_info}, user_id=current_user_id)
     
     return jsonify({
         'message': 'All sessions logged out successfully',
@@ -320,7 +328,8 @@ def logout_all_sessions():
         'logged_out_at': datetime.utcnow().isoformat()
     })
 
-@auth_bp.route('/change-password', methods=['POST'])
+@auth_bp.route('/change-password', methods=['POST', 'PUT'])
+@limiter.limit('10 per hour')
 @jwt_required()
 def change_password():
     """Enhanced password change with security validation"""
@@ -340,7 +349,7 @@ def change_password():
     if not check_password_hash(user.password, data['current_password']):
         client_info = get_client_info(request)
         log_audit_trail('users', user.id, 'PASSWORD_CHANGE_FAILED', 
-                       new_values={'reason': 'incorrect_current_password', **client_info})
+                       new_values={'reason': 'incorrect_current_password', **client_info}, user_id=user.id)
         return jsonify({'message': 'Current password is incorrect'}), 400
     
     # Validate new password strength
@@ -361,8 +370,10 @@ def change_password():
     
     # Update password
     user.password = generate_password_hash(data['new_password'])
+    # Every existing token (including this one) becomes invalid: log in again.
+    revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
-    
+
     # Terminate all sessions except current one (force re-login)
     jwt_claims = get_jwt()
     current_session = jwt_claims.get('session_id')
@@ -374,7 +385,7 @@ def change_password():
     
     client_info = get_client_info(request)
     log_audit_trail('users', user.id, 'PASSWORD_CHANGED', 
-                   new_values={**client_info})
+                   new_values={**client_info}, user_id=user.id)
     
     # Send email notification (if configured)
     send_password_change_notification(user.email, user.first_name)
@@ -386,6 +397,7 @@ def change_password():
     })
 
 @auth_bp.route('/forgot-password', methods=['POST'])
+@limiter.limit('5 per hour')
 def forgot_password():
     """Request password reset with rate limiting"""
     data = request.get_json()
@@ -430,7 +442,7 @@ def forgot_password():
             email_sent = False
         
         log_audit_trail('users', user.id, 'PASSWORD_RESET_REQUESTED', 
-                       new_values={'email_sent': email_sent, **client_info})
+                       new_values={'email_sent': email_sent, **client_info}, user_id=user.id)
     
     # Record attempt
     if reset_attempts_key not in failed_attempts:
@@ -443,6 +455,7 @@ def forgot_password():
     })
 
 @auth_bp.route('/reset-password', methods=['POST'])
+@limiter.limit('10 per hour')
 def reset_password():
     """Reset password using token with enhanced validation"""
     data = request.get_json()
@@ -458,7 +471,7 @@ def reset_password():
     # Verify token exists and is valid
     if token not in password_reset_tokens:
         log_audit_trail('users', 0, 'PASSWORD_RESET_FAILED', 
-                       new_values={'reason': 'invalid_token', **client_info})
+                       new_values={'reason': 'invalid_token', **client_info}, user_id=None)
         return jsonify({'message': 'Invalid or expired reset token'}), 400
     
     token_data = password_reset_tokens[token]
@@ -467,7 +480,7 @@ def reset_password():
     if datetime.utcnow() > token_data['expires_at']:
         del password_reset_tokens[token]
         log_audit_trail('users', token_data['user_id'], 'PASSWORD_RESET_FAILED', 
-                       new_values={'reason': 'token_expired', **client_info})
+                       new_values={'reason': 'token_expired', **client_info}, user_id=token_data['user_id'])
         return jsonify({'message': 'Reset token has expired'}), 400
     
     # Validate new password
@@ -493,8 +506,9 @@ def reset_password():
         return jsonify({'message': 'New password must be different from current password'}), 400
     
     user.password = generate_password_hash(data['new_password'])
+    revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
-    
+
     # Clear all active sessions for security
     if user.id in active_sessions:
         active_sessions[user.id].clear()
@@ -503,7 +517,7 @@ def reset_password():
     del password_reset_tokens[token]
     
     log_audit_trail('users', user.id, 'PASSWORD_RESET_COMPLETED', 
-                   new_values={**client_info})
+                   new_values={**client_info}, user_id=user.id)
     
     # Send confirmation email
     send_password_reset_confirmation(user.email, user.first_name)
@@ -612,7 +626,7 @@ def terminate_session(session_id):
         
         client_info = get_client_info(request)
         log_audit_trail('users', current_user_id, 'SESSION_TERMINATED', 
-                       new_values={'terminated_session_id': session_id, **client_info})
+                       new_values={'terminated_session_id': session_id, **client_info}, user_id=current_user_id)
         
         return jsonify({
             'message': 'Session terminated successfully',

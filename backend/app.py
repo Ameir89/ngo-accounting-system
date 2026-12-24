@@ -4,8 +4,6 @@ from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
 from flask_marshmallow import Marshmallow
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
 from flask_talisman import Talisman
 from datetime import datetime, timedelta
 import os
@@ -16,6 +14,8 @@ from sqlalchemy import text
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from utils.cors_config import setup_cors
+from utils.rate_limit import limiter
+from services.token_service import is_token_revoked
 from config import config
 from models import db, User, Role
 from utils.security import SecurityManager
@@ -37,6 +37,9 @@ from api.budgets import budgets_bp
 from api.currencies import currencies_bp
 from api.dashboard import dashboard_bp
 from api.data_exchange import data_exchange_bp
+from api.users import users_bp
+from api.organization import organization_bp
+from api.audit import audit_bp
 
 def create_app(config_name=None):
     """Application factory pattern with enhanced security"""
@@ -49,64 +52,63 @@ def create_app(config_name=None):
     app.config.from_object(config[config_name])
     config[config_name].init_app(app)
     
-    # Security headers and HTTPS enforcement
-    # if not app.debug:
-    #     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
-    #     Talisman(app, force_https=True, strict_transport_security=True)
-    
+    # Trust X-Forwarded-* only from the configured number of reverse proxies
+    proxy_count = app.config.get('TRUSTED_PROXY_COUNT', 0)
+    if proxy_count > 0:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_count, x_proto=proxy_count,
+                                x_host=proxy_count, x_prefix=proxy_count)
+
+    # Security headers. This is a JSON API: lock the CSP down completely.
+    force_https = app.config.get('FORCE_HTTPS', False)
+    Talisman(
+        app,
+        force_https=force_https,
+        strict_transport_security=force_https,
+        session_cookie_secure=force_https,
+        content_security_policy={'default-src': "'none'", 'frame-ancestors': "'none'"},
+        frame_options='DENY',
+        referrer_policy='no-referrer',
+    )
+
     # Initialize extensions
     db.init_app(app)
-    
+
     # Setup CORS BEFORE registering blueprints
     setup_cors(app)
-    
-    # ma = Marshmallow(app)
-    
-    # Enhanced JWT configuration
+
     jwt = JWTManager(app)
-    jwt.init_app(app)
-    
-    # # Rate limiting
-    # limiter = Limiter(
-    # get_remote_address,
-    # app=app,
-    # default_limits=["1000 per day", "100 per hour"]
-    # )
-    
-   
-    
-    # # Security manager
-    # security_manager = SecurityManager(app)
-    
-    # # Request validator
-    # request_validator = RequestValidator()
-    
+
+    # Reject revoked tokens (logout, logout-all, password change, deactivation)
+    @jwt.token_in_blocklist_loader
+    def check_if_token_revoked(jwt_header, jwt_payload):
+        return is_token_revoked(jwt_payload)
+
+    # Rate limiting (per-route limits are declared on the sensitive endpoints)
+    limiter.init_app(app)
+
     # Setup logging
     setup_logging(app)
-    
-    # JWT error handlers
+
+    # JWT error handlers: never log token contents or claims
     @jwt.expired_token_loader
     def expired_token_callback(jwt_header, jwt_payload):
-        app.logger.warning(f"JWT expired: header={jwt_header}, payload={jwt_payload}")
+        app.logger.info("JWT expired for sub=%s", jwt_payload.get('sub'))
         return jsonify({'message': 'Token has expired'}), 401
 
     @jwt.invalid_token_loader
     def invalid_token_callback(error):
-        app.logger.error(f"JWT invalid: {error}")
-        print(f"JWT invalid: {error}")
-        return jsonify({'message': 'Invalid token', 'error': error}), 401
+        app.logger.warning("Invalid JWT presented: %s", error)
+        return jsonify({'message': 'Invalid token'}), 401
 
     @jwt.unauthorized_loader
     def missing_token_callback(error):
-        app.logger.error(f"JWT unauthorized (missing/invalid header): {error}")
-        return jsonify({'message': 'Authorization token required', 'error': error}), 401
+        return jsonify({'message': 'Authorization token required'}), 401
 
     @jwt.revoked_token_loader
     def revoked_token_callback(jwt_header, jwt_payload):
-        app.logger.warning(f"JWT revoked: header={jwt_header}, payload={jwt_payload}")
+        app.logger.info("Revoked JWT used for sub=%s", jwt_payload.get('sub'))
         return jsonify({'message': 'Token has been revoked'}), 401
 
-    
     # # Handle OPTIONS requests for all routes
     # @app.before_request
     # def handle_preflight():
@@ -150,10 +152,10 @@ def create_app(config_name=None):
     app.register_blueprint(currencies_bp, url_prefix=api_prefix + '/currencies')
     app.register_blueprint(dashboard_bp, url_prefix=api_prefix + '/dashboard')
     app.register_blueprint(data_exchange_bp, url_prefix=api_prefix + '/data-exchange')
+    app.register_blueprint(users_bp, url_prefix=api_prefix + '/users')
+    app.register_blueprint(organization_bp, url_prefix=api_prefix + '/organization')
+    app.register_blueprint(audit_bp, url_prefix=api_prefix + '/audit')
 
-    print("Registered routes:")
-    for rule in app.url_map.iter_rules():
-        print(rule)
     
     # Enhanced health check endpoint
     @app.route('/health')
@@ -192,9 +194,9 @@ def create_app(config_name=None):
             return jsonify(health_status)
             
         except Exception as e:
+            app.logger.error("Health check failed: %s", e)
             return jsonify({
                 'status': 'unhealthy',
-                'error': str(e),
                 'timestamp': datetime.utcnow().isoformat()
             }), 500
     
@@ -217,7 +219,10 @@ def create_app(config_name=None):
                 'budgets': f'{api_prefix}/budgets',
                 'currencies': f'{api_prefix}/currencies',
                 'dashboard': f'{api_prefix}/dashboard',
-                'data_exchange': f'{api_prefix}/data-exchange'
+                'data_exchange': f'{api_prefix}/data-exchange',
+                'users': f'{api_prefix}/users',
+                'organization': f'{api_prefix}/organization',
+                'audit': f'{api_prefix}/audit'
             },
             'documentation': 'https://docs.your-ngo-system.org/api'
         })
@@ -251,4 +256,5 @@ def setup_logging(app):
 app = create_app()
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    # Local development server only; production runs under gunicorn.
+    app.run(debug=app.debug, host=os.environ.get('FLASK_RUN_HOST', '127.0.0.1'), port=5000)

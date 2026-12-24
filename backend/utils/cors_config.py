@@ -41,32 +41,41 @@
 import os
 from flask_cors import CORS
 
+ALLOWED_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"]
+ALLOWED_HEADERS = ["Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token", "Accept", "Origin"]
+EXPOSED_HEADERS = ["X-Total-Count", "X-Page-Count"]
+
+
+def _configured_origins():
+    """Comma-separated CORS_ORIGINS (CORS_ALLOWED_ORIGINS accepted for compatibility)."""
+    raw = os.getenv("CORS_ORIGINS") or os.getenv("CORS_ALLOWED_ORIGINS", "")
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
 def setup_cors(app):
-    flask_env = os.getenv("FLASK_ENV", "development")
-    
-    if flask_env == "development":
-        # Development: Allow all origins
-        print("🌐 CORS: Development mode - allowing all origins")
-        CORS(
-            app,
-            resources={r"/*": {"origins": "*"}},
-            methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-            allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token", "Accept", "Origin"],
-            expose_headers=["X-Total-Count", "X-Page-Count"],
-        )
+    """Configure CORS from a single source.
+
+    Any origin is allowed only when the app runs in debug or testing mode.
+    Otherwise only the origins listed in CORS_ORIGINS are allowed. When the
+    frontend is served from the same origin (nginx proxying /api), no CORS
+    origin is needed at all.
+
+    Credentials (cookies) are not enabled: the API uses Bearer tokens.
+    """
+    if app.debug or app.testing:
+        app.logger.info("CORS: debug/testing mode - allowing all origins")
+        origins = "*"
     else:
-        # Production: Specific origins only
-        origins = []
-        custom_origins = os.getenv("CORS_ALLOWED_ORIGINS", "")
-        if custom_origins:
-            origins = [origin.strip() for origin in custom_origins.split(",") if origin.strip()]
-        
-        print(f"🌐 CORS: Production mode - allowed origins: {origins}")
-        CORS(
-            app,
-            origins=origins,
-            supports_credentials=True,
-            methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-            allow_headers=["Content-Type", "Authorization", "X-Requested-With", "X-CSRF-Token", "Accept", "Origin"],
-            expose_headers=["X-Total-Count", "X-Page-Count"],
-        )
+        origins = _configured_origins()
+        if not origins:
+            app.logger.warning("CORS: no CORS_ORIGINS configured - cross-origin requests will be refused")
+        app.logger.info("CORS: allowed origins: %s", origins)
+
+    CORS(
+        app,
+        resources={r"/api/*": {"origins": origins}, r"/health": {"origins": origins}},
+        methods=ALLOWED_METHODS,
+        allow_headers=ALLOWED_HEADERS,
+        expose_headers=EXPOSED_HEADERS,
+        supports_credentials=False,
+    )

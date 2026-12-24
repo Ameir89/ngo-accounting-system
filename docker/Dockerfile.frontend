@@ -1,31 +1,31 @@
 # docker/Dockerfile.frontend
+# Build context: repository root (see docker-compose.yml).
 
-FROM node:18-alpine as build
+FROM node:18-alpine AS build
 
 WORKDIR /app
 
-# Copy package files
-COPY frontend/package*.json ./
-RUN npm ci --only=production
+# API base URL baked into the bundle at build time
+ARG REACT_APP_API_URL=/api/v1
+ENV REACT_APP_API_URL=$REACT_APP_API_URL
 
-# Copy source code
+# Install all dependencies: the build needs devDependencies (Tailwind, PostCSS)
+COPY frontend/package*.json ./
+RUN npm ci
+
 COPY frontend/ .
 
-# Build application
 RUN npm run build
 
 # Production stage
 FROM nginx:alpine
 
-# Copy built app
 COPY --from=build /app/build /usr/share/nginx/html
+COPY docker/nginx-spa.conf /etc/nginx/conf.d/default.conf
 
-# Copy nginx configuration
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
-
-# Health check
+# nginx:alpine has busybox wget, not curl
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:80 || exit 1
+    CMD wget -q -O /dev/null http://localhost/ || exit 1
 
 EXPOSE 80
 

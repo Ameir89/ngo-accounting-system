@@ -8,6 +8,7 @@ from models import db, Project, CostCenter, Grant, Budget, JournalEntryLine, Jou
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from utils.numbering import next_number
 
 projects_bp = Blueprint('projects', __name__)
 validator = RequestValidator()
@@ -114,9 +115,7 @@ def create_project():
         return jsonify({'message': 'Cost center not found'}), 400
     
     # Generate project code
-    last_project = Project.query.filter_by(cost_center_id=data['cost_center_id']).order_by(Project.id.desc()).first()
-    project_count = Project.query.filter_by(cost_center_id=data['cost_center_id']).count()
-    project_code = f"{cost_center.code}-P{project_count + 1:03d}"
+    project_code = next_number(Project.code, f"{cost_center.code}-P", 3)
     
     # Check if project code already exists
     if Project.query.filter_by(code=project_code).first():

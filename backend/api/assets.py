@@ -9,6 +9,7 @@ from models import db, FixedAsset, DepreciationEntry, AssetDepreciationMethod
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from utils.numbering import next_number
 from services.financial_calculations import FinancialCalculationService
 
 assets_bp = Blueprint('assets', __name__)
@@ -102,8 +103,7 @@ def create_asset():
         return jsonify({'message': 'Useful life must be greater than 0'}), 400
     
     # Generate asset number
-    last_asset = FixedAsset.query.order_by(FixedAsset.id.desc()).first()
-    asset_number = f"FA{(last_asset.id + 1 if last_asset else 1):06d}"
+    asset_number = next_number(FixedAsset.asset_number, 'FA', 6)
     
     # Validate depreciation method
     depreciation_method = data.get('depreciation_method', 'straight_line')

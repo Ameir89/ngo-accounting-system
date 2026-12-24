@@ -431,6 +431,30 @@ class AuditLog(db.Model):
     # Relationships
     user = relationship("User", back_populates="audit_logs")
 
+# JWT revocation
+# New tables only (no column changes on existing tables), so db.create_all()
+# adds them to an existing database without a migration.
+class TokenBlocklist(db.Model):
+    """Individually revoked tokens (logout)."""
+    __tablename__ = 'token_blocklist'
+
+    id = Column(Integer, primary_key=True)
+    jti = Column(String(64), unique=True, nullable=False, index=True)
+    token_type = Column(String(10), nullable=False)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
+    expires_at = Column(DateTime, nullable=False)  # rows can be purged after this
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class UserTokenRevocation(db.Model):
+    """Every token of a user issued before revoked_before is invalid
+    (logout from all sessions, password change/reset, deactivation)."""
+    __tablename__ = 'user_token_revocations'
+
+    user_id = Column(Integer, ForeignKey('users.id'), primary_key=True)
+    revoked_before = Column(DateTime, nullable=False)
+
+
 # Organization Settings
 class OrganizationSettings(db.Model):
     __tablename__ = 'organization_settings'

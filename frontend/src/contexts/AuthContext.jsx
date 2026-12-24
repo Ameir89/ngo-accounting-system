@@ -1,6 +1,6 @@
 // frontend/src/contexts/AuthContext.jsx - Complete Fix
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { authService } from '../services/auth';
+import { authService, getRoleName } from '../services/auth';
 
 const AuthContext = createContext();
 
@@ -324,7 +324,7 @@ export const useAuth = () => {
   
   // Additional derived values with useMemo to prevent recalculation
   const isAdmin = useMemo(() => {
-    return context.user?.role_name === 'Administrator';
+    return getRoleName(context.user) === 'Administrator';
   }, [context.user]);
 
   const userDisplayName = useMemo(() => {
@@ -346,7 +346,7 @@ export const useAuth = () => {
   }, [context.user]);
 
   const userRole = useMemo(() => {
-    return context.user?.role_name || 'Guest';
+    return getRoleName(context.user) || 'Guest';
   }, [context.user]);
 
   return useMemo(() => ({
@@ -378,7 +378,7 @@ export const RoleProtectedComponent = ({ allowedRoles = [], fallback = null, chi
   const { user } = useAuth();
   
   try {
-    if (!user || !allowedRoles.includes(user.role_name)) {
+    if (!user || !allowedRoles.includes(getRoleName(user))) {
       return fallback;
     }
     
