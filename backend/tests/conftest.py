@@ -31,9 +31,8 @@ TEST_USERS = {
 }
 
 
-@pytest.fixture
-def app():
-    app = create_app('testing')
+def make_app(**config_overrides):
+    app = create_app('testing', config_overrides or None)
 
     # The test keeps one app context open for direct DB access; Flask then
     # reuses it for every test request, so clear per-request state the way a
@@ -42,36 +41,48 @@ def app():
     def _fresh_request_state():
         g.pop('current_user', None)
 
+    return app
+
+
+def seed_reference_data():
+    """Roles, one user per default role, a few accounts, a cost center, a project
+    and organization settings. Call inside an app context after create_all()."""
+    db.session.add_all([
+        Currency(code='USD', name='US Dollar', symbol='$', is_base_currency=True),
+        Currency(code='EUR', name='Euro', symbol='E'),
+    ])
+    roles = {}
+    for definition in DEFAULT_ROLES:
+        roles[definition['name']] = Role(name=definition['name'], description=definition['description'],
+                                         permissions=role_permissions_json(definition))
+        db.session.add(roles[definition['name']])
+    db.session.flush()
+    for username, role_name in TEST_USERS.items():
+        db.session.add(User(username=username, email=f'{username}@test.org',
+                            password=generate_password_hash(PASSWORD),
+                            first_name=username.title(), last_name='Test',
+                            role_id=roles[role_name].id))
+    db.session.add_all([
+        Account(code='1111', name='Bank', account_type=AccountType.ASSET),
+        Account(code='4100', name='Grant Revenue', account_type=AccountType.REVENUE),
+        Account(code='5410', name='Office Supplies', account_type=AccountType.EXPENSE),
+    ])
+    cost_center = CostCenter(code='CC1', name='Main')
+    db.session.add(cost_center)
+    db.session.flush()
+    db.session.add(Project(code='CC1-P001', name='Project One', cost_center_id=cost_center.id))
+    db.session.add(OrganizationSettings(organization_name='Test NGO', base_currency_id=1,
+                                        fiscal_year_start=date(2026, 1, 1),
+                                        fiscal_year_end=date(2026, 12, 31)))
+    db.session.commit()
+
+
+@pytest.fixture
+def app():
+    app = make_app()
     with app.app_context():
         db.create_all()
-        db.session.add_all([
-            Currency(code='USD', name='US Dollar', symbol='$', is_base_currency=True),
-            Currency(code='EUR', name='Euro', symbol='E'),
-        ])
-        roles = {}
-        for definition in DEFAULT_ROLES:
-            roles[definition['name']] = Role(name=definition['name'], description=definition['description'],
-                                             permissions=role_permissions_json(definition))
-            db.session.add(roles[definition['name']])
-        db.session.flush()
-        for username, role_name in TEST_USERS.items():
-            db.session.add(User(username=username, email=f'{username}@test.org',
-                                password=generate_password_hash(PASSWORD),
-                                first_name=username.title(), last_name='Test',
-                                role_id=roles[role_name].id))
-        db.session.add_all([
-            Account(code='1111', name='Bank', account_type=AccountType.ASSET),
-            Account(code='4100', name='Grant Revenue', account_type=AccountType.REVENUE),
-            Account(code='5410', name='Office Supplies', account_type=AccountType.EXPENSE),
-        ])
-        cost_center = CostCenter(code='CC1', name='Main')
-        db.session.add(cost_center)
-        db.session.flush()
-        db.session.add(Project(code='CC1-P001', name='Project One', cost_center_id=cost_center.id))
-        db.session.add(OrganizationSettings(organization_name='Test NGO', base_currency_id=1,
-                                            fiscal_year_start=date(2026, 1, 1),
-                                            fiscal_year_end=date(2026, 12, 31)))
-        db.session.commit()
+        seed_reference_data()
         yield app
         db.session.remove()
         db.drop_all()

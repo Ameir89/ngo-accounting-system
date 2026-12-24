@@ -432,8 +432,6 @@ class AuditLog(db.Model):
     user = relationship("User", back_populates="audit_logs")
 
 # JWT revocation
-# New tables only (no column changes on existing tables), so db.create_all()
-# adds them to an existing database without a migration.
 class TokenBlocklist(db.Model):
     """Individually revoked tokens (logout)."""
     __tablename__ = 'token_blocklist'
@@ -453,6 +451,54 @@ class UserTokenRevocation(db.Model):
 
     user_id = Column(Integer, ForeignKey('users.id'), primary_key=True)
     revoked_before = Column(DateTime, nullable=False)
+
+
+# Authentication state shared by every Gunicorn worker and kept across restarts
+# (it used to live in per-process dictionaries).
+class UserSession(db.Model):
+    """A login session. Access and refresh tokens carry its id; revoking the
+    session invalidates both."""
+    __tablename__ = 'user_sessions'
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
+    ip_address = Column(String(45))
+    user_agent = Column(String(200))
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    last_activity = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime)
+
+
+class LoginAttempt(db.Model):
+    """Failed login and password-reset requests, counted for lockout."""
+    __tablename__ = 'login_attempts'
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(20), nullable=False)  # 'login' or 'reset'
+    ip_address = Column(String(45), nullable=False)
+    username = Column(String(100))
+    attempted_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class IpLockout(db.Model):
+    __tablename__ = 'ip_lockouts'
+
+    ip_address = Column(String(45), primary_key=True)
+    locked_until = Column(DateTime, nullable=False)
+
+
+class PasswordResetToken(db.Model):
+    """Only the SHA-256 of the token is stored: a database leak does not give
+    usable reset links."""
+    __tablename__ = 'password_reset_tokens'
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
+    ip_address = Column(String(45))
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime)
 
 
 # Organization Settings

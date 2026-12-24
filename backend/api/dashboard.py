@@ -1,5 +1,7 @@
 # backend/api/dashboard.py - Dashboard Analytics API
-from venv import logger
+import logging
+from types import SimpleNamespace
+
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required
 from datetime import datetime, date, timedelta
@@ -10,6 +12,9 @@ from models import (
 )
 from utils.decorators import check_permission
 from services.analytics_service import AdvancedAnalyticsService
+from services.actuals_service import actual_expenses, actual_expenses_by
+
+logger = logging.getLogger(__name__)
 
 dashboard_bp = Blueprint('dashboard', __name__)
 
@@ -129,13 +134,7 @@ def get_financial_summary():
         JournalEntry.is_posted == True
     ).scalar() or 0
     
-    current_expenses = db.session.query(
-        func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
-    ).join(JournalEntry).join(Account).filter(
-        Account.account_type == AccountType.EXPENSE,
-        JournalEntry.entry_date.between(current_month_start, as_of_date),
-        JournalEntry.is_posted == True
-    ).scalar() or 0
+    current_expenses = actual_expenses(start_date=current_month_start, end_date=as_of_date)
     
     return jsonify({
         'as_of_date': as_of_date.isoformat(),
@@ -207,14 +206,8 @@ def get_expense_breakdown_chart():
         start_date = datetime.strptime(start_date, '%Y-%m-%d').date()
     
     # Get expenses by account
-    expenses = db.session.query(
-        Account.name,
-        func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount).label('amount')
-    ).join(JournalEntryLine).join(JournalEntry).filter(
-        Account.account_type == AccountType.EXPENSE,
-        JournalEntry.entry_date.between(start_date, end_date),
-        JournalEntry.is_posted == True
-    ).group_by(Account.name).all()
+    expenses = [SimpleNamespace(name=row[0], amount=row.actual)
+                for row in actual_expenses_by(Account.name, start_date=start_date, end_date=end_date)]
     
     # Categorize expenses
     expense_categories = {

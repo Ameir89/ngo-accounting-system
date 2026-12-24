@@ -5,11 +5,14 @@ from flask_cors import CORS
 from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
 from flask_marshmallow import Marshmallow
 from flask_talisman import Talisman
+from flask_migrate import Migrate
 from datetime import datetime, timedelta
 import os
 from functools import wraps
 import json
 import logging
+
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations')
 from sqlalchemy import text
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -41,15 +44,19 @@ from api.users import users_bp
 from api.organization import organization_bp
 from api.audit import audit_bp
 
-def create_app(config_name=None):
-    """Application factory pattern with enhanced security"""
+def create_app(config_name=None, config_overrides=None):
+    """Application factory pattern with enhanced security.
+
+    config_overrides (dict) is applied after the config class, e.g. by tests
+    that point several app instances at one database.
+    """
     app = Flask(__name__)
-    
-    
-    
+
     # Load configuration
     config_name = config_name or os.environ.get('FLASK_ENV', 'development')
     app.config.from_object(config[config_name])
+    if config_overrides:
+        app.config.update(config_overrides)
     config[config_name].init_app(app)
     
     # Trust X-Forwarded-* only from the configured number of reverse proxies
@@ -72,6 +79,9 @@ def create_app(config_name=None):
 
     # Initialize extensions
     db.init_app(app)
+    # Schema changes go through Alembic revisions in backend/migrations
+    # (python database_setup.py upgrade), not db.create_all().
+    Migrate(app, db, directory=MIGRATIONS_DIR, compare_type=True, render_as_batch=True)
 
     # Setup CORS BEFORE registering blueprints
     setup_cors(app)

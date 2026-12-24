@@ -12,6 +12,7 @@ from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from services.financial_calculations import FinancialCalculationService
+from services.actuals_service import budget_actual
 
 budgets_bp = Blueprint('budgets', __name__)
 validator = RequestValidator()
@@ -50,16 +51,8 @@ def get_budgets():
     
     budgets_data = []
     for budget in budgets.items:
-        # Calculate actual expenses for budget period
-        actual_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            and_(
-                JournalEntryLine.project_id == budget.project_id,
-                JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                JournalEntry.is_posted == True
-            )
-        ).scalar() or Decimal('0')
+        # Actual expenditure in the budget's period and project (services/actuals_service.py)
+        actual_expenses = budget_actual(budget)
         
         # Calculate variance
         variance = float(budget.total_budget) - float(actual_expenses)
@@ -178,17 +171,7 @@ def get_budget_lines(budget_id):
     
     lines_data = []
     for line in budget_lines:
-        # Calculate actual expenses for this account and budget period
-        actual_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            and_(
-                JournalEntryLine.account_id == line.account_id,
-                JournalEntryLine.project_id == budget.project_id if budget.project_id else True,
-                JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                JournalEntry.is_posted == True
-            )
-        ).scalar() or Decimal('0')
+        actual_expenses = budget_actual(budget, line)
         
         variance = float(line.budgeted_amount) - float(actual_expenses)
         
@@ -232,24 +215,7 @@ def get_budget_variance_analysis(budget_id):
     total_actual = Decimal('0')
     
     for line in budget_lines:
-        # Get actual expenses for this account in the budget period
-        actual_query = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            JournalEntryLine.account_id == line.account_id,
-            JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-            JournalEntry.is_posted == True
-        )
-        
-        # Add project filter if budget is project-specific
-        if budget.project_id:
-            actual_query = actual_query.filter(JournalEntryLine.project_id == budget.project_id)
-        
-        # Add cost center filter if line is cost center-specific
-        if line.cost_center_id:
-            actual_query = actual_query.filter(JournalEntryLine.cost_center_id == line.cost_center_id)
-        
-        actual_expenses = actual_query.scalar() or Decimal('0')
+        actual_expenses = budget_actual(budget, line)
         
         # Calculate variance
         variance_analysis_line = FinancialCalculationService.calculate_budget_variance(

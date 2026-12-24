@@ -10,6 +10,8 @@ from models import (
 )
 import json
 
+from services.actuals_service import grant_actual
+
 class AdvancedAnalyticsService:
     """Service for generating advanced analytics and KPIs"""
     
@@ -277,15 +279,8 @@ class AdvancedAnalyticsService:
         total_utilized = Decimal('0')
         
         for grant in grants:
-            # Calculate expenses charged to this grant's project
-            expenses = db.session.query(
-                func.sum(JournalEntryLine.debit_amount)
-            ).join(JournalEntry).filter(
-                and_(
-                    JournalEntryLine.project_id == grant.project_id,
-                    JournalEntry.is_posted == True
-                )
-            ).scalar() or Decimal('0')
+            # Actual expenditure of the grant (services/actuals_service.py)
+            expenses = grant_actual(grant)
             
             utilization_rate = (expenses / grant.amount * 100) if grant.amount > 0 else 0
             remaining_amount = grant.amount - expenses

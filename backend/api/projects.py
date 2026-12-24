@@ -9,6 +9,7 @@ from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
+from services.actuals_service import actual_expenses_by, actual_expenses_map
 
 projects_bp = Blueprint('projects', __name__)
 validator = RequestValidator()
@@ -49,15 +50,13 @@ def get_projects():
         page=page, per_page=per_page, error_out=False
     )
     
+    # Actual expenditure of the whole page in one query (services/actuals_service.py)
+    actuals = actual_expenses_map(JournalEntryLine.project_id,
+                                  project_ids=[project.id for project in projects.items])
+
     projects_data = []
     for project in projects.items:
-        # Calculate project expenses
-        total_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            JournalEntryLine.project_id == project.id,
-            JournalEntry.is_posted == True
-        ).scalar() or Decimal('0')
+        total_expenses = actuals.get(project.id, Decimal('0'))
         
         # Calculate budget utilization
         budget_utilization = 0
@@ -168,38 +167,29 @@ def get_project_expenses(project_id):
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
     
-    # Build query for expenses
-    query = db.session.query(
-        JournalEntryLine.account_id,
-        func.sum(JournalEntryLine.debit_amount).label('total_amount'),
-        func.count(JournalEntryLine.id).label('transaction_count')
-    ).join(JournalEntry).filter(
-        JournalEntryLine.project_id == project_id,
-        JournalEntry.is_posted == True
+    try:
+        period_start = datetime.strptime(start_date, '%Y-%m-%d').date() if start_date else None
+        period_end = datetime.strptime(end_date, '%Y-%m-%d').date() if end_date else None
+    except ValueError:
+        return jsonify({'message': 'Dates must use YYYY-MM-DD'}), 400
+
+    from models import Account
+    expenses_by_account = actual_expenses_by(
+        Account.id, Account.code, Account.name,
+        project_id=project_id, start_date=period_start, end_date=period_end,
     )
-    
-    if start_date:
-        query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
-    if end_date:
-        query = query.filter(JournalEntry.entry_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
-    
-    expenses_by_account = query.group_by(JournalEntryLine.account_id).all()
     
     expenses_data = []
     total_expenses = Decimal('0')
     
-    for expense in expenses_by_account:
-        from models import Account
-        account = Account.query.get(expense.account_id)
-        amount = expense.total_amount or Decimal('0')
-        total_expenses += amount
-        
+    for expense in sorted(expenses_by_account, key=lambda row: row[1]):
+        total_expenses += expense.actual
         expenses_data.append({
-            'account_id': expense.account_id,
-            'account_code': account.code,
-            'account_name': account.name,
-            'amount': float(amount),
-            'transaction_count': expense.transaction_count,
+            'account_id': expense[0],
+            'account_code': expense[1],
+            'account_name': expense[2],
+            'amount': float(expense.actual),
+            'transaction_count': expense.line_count,
             'percentage_of_total': 0  # Will be calculated after we have total
         })
     

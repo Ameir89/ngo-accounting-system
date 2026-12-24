@@ -16,7 +16,6 @@ from email.mime.multipart import MIMEMultipart
 import smtplib
 import json
 import ipaddress
-from collections import defaultdict
 import time
 
 from models import db, User, Role, AuditLog
@@ -29,55 +28,18 @@ from services.token_service import revoke_token, revoke_all_user_tokens
 auth_bp = Blueprint('auth', __name__)
 validator = RequestValidator()
 
-# In-memory storage for security tracking (use Redis in production)
-failed_attempts = defaultdict(list)
-temporary_locks = {}
-password_reset_tokens = {}
-active_sessions = defaultdict(set)
+# Sessions, lockouts and reset tokens live in the database (services/session_service.py)
+# so every Gunicorn worker sees the same state and it survives restarts.
+from services import session_service as sessions
 
-# Security configuration
-MAX_LOGIN_ATTEMPTS = 5
-LOCKOUT_DURATION = 30  # minutes
-PASSWORD_RESET_EXPIRY = 60  # minutes
-MAX_SESSIONS_PER_USER = 3
+PASSWORD_RESET_EXPIRY = int(sessions.PASSWORD_RESET_EXPIRY.total_seconds() // 60)  # minutes
+LOCKOUT_DURATION = int(sessions.LOCKOUT_DURATION.total_seconds() // 60)  # minutes
 
-def is_ip_blocked(ip_address):
-    """Check if IP is temporarily blocked"""
-    if ip_address in temporary_locks:
-        if datetime.utcnow() < temporary_locks[ip_address]:
-            return True
-        else:
-            del temporary_locks[ip_address]
-    return False
 
 def record_failed_attempt(ip_address, username=None):
-    """Record a failed login attempt"""
-    current_time = datetime.utcnow()
-    
-    # Clean old attempts (older than 15 minutes)
-    cutoff_time = current_time - timedelta(minutes=15)
-    failed_attempts[ip_address] = [
-        attempt for attempt in failed_attempts[ip_address] 
-        if attempt['time'] > cutoff_time
-    ]
-    
-    # Add new attempt
-    failed_attempts[ip_address].append({
-        'time': current_time,
-        'username': username
-    })
-    
-    # Check if should be locked
-    if len(failed_attempts[ip_address]) >= MAX_LOGIN_ATTEMPTS:
-        temporary_locks[ip_address] = current_time + timedelta(minutes=LOCKOUT_DURATION)
-        current_app.logger.warning(f"IP {ip_address} locked due to {MAX_LOGIN_ATTEMPTS} failed attempts")
-
-def clear_failed_attempts(ip_address):
-    """Clear failed attempts for IP on successful login"""
-    if ip_address in failed_attempts:
-        del failed_attempts[ip_address]
-    if ip_address in temporary_locks:
-        del temporary_locks[ip_address]
+    sessions.record_failed_login(ip_address, username)
+    if sessions.get_lockout(ip_address):
+        current_app.logger.warning("IP %s locked after repeated failed logins", ip_address)
 
 def get_client_info(request):
     """Extract client information from request"""
@@ -103,8 +65,8 @@ def login():
     client_info = get_client_info(request)
     
     # Check IP blocking
-    if is_ip_blocked(client_info['ip_address']):
-        lock_time = temporary_locks.get(client_info['ip_address'])
+    lock_time = sessions.get_lockout(client_info['ip_address'])
+    if lock_time:
         return jsonify({
             'message': 'IP temporarily blocked due to multiple failed attempts',
             'locked_until': lock_time.isoformat() if lock_time else None,
@@ -151,24 +113,14 @@ def login():
                            new_values={'username': data['username'], **client_info}, user_id=user.id)
             return jsonify({'message': 'Invalid 2FA code'}), 401
     
-    # Check concurrent sessions limit
-    user_sessions = active_sessions[user.id]
-    if len(user_sessions) >= MAX_SESSIONS_PER_USER:
-        # Remove oldest session
-        oldest_session = min(user_sessions)
-        user_sessions.remove(oldest_session)
-    
-    # Successful authentication
-    clear_failed_attempts(client_info['ip_address'])
-    
-    # Update user login info
+    # Successful authentication: open a session (the oldest ones beyond the
+    # per-user limit are closed) and clear the failure counter.
+    sessions.clear_failed_logins(client_info['ip_address'])
+    session = sessions.create_session(user.id, client_info['ip_address'], client_info['user_agent'])
+    session_id = session.id
     user.last_login = datetime.utcnow()
     db.session.commit()
-    
-    # Create session ID and tokens
-    session_id = secrets.token_urlsafe(32)
-    active_sessions[user.id].add(session_id)
-    
+
     # Create JWT tokens with additional claims
     additional_claims = {
         'user_id': user.id,
@@ -242,14 +194,16 @@ def refresh_token():
     session_id = jwt_claims.get('session_id')
     
     # Validate user exists and is active
-    user = User.query.get(current_user_id)
+    user = db.session.get(User, int(current_user_id))
     if not user or not user.is_active:
         return jsonify({'message': 'User not found or inactive'}), 401
-    
+
     # Validate session is still active
-    if session_id not in active_sessions.get(int(current_user_id), set()):
+    session = sessions.get_active_session(session_id, user.id)
+    if session is None:
         return jsonify({'message': 'Session expired or invalid'}), 401
-    
+    sessions.touch_session(session)
+
     client_info = get_client_info(request)
     
     # Create new access token
@@ -285,11 +239,9 @@ def logout():
     jwt_claims = get_jwt()
     session_id = jwt_claims.get('session_id')
     
-    # Remove session from active sessions
-    if session_id and int(current_user_id) in active_sessions:
-        active_sessions[int(current_user_id)].discard(session_id)
-
-    # Revoke this access token so it cannot be reused until it expires
+    # Closing the session also invalidates its refresh token; the access token
+    # is blocklisted as well (it may predate session tracking).
+    sessions.revoke_session(session_id)
     revoke_token(jwt_claims)
     
     client_info = get_client_info(request)
@@ -308,13 +260,7 @@ def logout_all_sessions():
     """Logout from all active sessions"""
     current_user_id = get_jwt_identity()
     
-    # Clear all sessions for the user
-    if int(current_user_id) in active_sessions:
-        session_count = len(active_sessions[int(current_user_id)])
-        active_sessions[int(current_user_id)].clear()
-    else:
-        session_count = 0
-
+    session_count = sessions.revoke_user_sessions(current_user_id)
     revoke_all_user_tokens(current_user_id)
     
     client_info = get_client_info(request)
@@ -368,21 +314,13 @@ def change_password():
     if check_password_hash(user.password, data['new_password']):
         return jsonify({'message': 'New password must be different from current password'}), 400
     
-    # Update password
+    # Update password. Every session and token (including this one) becomes
+    # invalid: the user logs in again with the new password.
     user.password = generate_password_hash(data['new_password'])
-    # Every existing token (including this one) becomes invalid: log in again.
+    sessions_terminated = sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
 
-    # Terminate all sessions except current one (force re-login)
-    jwt_claims = get_jwt()
-    current_session = jwt_claims.get('session_id')
-    if int(current_user_id) in active_sessions:
-        old_sessions = active_sessions[int(current_user_id)].copy()
-        active_sessions[int(current_user_id)].clear()
-        if current_session:
-            active_sessions[int(current_user_id)].add(current_session)
-    
     client_info = get_client_info(request)
     log_audit_trail('users', user.id, 'PASSWORD_CHANGED', 
                    new_values={**client_info}, user_id=user.id)
@@ -392,7 +330,7 @@ def change_password():
     
     return jsonify({
         'message': 'Password changed successfully',
-        'sessions_terminated': len(old_sessions) - 1 if current_session in old_sessions else len(old_sessions),
+        'sessions_terminated': sessions_terminated,
         'changed_at': datetime.utcnow().isoformat()
     })
 
@@ -407,34 +345,23 @@ def forgot_password():
     
     client_info = get_client_info(request)
     
-    # Rate limiting check
-    reset_attempts_key = f"reset_{client_info['ip_address']}"
-    if reset_attempts_key in failed_attempts:
-        recent_attempts = [
-            attempt for attempt in failed_attempts[reset_attempts_key]
-            if attempt['time'] > datetime.utcnow() - timedelta(hours=1)
-        ]
-        if len(recent_attempts) >= 3:  # Max 3 reset attempts per hour
-            return jsonify({
-                'message': 'Too many password reset attempts. Please try again later.',
-                'retry_after_minutes': 60
-            }), 429
-    
+    # Rate limiting check (max 3 reset requests per hour per IP)
+    if sessions.reset_requests_exceeded(client_info['ip_address']):
+        return jsonify({
+            'message': 'Too many password reset attempts. Please try again later.',
+            'retry_after_minutes': 60
+        }), 429
+
+    sessions.record_reset_request(client_info['ip_address'])
+    db.session.commit()
+
     user = User.query.filter_by(email=data['email']).first()
-    
+
     # Always return success to prevent email enumeration
     if user and user.is_active:
-        # Generate reset token
-        reset_token = secrets.token_urlsafe(32)
-        expiry_time = datetime.utcnow() + timedelta(minutes=PASSWORD_RESET_EXPIRY)
-        
-        password_reset_tokens[reset_token] = {
-            'user_id': user.id,
-            'email': user.email,
-            'expires_at': expiry_time,
-            'ip_address': client_info['ip_address']
-        }
-        
+        reset_token = sessions.create_reset_token(user.id, client_info['ip_address'])
+        db.session.commit()
+
         # Send reset email
         if send_password_reset_email(user.email, user.first_name, reset_token):
             email_sent = True
@@ -443,11 +370,6 @@ def forgot_password():
         
         log_audit_trail('users', user.id, 'PASSWORD_RESET_REQUESTED', 
                        new_values={'email_sent': email_sent, **client_info}, user_id=user.id)
-    
-    # Record attempt
-    if reset_attempts_key not in failed_attempts:
-        failed_attempts[reset_attempts_key] = []
-    failed_attempts[reset_attempts_key].append({'time': datetime.utcnow()})
     
     return jsonify({
         'message': 'If the email exists in our system, a password reset link has been sent',
@@ -468,19 +390,15 @@ def reset_password():
     token = data['token']
     client_info = get_client_info(request)
     
-    # Verify token exists and is valid
-    if token not in password_reset_tokens:
-        log_audit_trail('users', 0, 'PASSWORD_RESET_FAILED', 
+    # Verify token exists, is unused and not expired
+    token_row, token_error = sessions.find_reset_token(token)
+    if token_error == 'invalid':
+        log_audit_trail('users', 0, 'PASSWORD_RESET_FAILED',
                        new_values={'reason': 'invalid_token', **client_info}, user_id=None)
         return jsonify({'message': 'Invalid or expired reset token'}), 400
-    
-    token_data = password_reset_tokens[token]
-    
-    # Check token expiration
-    if datetime.utcnow() > token_data['expires_at']:
-        del password_reset_tokens[token]
-        log_audit_trail('users', token_data['user_id'], 'PASSWORD_RESET_FAILED', 
-                       new_values={'reason': 'token_expired', **client_info}, user_id=token_data['user_id'])
+    if token_error == 'expired':
+        log_audit_trail('users', token_row.user_id, 'PASSWORD_RESET_FAILED',
+                       new_values={'reason': 'token_expired', **client_info}, user_id=token_row.user_id)
         return jsonify({'message': 'Reset token has expired'}), 400
     
     # Validate new password
@@ -496,26 +414,23 @@ def reset_password():
         }), 400
     
     # Update password
-    user = User.query.get(token_data['user_id'])
+    user = db.session.get(User, token_row.user_id)
     if not user or not user.is_active:
-        del password_reset_tokens[token]
+        token_row.used_at = datetime.utcnow()
+        db.session.commit()
         return jsonify({'message': 'User not found or inactive'}), 400
     
     # Check if new password is different from current
     if check_password_hash(user.password, data['new_password']):
         return jsonify({'message': 'New password must be different from current password'}), 400
     
+    # Update password, consume the token and end every session (one transaction)
     user.password = generate_password_hash(data['new_password'])
+    token_row.used_at = datetime.utcnow()
+    sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
 
-    # Clear all active sessions for security
-    if user.id in active_sessions:
-        active_sessions[user.id].clear()
-    
-    # Remove used token
-    del password_reset_tokens[token]
-    
     log_audit_trail('users', user.id, 'PASSWORD_RESET_COMPLETED', 
                    new_values={**client_info}, user_id=user.id)
     
@@ -547,7 +462,7 @@ def get_current_user():
         user_permissions = []
     
     # Get active sessions count
-    active_session_count = len(active_sessions.get(user.id, set()))
+    active_session_count = sessions.active_sessions_query(user.id).count()
     
     return jsonify({
         'user': {
@@ -588,19 +503,16 @@ def get_active_sessions():
     jwt_claims = get_jwt()
     current_session_id = jwt_claims.get('session_id')
     
-    user_sessions = active_sessions.get(int(current_user_id), set())
-    
-    # In a production system, you'd store session metadata in database/Redis
-    sessions_info = []
-    for session in user_sessions:
-        sessions_info.append({
-            'session_id': session,
-            'is_current': session == current_session_id,
-            'created_at': datetime.utcnow().isoformat(),  # This would be actual creation time
-            'last_activity': datetime.utcnow().isoformat(),  # This would be actual last activity
-            'user_agent': 'Unknown',  # This would be stored session data
-            'ip_address': 'Unknown'  # This would be stored session data
-        })
+    user_sessions = sessions.active_sessions_query(current_user_id).order_by(
+        sessions.UserSession.created_at.desc()).all()
+    sessions_info = [{
+        'session_id': session.id,
+        'is_current': session.id == current_session_id,
+        'created_at': session.created_at.isoformat(),
+        'last_activity': session.last_activity.isoformat(),
+        'user_agent': session.user_agent or 'Unknown',
+        'ip_address': session.ip_address or 'Unknown',
+    } for session in user_sessions]
     
     return jsonify({
         'active_sessions': sessions_info,
@@ -620,10 +532,10 @@ def terminate_session(session_id):
         return jsonify({'message': 'Cannot terminate current session. Use logout instead.'}), 400
     
     # Remove session
-    user_sessions = active_sessions.get(int(current_user_id), set())
-    if session_id in user_sessions:
-        user_sessions.remove(session_id)
-        
+    session = sessions.get_active_session(session_id, current_user_id)
+    if session is not None:
+        sessions.revoke_session(session.id, commit=True)
+
         client_info = get_client_info(request)
         log_audit_trail('users', current_user_id, 'SESSION_TERMINATED', 
                        new_values={'terminated_session_id': session_id, **client_info}, user_id=current_user_id)

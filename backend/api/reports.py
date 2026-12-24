@@ -5,12 +5,13 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from models import (
     Budget, BudgetLine, db, Account, AccountType, JournalEntry, JournalEntryLine, 
-    Grant, Project, Donor, CostCenter, FixedAsset, Supplier,
+    Grant, GrantStatus, Project, Donor, CostCenter, FixedAsset, Supplier,
     SupplierInvoice, Currency, OrganizationSettings
 )
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
+from services.actuals_service import project_actual, budget_actual
 
 reports_bp = Blueprint('reports', __name__)
 validator = RequestValidator()
@@ -693,7 +694,7 @@ def cash_flow_statement():
 def grant_utilization_report():
     """Comprehensive grant utilization report"""
     # Get all active grants
-    grants = Grant.query.filter_by(status='active').all()
+    grants = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
     
     grant_utilization_data = []
     total_grants_amount = Decimal('0')
@@ -781,21 +782,8 @@ def project_financial_summary():
     project_summaries = []
     
     for project in projects:
-        # Get project expenses
-        expense_query = db.session.query(
-            func.sum(JournalEntryLine.debit_amount).label('total_expenses')
-        ).join(JournalEntry).filter(
-            JournalEntryLine.project_id == project.id,
-            JournalEntry.is_posted == True
-        )
-        
-        # Apply date filters if provided
-        if start_date:
-            expense_query = expense_query.filter(JournalEntry.entry_date >= start_date)
-        if end_date:
-            expense_query = expense_query.filter(JournalEntry.entry_date <= end_date)
-        
-        total_expenses = expense_query.scalar() or Decimal('0')
+        # Actual expenditure (services/actuals_service.py)
+        total_expenses = project_actual(project, start_date, end_date)
         
         # Get project revenue/grants
         project_grants = Grant.query.filter_by(project_id=project.id).all()
@@ -999,17 +987,7 @@ def budget_comparison_report():
         total_actual = Decimal('0')
         
         for line in budget_lines:
-            # Get actual expenses for this account and period
-            actual_amount = db.session.query(
-                func.sum(JournalEntryLine.debit_amount)
-            ).join(JournalEntry).filter(
-                and_(
-                    JournalEntryLine.account_id == line.account_id,
-                    JournalEntryLine.project_id == budget.project_id if budget.project_id else True,
-                    JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                    JournalEntry.is_posted == True
-                )
-            ).scalar() or Decimal('0')
+            actual_amount = budget_actual(budget, line)
             
             variance = float(line.budgeted_amount) - float(actual_amount)
             variance_percentage = (variance / float(line.budgeted_amount) * 100) if line.budgeted_amount > 0 else 0
