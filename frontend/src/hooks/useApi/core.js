@@ -1,18 +1,21 @@
-import { useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
+// Mutation callbacks run outside React render, so they must not call the
+// useQueryClient() hook; they use the app's shared client instead.
+import { queryClient } from "../../services/queryClient";
 
-// Utility function to handle API errors consistently
+// Utility function to handle API errors consistently. HTTP errors are already
+// shown by the axios interceptor in services/api.js; only toast the others
+// (network errors excepted, which the interceptor also reports).
 export const handleMutationError = (error, defaultMessage) => {
-  const message =
-    error?.response?.data?.message || error?.message || defaultMessage;
-  toast.error(message);
-  console.error("Mutation error:", error);
+  if (!error?.response && error?.message !== "Network error") {
+    toast.error(error?.message || defaultMessage);
+  }
+  console.error("Mutation error:", error?.message || error);
 };
 
 // Utility function to handle optimistic updates
 export const createOptimisticUpdate = (queryKey, updateFn) => ({
   onMutate: async (variables) => {
-    const queryClient = useQueryClient();
     await queryClient.cancelQueries({ queryKey });
     const previousData = queryClient.getQueryData(queryKey);
 
@@ -23,13 +26,11 @@ export const createOptimisticUpdate = (queryKey, updateFn) => ({
     return { previousData };
   },
   onError: (err, variables, context) => {
-    const queryClient = useQueryClient();
     if (context?.previousData) {
       queryClient.setQueryData(queryKey, context.previousData);
     }
   },
   onSettled: () => {
-    const queryClient = useQueryClient();
     queryClient.invalidateQueries({ queryKey });
   },
 });
@@ -48,7 +49,6 @@ export const defaultQueryOptions = {
 // Common mutation success handler factory
 export const createMutationSuccessHandler = (queryKeys, message) => {
   return (response) => {
-    const queryClient = useQueryClient();
     queryKeys.forEach((key) => {
       queryClient.invalidateQueries({ queryKey: key });
     });

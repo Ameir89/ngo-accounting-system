@@ -4,7 +4,9 @@
 import sys
 import os
 from flask import Flask
-from sqlalchemy import text
+from flask_migrate import Migrate, upgrade as alembic_upgrade, stamp as alembic_stamp
+from sqlalchemy import text, inspect
+from sqlalchemy.engine import make_url
 from models import db, Role, User, Currency, Account, AccountType, OrganizationSettings
 from werkzeug.security import generate_password_hash
 from datetime import date
@@ -15,28 +17,69 @@ from utils.validators import validate_password
 from utils.permissions import DEFAULT_ROLES, role_permissions_json
 
 
-def create_app():
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations')
+# The revision that matches the schema db.create_all() produced before migrations
+# existed (plus new tables, which adoption creates).
+BASELINE_REVISION = '0001'
+
+
+def create_app(database_url=None):
     """Create Flask app for database setup"""
     app = Flask(__name__)
     load_dotenv()
-    database_url = os.environ.get('DATABASE_URL')
+    database_url = database_url or os.environ.get('DATABASE_URL')
 
     if not database_url:
-        raise ValueError("❌ DATABASE_URL environment variable not set!")
+        raise ValueError("DATABASE_URL environment variable not set!")
 
-    print(f"✅ Using database URL: {database_url}")
+    # Never print the password
+    print(f"Using database: {make_url(database_url).render_as_string(hide_password=True)}")
     
-    app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL')
+    app.config['SQLALCHEMY_DATABASE_URI'] = database_url
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     
     db.init_app(app)
+    Migrate(app, db, directory=MIGRATIONS_DIR, compare_type=True, render_as_batch=True)
     return app
 
-def create_database():
-    """Create all database tables"""
-    print("Creating database tables...")
-    db.create_all()
-    print("Database tables created successfully!")
+
+def schema_drift():
+    """Differences between the models and the database (empty list = in sync)."""
+    from alembic.migration import MigrationContext
+    from alembic.autogenerate import compare_metadata
+    with db.engine.connect() as connection:
+        context = MigrationContext.configure(connection, opts={'compare_type': True})
+        return compare_metadata(context, db.metadata)
+
+
+def migrate_database():
+    """Bring the schema to the latest Alembic revision.
+
+    A database built with db.create_all() before migrations existed has tables
+    but no alembic_version: its missing (new) tables are created, it is stamped
+    with the baseline revision, and later revisions are applied. Existing tables
+    and data are not modified.
+    """
+    existing = set(inspect(db.engine).get_table_names())
+    if existing and 'alembic_version' not in existing:
+        missing = [table for table in db.metadata.sorted_tables if table.name not in existing]
+        print(f"Adopting existing database: creating {len(missing)} missing table(s) "
+              f"and stamping revision {BASELINE_REVISION}...")
+        db.metadata.create_all(db.engine, tables=missing)
+        alembic_stamp(directory=MIGRATIONS_DIR, revision=BASELINE_REVISION)
+    print("Applying migrations...")
+    alembic_upgrade(directory=MIGRATIONS_DIR)
+
+    drift = schema_drift()
+    if drift:
+        print("WARNING: the database schema differs from the models:")
+        for difference in drift:
+            print(f"  {difference}")
+    else:
+        print("Database schema is up to date.")
+    return drift
+
+
 
 def create_default_roles():
     """Create default user roles"""
@@ -264,7 +307,7 @@ def main():
     
     with app.app_context():
         if command == 'create':
-            create_database()
+            migrate_database()
             create_default_currencies()
             create_default_roles()
             create_admin_user()
@@ -276,20 +319,36 @@ def main():
         elif command == 'reset':
             print("Dropping all tables...")
             db.drop_all()
+            db.session.execute(text('DROP TABLE IF EXISTS alembic_version'))
+            db.session.commit()
             # Re-create in the same context (calling main() again would re-read
             # 'reset' from argv and loop forever).
-            create_database()
+            migrate_database()
             create_default_currencies()
             create_default_roles()
             create_admin_user()
             create_chart_of_accounts()
             create_organization_settings()
             print("Database reset completed successfully!")
+        elif command == 'upgrade':
+            drift = migrate_database()
+            sys.exit(1 if drift else 0)
+        elif command == 'check':
+            drift = schema_drift()
+            for difference in drift:
+                print(f"  {difference}")
+            print("Schema differs from the models." if drift else "Schema matches the models.")
+            sys.exit(1 if drift else 0)
         elif command == 'sync-roles':
-            create_database()  # adds any new tables (e.g. token_blocklist); existing tables are untouched
+            migrate_database()
             sync_default_roles()
+        elif command == 'cleanup':
+            from services.token_service import purge_expired_tokens
+            from services.session_service import purge_expired_auth_state
+            removed = purge_expired_tokens() + purge_expired_auth_state()
+            print(f"Removed {removed} expired authentication record(s).")
         else:
-            print("Usage: python database_setup.py [create|reset|sync-roles]")
+            print("Usage: python database_setup.py [create|upgrade|check|reset|sync-roles|cleanup]")
 
 if __name__ == '__main__':
     main()

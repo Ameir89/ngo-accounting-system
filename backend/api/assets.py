@@ -7,6 +7,7 @@ from datetime import datetime, date
 from decimal import Decimal
 from models import db, FixedAsset, DepreciationEntry, AssetDepreciationMethod
 from utils.decorators import check_permission
+from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
@@ -14,6 +15,40 @@ from services.financial_calculations import FinancialCalculationService
 
 assets_bp = Blueprint('assets', __name__)
 validator = RequestValidator()
+
+def _serialize_asset(asset):
+    annual_depreciation = FinancialCalculationService.calculate_depreciation(
+        asset, asset.depreciation_method.value
+    )
+    years_owned = (date.today() - asset.purchase_date).days / 365.25
+    return {
+        'id': asset.id,
+        'asset_number': asset.asset_number,
+        'name': asset.name,
+        'name_ar': asset.name_ar,
+        'description': asset.description,
+        'purchase_date': asset.purchase_date.isoformat(),
+        'purchase_cost': float(asset.purchase_cost),
+        'useful_life_years': asset.useful_life_years,
+        'depreciation_method': asset.depreciation_method.value,
+        'salvage_value': float(asset.salvage_value or 0),
+        'accumulated_depreciation': float(asset.accumulated_depreciation or 0),
+        'net_book_value': float(asset.net_book_value),
+        'annual_depreciation': float(annual_depreciation),
+        'years_owned': round(years_owned, 2),
+        'is_active': asset.is_active,
+        'created_at': asset.created_at.isoformat() if asset.created_at else None
+    }
+
+
+@assets_bp.route('/<int:asset_id>', methods=['GET'])
+@check_permission('asset_read')
+def get_asset(asset_id):
+    asset = db.session.get(FixedAsset, asset_id)
+    if asset is None:
+        return jsonify({'message': 'Asset not found'}), 404
+    return jsonify(_serialize_asset(asset))
+
 
 @assets_bp.route('', methods=['GET'])
 @check_permission('asset_read')
@@ -41,40 +76,13 @@ def get_assets():
         ))
     
     if is_active is not None:
-        query = query.filter(FixedAsset.is_active == is_active)
+        query = query.filter(FixedAsset.is_active == parse_bool(is_active))
     
     assets = query.order_by(FixedAsset.asset_number).paginate(
         page=page, per_page=per_page, error_out=False
     )
     
-    assets_data = []
-    for asset in assets.items:
-        # Calculate current depreciation and net book value
-        annual_depreciation = FinancialCalculationService.calculate_depreciation(
-            asset, asset.depreciation_method.value
-        )
-        
-        # Calculate age in years
-        years_owned = (date.today() - asset.purchase_date).days / 365.25
-        
-        assets_data.append({
-            'id': asset.id,
-            'asset_number': asset.asset_number,
-            'name': asset.name,
-            'name_ar': asset.name_ar,
-            'description': asset.description,
-            'purchase_date': asset.purchase_date.isoformat(),
-            'purchase_cost': float(asset.purchase_cost),
-            'useful_life_years': asset.useful_life_years,
-            'depreciation_method': asset.depreciation_method.value,
-            'salvage_value': float(asset.salvage_value),
-            'accumulated_depreciation': float(asset.accumulated_depreciation),
-            'net_book_value': float(asset.net_book_value),
-            'annual_depreciation': float(annual_depreciation),
-            'years_owned': round(years_owned, 2),
-            'is_active': asset.is_active,
-            'created_at': asset.created_at.isoformat()
-        })
+    assets_data = [_serialize_asset(asset) for asset in assets.items]
     
     return jsonify({
         'assets': assets_data,

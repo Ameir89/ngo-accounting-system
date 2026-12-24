@@ -5,12 +5,14 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from models import (
     Budget, BudgetLine, db, Account, AccountType, JournalEntry, JournalEntryLine, 
-    Grant, Project, Donor, CostCenter, FixedAsset, Supplier,
+    Grant, GrantStatus, Project, Donor, CostCenter, FixedAsset, Supplier,
     SupplierInvoice, Currency, OrganizationSettings
 )
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
+from services.actuals_service import project_actual, budget_actual
+from utils.query_params import parse_bool
 
 reports_bp = Blueprint('reports', __name__)
 validator = RequestValidator()
@@ -34,7 +36,29 @@ def trial_balance():
         as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
-    
+
+    response_data = build_trial_balance(as_of_date)
+
+    if report_format == 'json':
+        return jsonify(response_data)
+    elif report_format == 'pdf':
+        # Generate PDF report
+        from services.report_generator import EnhancedReportGenerator
+        generator = EnhancedReportGenerator()
+        pdf_buffer = generator.generate_trial_balance_pdf(response_data)
+        
+        return send_file(
+            pdf_buffer,
+            as_attachment=True,
+            download_name=f'trial_balance_{as_of_date.strftime("%Y%m%d")}.pdf',
+            mimetype='application/pdf'
+        )
+    else:
+        return jsonify({'message': 'Format not yet implemented'}), 501
+
+
+def build_trial_balance(as_of_date):
+    """Trial balance as of a date (dict). Shared by the report and the exports."""
     # Sum only lines of POSTED entries dated on/before as_of_date.
     # The posted/date filter must be applied to the lines themselves (inner join
     # inside the subquery); filtering only in the ON clause of a second outer
@@ -160,23 +184,7 @@ def trial_balance():
             for acc_type, totals in account_type_totals.items()
         }
     }
-    
-    if report_format == 'json':
-        return jsonify(response_data)
-    elif report_format == 'pdf':
-        # Generate PDF report
-        from services.report_generator import EnhancedReportGenerator
-        generator = EnhancedReportGenerator()
-        pdf_buffer = generator.generate_trial_balance_pdf(response_data)
-        
-        return send_file(
-            pdf_buffer,
-            as_attachment=True,
-            download_name=f'trial_balance_{as_of_date.strftime("%Y%m%d")}.pdf',
-            mimetype='application/pdf'
-        )
-    else:
-        return jsonify({'message': 'Format not yet implemented'}), 501
+    return response_data
 
 @reports_bp.route('/balance-sheet', methods=['GET'])
 @check_permission('reports_read')
@@ -187,7 +195,7 @@ def trial_balance():
 def balance_sheet():
     """Generate balance sheet (statement of financial position)"""
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
-    comparative = request.args.get('comparative', False)
+    comparative = parse_bool(request.args.get('comparative', False))
     
     try:
         as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
@@ -351,7 +359,7 @@ def income_statement():
     """Generate income statement (statement of activities for NGO)"""
     start_date_str = request.args.get('start_date')
     end_date_str = request.args.get('end_date')
-    comparative = request.args.get('comparative', False)
+    comparative = parse_bool(request.args.get('comparative', False))
     
     try:
         start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
@@ -693,7 +701,7 @@ def cash_flow_statement():
 def grant_utilization_report():
     """Comprehensive grant utilization report"""
     # Get all active grants
-    grants = Grant.query.filter_by(status='active').all()
+    grants = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
     
     grant_utilization_data = []
     total_grants_amount = Decimal('0')
@@ -781,21 +789,8 @@ def project_financial_summary():
     project_summaries = []
     
     for project in projects:
-        # Get project expenses
-        expense_query = db.session.query(
-            func.sum(JournalEntryLine.debit_amount).label('total_expenses')
-        ).join(JournalEntry).filter(
-            JournalEntryLine.project_id == project.id,
-            JournalEntry.is_posted == True
-        )
-        
-        # Apply date filters if provided
-        if start_date:
-            expense_query = expense_query.filter(JournalEntry.entry_date >= start_date)
-        if end_date:
-            expense_query = expense_query.filter(JournalEntry.entry_date <= end_date)
-        
-        total_expenses = expense_query.scalar() or Decimal('0')
+        # Actual expenditure (services/actuals_service.py)
+        total_expenses = project_actual(project, start_date, end_date)
         
         # Get project revenue/grants
         project_grants = Grant.query.filter_by(project_id=project.id).all()
@@ -999,17 +994,7 @@ def budget_comparison_report():
         total_actual = Decimal('0')
         
         for line in budget_lines:
-            # Get actual expenses for this account and period
-            actual_amount = db.session.query(
-                func.sum(JournalEntryLine.debit_amount)
-            ).join(JournalEntry).filter(
-                and_(
-                    JournalEntryLine.account_id == line.account_id,
-                    JournalEntryLine.project_id == budget.project_id if budget.project_id else True,
-                    JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                    JournalEntry.is_posted == True
-                )
-            ).scalar() or Decimal('0')
+            actual_amount = budget_actual(budget, line)
             
             variance = float(line.budgeted_amount) - float(actual_amount)
             variance_percentage = (variance / float(line.budgeted_amount) * 100) if line.budgeted_amount > 0 else 0

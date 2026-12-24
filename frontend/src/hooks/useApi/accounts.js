@@ -1,24 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
 import { apiService } from "../../services/api";
-import {
-  createMutationErrorHandler,
-  createMutationSuccessHandler,
-  defaultQueryOptions,
-} from "./core";
+import { defaultQueryOptions } from "./core";
 
 // ===== ACCOUNTS HOOKS =====
+// Backend filters: page, per_page, type (asset|liability|equity|revenue|expense), search.
+// Response: { accounts, total, pages, current_page }.
 export const useAccounts = (params = {}) => {
   return useQuery({
     queryKey: ["accounts", params],
     queryFn: () => apiService.accounts.getAll(params),
     select: (data) => data.data,
+    keepPreviousData: true,
     ...defaultQueryOptions,
   });
 };
 
 export const useAccount = (id) => {
   return useQuery({
-    queryKey: ["accounts", id],
+    queryKey: ["accounts", "detail", id],
     queryFn: () => apiService.accounts.getById(id),
     select: (data) => data.data,
     enabled: !!id,
@@ -35,41 +35,40 @@ export const useAccountsHierarchy = () => {
   });
 };
 
-export const useCreateAccount = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.accounts.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["accounts"]],
-      "Account created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create account"),
-  });
-};
-
-export const useUpdateAccount = () => {
+// HTTP errors are already toasted by the api.js interceptor, so the mutations
+// below only log them (no second toast).
+const useAccountMutation = (mutationFn, successMessage, errorLabel) => {
   const queryClient = useQueryClient();
-
   return useMutation({
-    mutationFn: ({ id, data }) => apiService.accounts.update(id, data),
-    onSuccess: (response, { id }) => {
+    mutationFn,
+    onSuccess: (response) => {
       queryClient.invalidateQueries({ queryKey: ["accounts"] });
-      queryClient.invalidateQueries({ queryKey: ["accounts", id] });
-      return createMutationSuccessHandler(
-        [],
-        "Account updated successfully"
-      )(response);
+      toast.success(response?.data?.message || successMessage);
+      return response.data;
     },
-    onError: createMutationErrorHandler("Failed to update account"),
+    onError: (error) => console.error(errorLabel, error),
   });
 };
 
-export const useDeleteAccount = () => {
-  return useMutation({
-    mutationFn: (id) => apiService.accounts.delete(id),
-    onSuccess: createMutationSuccessHandler(
-      [["accounts"]],
-      "Account deleted successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to delete account"),
-  });
-};
+export const useCreateAccount = () =>
+  useAccountMutation(
+    (data) => apiService.accounts.create(data),
+    "Account created successfully",
+    "Failed to create account"
+  );
+
+// The backend only updates name, name_ar, description and is_active.
+export const useUpdateAccount = () =>
+  useAccountMutation(
+    ({ id, data }) => apiService.accounts.update(id, data),
+    "Account updated successfully",
+    "Failed to update account"
+  );
+
+// Soft delete (deactivates); refused for accounts with children or journal lines.
+export const useDeleteAccount = () =>
+  useAccountMutation(
+    (id) => apiService.accounts.delete(id),
+    "Account deleted successfully",
+    "Failed to delete account"
+  );

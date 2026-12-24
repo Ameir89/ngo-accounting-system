@@ -1,10 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
 import { apiService } from "../../services/api";
-import {
-  defaultQueryOptions,
-  createMutationSuccessHandler,
-  createMutationErrorHandler,
-} from "./core";
+import { defaultQueryOptions } from "./core";
+
+// HTTP errors are already reported by the api.js interceptor, so the
+// mutations below only log them (no second toast).
+const useProjectMutation = (mutationFn, successMessage, errorLabel) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (response) => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["cost-centers"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success(response?.data?.message || successMessage);
+      return response.data;
+    },
+    onError: (error) => console.error(errorLabel, error),
+  });
+};
 
 // ===== PROJECTS HOOKS =====
 export const useProjects = (params = {}) => {
@@ -12,6 +26,7 @@ export const useProjects = (params = {}) => {
     queryKey: ["projects", params],
     queryFn: () => apiService.projects.getAll(params),
     select: (data) => data.data,
+    keepPreviousData: true,
     ...defaultQueryOptions,
   });
 };
@@ -26,45 +41,26 @@ export const useProject = (id) => {
   });
 };
 
-export const useCreateProject = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.projects.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["projects"], ["dashboard"]],
-      "Project created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create project"),
-  });
-};
+export const useCreateProject = () =>
+  useProjectMutation(
+    (data) => apiService.projects.create(data),
+    "Project created successfully",
+    "Create project failed:"
+  );
 
-export const useUpdateProject = () => {
-  const queryClient = useQueryClient();
+export const useUpdateProject = () =>
+  useProjectMutation(
+    ({ id, data }) => apiService.projects.update(id, data),
+    "Project updated successfully",
+    "Update project failed:"
+  );
 
-  return useMutation({
-    mutationFn: ({ id, data }) => apiService.projects.update(id, data),
-    onSuccess: (response, { id }) => {
-      queryClient.invalidateQueries({ queryKey: ["projects"] });
-      queryClient.invalidateQueries({ queryKey: ["projects", id] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-      return createMutationSuccessHandler(
-        [],
-        "Project updated successfully"
-      )(response);
-    },
-    onError: createMutationErrorHandler("Failed to update project"),
-  });
-};
-
-export const useDeleteProject = () => {
-  return useMutation({
-    mutationFn: (id) => apiService.projects.delete(id),
-    onSuccess: createMutationSuccessHandler(
-      [["projects"], ["dashboard"]],
-      "Project deleted successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to delete project"),
-  });
-};
+export const useDeleteProject = () =>
+  useProjectMutation(
+    (id) => apiService.projects.delete(id),
+    "Project deleted successfully",
+    "Delete project failed:"
+  );
 
 export const useProjectExpenses = (id, params = {}) => {
   return useQuery({

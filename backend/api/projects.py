@@ -6,12 +6,72 @@ from datetime import datetime, date
 from decimal import Decimal
 from models import db, Project, CostCenter, Grant, Budget, JournalEntryLine, JournalEntry
 from utils.decorators import check_permission
+from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
+from services.actuals_service import actual_expenses_by, actual_expenses_map, project_actual
 
 projects_bp = Blueprint('projects', __name__)
 validator = RequestValidator()
+
+def _project_status(project):
+    if not project.is_active:
+        return 'inactive'
+    if project.end_date and project.end_date < date.today():
+        return 'completed'
+    return 'active'
+
+
+def _serialize_project(project, total_expenses):
+    budget = project.budget_amount or Decimal('0')
+    return {
+        'id': project.id,
+        'code': project.code,
+        'name': project.name,
+        'name_ar': project.name_ar,
+        'description': project.description,
+        'start_date': project.start_date.isoformat() if project.start_date else None,
+        'end_date': project.end_date.isoformat() if project.end_date else None,
+        'budget_amount': float(budget),
+        'total_expenses': float(total_expenses),
+        'budget_utilization': float(total_expenses / budget * 100) if budget > 0 else 0.0,
+        'remaining_budget': float(budget - total_expenses),
+        'cost_center_id': project.cost_center_id,
+        'cost_center_name': project.cost_center.name if project.cost_center else None,
+        'status': _project_status(project),
+        'is_active': project.is_active,
+        'created_at': project.created_at.isoformat() if project.created_at else None
+    }
+
+
+def _parse_project_dates(data, project=None):
+    """Return (start_date, end_date, error_message)."""
+    try:
+        start = datetime.strptime(data['start_date'], '%Y-%m-%d').date() if data.get('start_date') else None
+        end = datetime.strptime(data['end_date'], '%Y-%m-%d').date() if data.get('end_date') else None
+    except (TypeError, ValueError):
+        return None, None, 'Dates must use YYYY-MM-DD'
+    if project is not None:
+        start = start if 'start_date' in data else project.start_date
+        end = end if 'end_date' in data else project.end_date
+    if start and end and end < start:
+        return None, None, 'End date cannot be before start date'
+    return start, end, None
+
+
+def _parse_budget_amount(value):
+    """Return (Decimal or None, error_message)."""
+    if value in (None, ''):
+        return None, None
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None, 'budget_amount must be a number'
+    if amount < 0:
+        return None, 'budget_amount cannot be negative'
+    return amount, None
+
 
 @projects_bp.route('', methods=['GET'])
 @check_permission('project_read')
@@ -40,7 +100,7 @@ def get_projects():
         ))
     
     if is_active is not None:
-        query = query.filter(Project.is_active == is_active)
+        query = query.filter(Project.is_active == parse_bool(is_active))
     
     if cost_center_id:
         query = query.filter(Project.cost_center_id == cost_center_id)
@@ -49,46 +109,12 @@ def get_projects():
         page=page, per_page=per_page, error_out=False
     )
     
-    projects_data = []
-    for project in projects.items:
-        # Calculate project expenses
-        total_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            JournalEntryLine.project_id == project.id,
-            JournalEntry.is_posted == True
-        ).scalar() or Decimal('0')
-        
-        # Calculate budget utilization
-        budget_utilization = 0
-        if project.budget_amount and project.budget_amount > 0:
-            budget_utilization = (total_expenses / project.budget_amount * 100)
-        
-        # Project status based on dates
-        project_status = 'active'
-        if project.end_date and project.end_date < date.today():
-            project_status = 'completed'
-        elif not project.is_active:
-            project_status = 'inactive'
-        
-        projects_data.append({
-            'id': project.id,
-            'code': project.code,
-            'name': project.name,
-            'name_ar': project.name_ar,
-            'description': project.description,
-            'start_date': project.start_date.isoformat() if project.start_date else None,
-            'end_date': project.end_date.isoformat() if project.end_date else None,
-            'budget_amount': float(project.budget_amount or 0),
-            'total_expenses': float(total_expenses),
-            'budget_utilization': float(budget_utilization),
-            'remaining_budget': float((project.budget_amount or 0) - total_expenses),
-            'cost_center_id': project.cost_center_id,
-            'cost_center_name': project.cost_center.name if project.cost_center else None,
-            'status': project_status,
-            'is_active': project.is_active,
-            'created_at': project.created_at.isoformat()
-        })
+    # Actual expenditure of the whole page in one query (services/actuals_service.py)
+    actuals = actual_expenses_map(JournalEntryLine.project_id,
+                                  project_ids=[project.id for project in projects.items])
+
+    projects_data = [_serialize_project(project, actuals.get(project.id, Decimal('0')))
+                     for project in projects.items]
     
     return jsonify({
         'projects': projects_data,
@@ -101,7 +127,7 @@ def get_projects():
 @check_permission('project_create')
 def create_project():
     """Create a new project"""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     
     # Validate required fields
     required_fields = ['name', 'cost_center_id']
@@ -121,15 +147,12 @@ def create_project():
     if Project.query.filter_by(code=project_code).first():
         return jsonify({'message': 'Project code already exists'}), 400
     
-    # Validate dates
-    start_date = None
-    end_date = None
-    if data.get('start_date'):
-        start_date = datetime.strptime(data['start_date'], '%Y-%m-%d').date()
-    if data.get('end_date'):
-        end_date = datetime.strptime(data['end_date'], '%Y-%m-%d').date()
-        if start_date and end_date < start_date:
-            return jsonify({'message': 'End date cannot be before start date'}), 400
+    start_date, end_date, error = _parse_project_dates(data)
+    if error:
+        return jsonify({'message': error}), 400
+    budget_amount, error = _parse_budget_amount(data.get('budget_amount'))
+    if error:
+        return jsonify({'message': error}), 400
     
     project = Project(
         code=project_code,
@@ -138,7 +161,7 @@ def create_project():
         description=data.get('description'),
         start_date=start_date,
         end_date=end_date,
-        budget_amount=Decimal(str(data['budget_amount'])) if data.get('budget_amount') else None,
+        budget_amount=budget_amount,
         cost_center_id=data['cost_center_id']
     )
     
@@ -159,6 +182,92 @@ def create_project():
         'message': 'Project created successfully'
     }), 201
 
+@projects_bp.route('/<int:project_id>', methods=['GET'])
+@check_permission('project_read')
+def get_project(project_id):
+    project = db.session.get(Project, project_id)
+    if project is None:
+        return jsonify({'message': 'Project not found'}), 404
+    body = _serialize_project(project, project_actual(project))
+    body['grants'] = [{
+        'id': grant.id,
+        'grant_number': grant.grant_number,
+        'title': grant.title,
+        'amount': float(grant.amount),
+        'status': grant.status.value if grant.status else None,
+    } for grant in project.grants]
+    body['budgets'] = [{
+        'id': budget.id,
+        'name': budget.name,
+        'budget_year': budget.budget_year,
+        'total_budget': float(budget.total_budget or 0),
+    } for budget in project.budgets]
+    return jsonify(body)
+
+
+@projects_bp.route('/<int:project_id>', methods=['PUT'])
+@check_permission('project_update')
+def update_project(project_id):
+    project = db.session.get(Project, project_id)
+    if project is None:
+        return jsonify({'message': 'Project not found'}), 404
+    data = request.get_json(silent=True) or {}
+
+    if 'name' in data and not str(data['name'] or '').strip():
+        return jsonify({'message': 'name cannot be empty'}), 400
+    if 'cost_center_id' in data and not db.session.get(CostCenter, data['cost_center_id'] or 0):
+        return jsonify({'message': 'Cost center not found'}), 400
+    start_date, end_date, error = _parse_project_dates(data, project)
+    if error:
+        return jsonify({'message': error}), 400
+    budget_amount, error = _parse_budget_amount(data.get('budget_amount'))
+    if error:
+        return jsonify({'message': error}), 400
+
+    old_values = {'name': project.name, 'cost_center_id': project.cost_center_id,
+                  'budget_amount': project.budget_amount, 'is_active': project.is_active,
+                  'start_date': project.start_date, 'end_date': project.end_date}
+    for field in ('name', 'name_ar', 'description', 'cost_center_id'):
+        if field in data:
+            setattr(project, field, data[field])
+    if 'is_active' in data:
+        project.is_active = bool(data['is_active'])
+    if 'budget_amount' in data:
+        project.budget_amount = budget_amount
+    project.start_date, project.end_date = start_date, end_date
+
+    log_audit_trail('projects', project.id, 'UPDATE', old_values=old_values, new_values={
+        'name': project.name, 'cost_center_id': project.cost_center_id,
+        'budget_amount': project.budget_amount, 'is_active': project.is_active,
+        'start_date': project.start_date, 'end_date': project.end_date,
+    }, commit=False)
+    db.session.commit()
+    return jsonify({**_serialize_project(project, project_actual(project)),
+                    'message': 'Project updated successfully'})
+
+
+@projects_bp.route('/<int:project_id>', methods=['DELETE'])
+@check_permission('project_delete')
+def delete_project(project_id):
+    """Delete a project that nothing refers to; otherwise deactivate it instead."""
+    project = db.session.get(Project, project_id)
+    if project is None:
+        return jsonify({'message': 'Project not found'}), 404
+    in_use = {
+        'journal_entry_lines': JournalEntryLine.query.filter_by(project_id=project.id).count(),
+        'grants': Grant.query.filter_by(project_id=project.id).count(),
+        'budgets': Budget.query.filter_by(project_id=project.id).count(),
+    }
+    if any(in_use.values()):
+        return jsonify({'message': 'Project is in use and cannot be deleted; deactivate it instead',
+                        'references': in_use}), 409
+    log_audit_trail('projects', project.id, 'DELETE',
+                    old_values={'code': project.code, 'name': project.name}, commit=False)
+    db.session.delete(project)
+    db.session.commit()
+    return jsonify({'message': 'Project deleted successfully'})
+
+
 @projects_bp.route('/<int:project_id>/expenses', methods=['GET'])
 @check_permission('project_read')
 def get_project_expenses(project_id):
@@ -168,38 +277,29 @@ def get_project_expenses(project_id):
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
     
-    # Build query for expenses
-    query = db.session.query(
-        JournalEntryLine.account_id,
-        func.sum(JournalEntryLine.debit_amount).label('total_amount'),
-        func.count(JournalEntryLine.id).label('transaction_count')
-    ).join(JournalEntry).filter(
-        JournalEntryLine.project_id == project_id,
-        JournalEntry.is_posted == True
+    try:
+        period_start = datetime.strptime(start_date, '%Y-%m-%d').date() if start_date else None
+        period_end = datetime.strptime(end_date, '%Y-%m-%d').date() if end_date else None
+    except ValueError:
+        return jsonify({'message': 'Dates must use YYYY-MM-DD'}), 400
+
+    from models import Account
+    expenses_by_account = actual_expenses_by(
+        Account.id, Account.code, Account.name,
+        project_id=project_id, start_date=period_start, end_date=period_end,
     )
-    
-    if start_date:
-        query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
-    if end_date:
-        query = query.filter(JournalEntry.entry_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
-    
-    expenses_by_account = query.group_by(JournalEntryLine.account_id).all()
     
     expenses_data = []
     total_expenses = Decimal('0')
     
-    for expense in expenses_by_account:
-        from models import Account
-        account = Account.query.get(expense.account_id)
-        amount = expense.total_amount or Decimal('0')
-        total_expenses += amount
-        
+    for expense in sorted(expenses_by_account, key=lambda row: row[1]):
+        total_expenses += expense.actual
         expenses_data.append({
-            'account_id': expense.account_id,
-            'account_code': account.code,
-            'account_name': account.name,
-            'amount': float(amount),
-            'transaction_count': expense.transaction_count,
+            'account_id': expense[0],
+            'account_code': expense[1],
+            'account_name': expense[2],
+            'amount': float(expense.actual),
+            'transaction_count': expense.line_count,
             'percentage_of_total': 0  # Will be calculated after we have total
         })
     

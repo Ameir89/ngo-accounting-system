@@ -2,9 +2,33 @@
 import { AlertCircle, CheckCircle, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
+import { useAuth } from "../../contexts/AuthContext";
 import { useLanguage } from "../../contexts/LanguageContext";
-import { useAccounts } from "../../hooks/useApi/";
+import { useAccounts } from "../../hooks/useApi/accounts";
+import { useCurrencies } from "../../hooks/useApi/other";
 import { numberUtils } from "../../services/utils";
+
+const emptyLine = () => ({
+  account_id: "",
+  description: "",
+  debit_amount: "",
+  credit_amount: "",
+  cost_center_id: "",
+  project_id: "",
+});
+
+// API line (numbers, extra read-only fields) -> form line (strings)
+const toFormLine = (line) => ({
+  account_id: line.account_id ? String(line.account_id) : "",
+  description: line.description || "",
+  debit_amount: line.debit_amount > 0 ? Number(line.debit_amount).toFixed(2) : "",
+  credit_amount:
+    line.credit_amount > 0 ? Number(line.credit_amount).toFixed(2) : "",
+  cost_center_id: line.cost_center_id ? String(line.cost_center_id) : "",
+  project_id: line.project_id ? String(line.project_id) : "",
+});
+
+const optionalId = (value) => (value ? Number(value) : null);
 
 // Validation rules
 const validationRules = {
@@ -197,8 +221,14 @@ const AmountInput = ({
 // Main Journal Entry Form Component
 const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
   const { t, formatCurrency } = useLanguage();
+  const { hasPermission } = useAuth();
   const { data: accountsData } = useAccounts({ per_page: 1000 });
+  const { data: currenciesData } = useCurrencies(
+    { is_active: true, per_page: 100 },
+    { enabled: hasPermission("currency_read") }
+  );
   const [balanceError, setBalanceError] = useState(false);
+  const [lineError, setLineError] = useState("");
 
   const defaultValues = useMemo(
     () => ({
@@ -206,26 +236,12 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
         editData?.entry_date || new Date().toISOString().split("T")[0],
       description: editData?.description || "",
       reference_number: editData?.reference_number || "",
-      currency_id: editData?.currency_id || 1,
+      // "" = the organisation's base currency (resolved by the backend)
+      currency_id: editData?.currency_id ? String(editData.currency_id) : "",
       exchange_rate: editData?.exchange_rate || 1,
-      lines: editData?.lines || [
-        {
-          account_id: "",
-          description: "",
-          debit_amount: "",
-          credit_amount: "",
-          cost_center_id: "",
-          project_id: "",
-        },
-        {
-          account_id: "",
-          description: "",
-          debit_amount: "",
-          credit_amount: "",
-          cost_center_id: "",
-          project_id: "",
-        },
-      ],
+      lines: editData?.lines?.length
+        ? editData.lines.map(toFormLine)
+        : [emptyLine(), emptyLine()],
     }),
     [editData]
   );
@@ -270,7 +286,8 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
     );
   }, [watchedLines]);
 
-  const isBalanced = Math.abs(totals.debit - totals.credit) < 0.01;
+  const isBalanced =
+    Math.round(totals.debit * 100) === Math.round(totals.credit * 100);
   const hasAmounts = totals.debit > 0 || totals.credit > 0;
 
   useEffect(() => {
@@ -278,14 +295,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
   }, [isBalanced, hasAmounts]);
 
   const addLine = useCallback(() => {
-    append({
-      account_id: "",
-      description: "",
-      debit_amount: "",
-      credit_amount: "",
-      cost_center_id: "",
-      project_id: "",
-    });
+    append(emptyLine());
   }, [append]);
 
   const removeLine = useCallback(
@@ -305,7 +315,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
         numValue > 0 ? numValue.toString() : ""
       );
 
-      // Clear the opposite field when entering an amount
+      // One side per line: clear the opposite field when entering an amount
       const oppositeField =
         field === "debit_amount" ? "credit_amount" : "debit_amount";
       if (numValue > 0) {
@@ -315,42 +325,69 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
     [setValue]
   );
 
+  const currencies = useMemo(
+    () => currenciesData?.currencies || [],
+    [currenciesData]
+  );
+  const selectedCurrencyId = useWatch({ control, name: "currency_id" });
+  const isBaseCurrency =
+    !selectedCurrencyId ||
+    !!currencies.find((c) => String(c.id) === String(selectedCurrencyId))
+      ?.is_base_currency;
+
   const onFormSubmit = useCallback(
     async (data) => {
-      if (!isBalanced && hasAmounts) {
+      setLineError("");
+      if (!isBalanced) {
         setBalanceError(true);
         return;
       }
 
-      // Filter out empty lines and format data
-      const formattedData = {
-        ...data,
-        lines: data.lines
-          .filter(
-            (line) =>
-              line.account_id &&
-              (numberUtils.parseNumber(line.debit_amount) > 0 ||
-                numberUtils.parseNumber(line.credit_amount) > 0)
-          )
-          .map((line) => ({
-            ...line,
-            debit_amount: numberUtils.parseNumber(line.debit_amount || 0),
-            credit_amount: numberUtils.parseNumber(line.credit_amount || 0),
-          })),
-      };
+      // Skip completely empty lines; reject half-filled ones.
+      const lines = [];
+      for (const [index, line] of data.lines.entries()) {
+        const debit = Math.round(numberUtils.parseNumber(line.debit_amount || 0) * 100) / 100;
+        const credit = Math.round(numberUtils.parseNumber(line.credit_amount || 0) * 100) / 100;
+        const hasAmount = debit > 0 || credit > 0;
+        if (!line.account_id && !hasAmount && !line.description) continue;
+        if (!line.account_id || !hasAmount) {
+          setLineError(`Line ${index + 1}: select an account and enter a debit or a credit amount.`);
+          return;
+        }
+        lines.push({
+          account_id: Number(line.account_id),
+          debit_amount: debit,
+          credit_amount: credit,
+          description: line.description || null,
+          cost_center_id: optionalId(line.cost_center_id),
+          project_id: optionalId(line.project_id),
+        });
+      }
 
-      if (formattedData.lines.length < 2) {
-        setBalanceError(true);
+      if (lines.length < 2) {
+        setLineError("A journal entry needs at least two lines with amounts.");
         return;
+      }
+
+      // Payload accepted by POST/PUT /journal-entries (entry_type is always manual)
+      const payload = {
+        entry_date: data.entry_date,
+        description: data.description.trim(),
+        reference_number: data.reference_number?.trim() || null,
+        lines,
+      };
+      if (data.currency_id) {
+        payload.currency_id = Number(data.currency_id);
+        payload.exchange_rate = isBaseCurrency ? 1 : Number(data.exchange_rate);
       }
 
       try {
-        await onSubmit(formattedData);
+        await onSubmit(payload);
       } catch (error) {
         console.error("Form submission error:", error);
       }
     },
-    [isBalanced, hasAmounts, onSubmit]
+    [isBalanced, isBaseCurrency, onSubmit]
   );
 
   const handleCancel = useCallback(() => {
@@ -368,7 +405,11 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
     }
   }, [isDirty, reset, onCancel]);
 
-  const accounts = accountsData?.accounts || [];
+  // Only active accounts can be used on journal lines
+  const accounts = useMemo(
+    () => (accountsData?.accounts || []).filter((account) => account.is_active),
+    [accountsData]
+  );
 
   return (
     <div className="space-y-6">
@@ -379,7 +420,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
             {editData ? "Edit Journal Entry" : "Create Journal Entry"}
           </h3>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 {t("entryDate")} *
@@ -424,12 +465,29 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Currency
+              </label>
+              <select {...register("currency_id")} className="form-select">
+                <option value="">Base currency</option>
+                {currencies
+                  .filter((currency) => !currency.is_base_currency)
+                  .map((currency) => (
+                    <option key={currency.id} value={currency.id}>
+                      {currency.code} - {currency.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                 Exchange Rate *
               </label>
               <input
                 type="number"
                 step="0.000001"
-                {...register("exchange_rate", validationRules.exchange_rate)}
+                disabled={isBaseCurrency}
+                {...register("exchange_rate", isBaseCurrency ? {} : validationRules.exchange_rate)}
                 className={`form-input ${
                   errors.exchange_rate ? "border-red-300" : ""
                 }`}
@@ -677,7 +735,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
         </div>
 
         {/* Error Messages */}
-        {(balanceError || errors.lines) && (
+        {(balanceError || lineError || errors.lines) && (
           <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
             <div className="flex items-start">
               <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 mt-0.5 mr-3" />
@@ -688,6 +746,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
                     total credits.
                   </p>
                 )}
+                {lineError && <p className="mb-2">{lineError}</p>}
                 {errors.lines && (
                   <p>
                     Please ensure all lines have valid accounts and amounts.

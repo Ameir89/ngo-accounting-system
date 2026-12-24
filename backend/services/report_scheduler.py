@@ -1,7 +1,7 @@
 #  backend/services/report_scheduler.py
 
 from datetime import datetime, timedelta
-from models import db, User, Grant, Project
+from models import db, User, Grant, GrantStatus, Project
 from services.report_generator import EnhancedReportGenerator
 from services.analytics_service import AdvancedAnalyticsService
 import smtplib
@@ -58,7 +58,7 @@ class ReportScheduler:
     
     def generate_donor_reports(self):
         """Generate individual reports for each active donor"""
-        active_grants = Grant.query.filter_by(status='active').all()
+        active_grants = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
         
         donor_reports = {}
         

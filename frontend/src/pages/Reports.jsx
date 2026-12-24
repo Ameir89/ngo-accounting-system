@@ -1,170 +1,175 @@
 // frontend/src/pages/Reports.jsx
 import { Calendar, Download, Eye, FileSpreadsheet, FileText } from 'lucide-react';
 import { useState } from 'react';
-import toast from 'react-hot-toast';
 import Modal from '../components/UI/Modal';
+import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
+import {
+  useExportReport,
+  useGenerateReport,
+  useReportBudgets,
+  useReportProjects,
+} from '../hooks/useApi/reportsAndDashboard';
+
+const today = () => new Date().toISOString().split('T')[0];
+const startOfYear = () => `${new Date().getFullYear()}-01-01`;
+
+// Each report declares the inputs its backend endpoint accepts (backend/api/reports.py)
+// and the exports available for it (backend/api/data_exchange.py).
+const reportTypes = [
+  {
+    id: 'trial-balance',
+    name: 'Trial Balance',
+    nameAr: 'ميزان المراجعة',
+    description: 'Debit and credit balances of all accounts',
+    icon: FileSpreadsheet,
+    color: 'bg-blue-500',
+    inputs: ['as_of_date'],
+    exports: [
+      { kind: 'trial-balance', format: 'pdf', label: 'Export PDF' },
+      { kind: 'trial-balance', format: 'excel', label: 'Export Excel' },
+      { kind: 'trial-balance', format: 'csv', label: 'Export CSV' },
+    ],
+  },
+  {
+    id: 'balance-sheet',
+    name: 'Balance Sheet',
+    nameAr: 'الميزانية العمومية',
+    description: 'Assets, liabilities, and equity as of a date',
+    icon: FileText,
+    color: 'bg-green-500',
+    inputs: ['as_of_date'],
+    exports: [],
+  },
+  {
+    id: 'income-statement',
+    name: 'Statement of Activities',
+    nameAr: 'قائمة الأنشطة',
+    description: 'Revenue and expenses for a period',
+    icon: FileText,
+    color: 'bg-purple-500',
+    inputs: ['start_date', 'end_date'],
+    exports: [
+      { kind: 'financial-statements', format: 'excel', label: 'Export Financial Statements (Excel)' },
+    ],
+  },
+  {
+    id: 'cash-flow',
+    name: 'Cash Flow Statement',
+    nameAr: 'قائمة التدفق النقدي',
+    description: 'Cash inflows and outflows for a period',
+    icon: FileText,
+    color: 'bg-orange-500',
+    inputs: ['start_date', 'end_date'],
+    exports: [],
+  },
+  {
+    id: 'grant-utilization',
+    name: 'Grant Utilization',
+    nameAr: 'استخدام المنح',
+    description: 'Spending against each active grant',
+    icon: FileSpreadsheet,
+    color: 'bg-indigo-500',
+    inputs: [],
+    exports: [],
+  },
+  {
+    id: 'project-financial-summary',
+    name: 'Project Financial Summary',
+    nameAr: 'الملخص المالي للمشاريع',
+    description: 'Budget, expenses and funding by project',
+    icon: FileSpreadsheet,
+    color: 'bg-pink-500',
+    inputs: ['start_date', 'end_date', 'project_id'],
+    exports: [],
+  },
+  {
+    id: 'budget-comparison',
+    name: 'Budget vs Actual',
+    nameAr: 'الموازنة مقابل الفعلي',
+    description: 'Budgeted and actual amounts by budget line',
+    icon: FileSpreadsheet,
+    color: 'bg-teal-500',
+    inputs: ['budget_id', 'period'],
+    exports: [],
+  },
+];
 
 const Reports = () => {
   const [selectedReport, setSelectedReport] = useState('trial-balance');
-  const [dateRange, setDateRange] = useState({
-    start_date: new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0], // Jan 1st
-    end_date: new Date().toISOString().split('T')[0] // Today
-  });
-  const [filters, setFilters] = useState({
-    account_type: '',
+  const [values, setValues] = useState({
+    as_of_date: today(),
+    start_date: startOfYear(),
+    end_date: today(),
     project_id: '',
-    cost_center_id: ''
+    budget_id: '',
+    period: 'monthly',
   });
   const [showPreview, setShowPreview] = useState(false);
-  const [reportData, setReportData] = useState(null);
-  const [generating, setGenerating] = useState(false);
+  const [report, setReport] = useState(null); // { type, params, data }
 
-  const { t, formatCurrency, formatDate } = useLanguage();
-
-  const reportTypes = [
-    {
-      id: 'trial-balance',
-      name: 'Trial Balance',
-      nameAr: 'ميزان المراجعة',
-      description: 'Summary of all account balances',
-      icon: FileSpreadsheet,
-      color: 'bg-blue-500'
-    },
-    {
-      id: 'balance-sheet',
-      name: 'Balance Sheet',
-      nameAr: 'الميزانية العمومية',
-      description: 'Assets, liabilities, and equity summary',
-      icon: FileText,
-      color: 'bg-green-500'
-    },
-    {
-      id: 'income-statement',
-      name: 'Income Statement',
-      nameAr: 'قائمة الدخل',
-      description: 'Revenue and expenses summary',
-      icon: FileText,
-      color: 'bg-purple-500'
-    },
-    {
-      id: 'cash-flow',
-      name: 'Cash Flow Statement',
-      nameAr: 'قائمة التدفق النقدي',
-      description: 'Cash inflows and outflows',
-      icon: FileText,
-      color: 'bg-orange-500'
-    },
-    {
-      id: 'general-ledger',
-      name: 'General Ledger',
-      nameAr: 'دفتر الأستاذ العام',
-      description: 'Detailed account transactions',
-      icon: FileSpreadsheet,
-      color: 'bg-indigo-500'
-    },
-    {
-      id: 'journal-entries',
-      name: 'Journal Entries Report',
-      nameAr: 'تقرير قيود اليومية',
-      description: 'All journal entries for the period',
-      icon: FileText,
-      color: 'bg-pink-500'
-    }
-  ];
-
-  const accountTypes = [
-    { value: '', label: 'All Account Types' },
-    { value: 'asset', label: t('asset') },
-    { value: 'liability', label: t('liability') },
-    { value: 'equity', label: t('equity') },
-    { value: 'revenue', label: t('revenue') },
-    { value: 'expense', label: t('expense') }
-  ];
+  const { t, formatDate } = useLanguage();
+  const { hasPermission } = useAuth();
 
   const selectedReportConfig = reportTypes.find(r => r.id === selectedReport);
+  const inputs = selectedReportConfig.inputs;
+
+  const { data: projects = [] } = useReportProjects(
+    inputs.includes('project_id') && hasPermission('project_read')
+  );
+  const { data: budgets = [] } = useReportBudgets(
+    inputs.includes('budget_id') && hasPermission('budget_read')
+  );
+
+  const generateReport = useGenerateReport();
+  const exportReport = useExportReport();
+
+  const setValue = (field) => (e) => setValues(prev => ({ ...prev, [field]: e.target.value }));
 
   const handleGenerateReport = async () => {
-    setGenerating(true);
+    const params = Object.fromEntries(inputs.map(name => [name, values[name]]));
     try {
-      // Simulate API call - replace with actual API hook
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      // Mock data for demonstration
-      const mockData = generateMockReportData(selectedReport);
-      setReportData(mockData);
+      const data = await generateReport.mutateAsync({ reportType: selectedReport, params });
+      setReport({ type: selectedReport, params, data });
       setShowPreview(true);
-      
-      toast.success('Report generated successfully');
-    } catch (error) {
-      toast.error('Failed to generate report');
-      console.error('Report generation error:', error);
-    } finally {
-      setGenerating(false);
+    } catch {
+      // The api.js interceptor already reported the error
     }
   };
 
-  const handleExportReport = async (format) => {
-    if (!reportData) {
-      toast.error('Please generate the report first');
-      return;
-    }
-
+  const handleExportReport = async ({ kind, format }) => {
+    if (!report) return;
     try {
-      // Simulate export - replace with actual export logic
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      toast.success(`Report exported as ${format.toUpperCase()}`);
-    } catch (error) {
-      toast.error('Failed to export report');
+      await exportReport.mutateAsync({ kind, format, params: report.params });
+    } catch {
+      // The api.js interceptor already reported the error
     }
   };
 
-  const generateMockReportData = (reportType) => {
-    // Mock data generation based on report type
-    switch (reportType) {
-      case 'trial-balance':
-        return {
-          title: 'Trial Balance',
-          period: `${formatDate(dateRange.start_date)} to ${formatDate(dateRange.end_date)}`,
-          data: [
-            { account_code: '1100', account_name: 'Cash and Cash Equivalents', debit: 50000, credit: 0 },
-            { account_code: '1200', account_name: 'Accounts Receivable', debit: 25000, credit: 0 },
-            { account_code: '2100', account_name: 'Accounts Payable', debit: 0, credit: 15000 },
-            { account_code: '3100', account_name: 'Equity', debit: 0, credit: 45000 },
-            { account_code: '4100', account_name: 'Grant Revenue', debit: 0, credit: 30000 },
-            { account_code: '5100', account_name: 'Program Expenses', debit: 15000, credit: 0 }
-          ],
-          totals: { debit: 90000, credit: 90000 }
-        };
-      case 'balance-sheet':
-        return {
-          title: 'Balance Sheet',
-          period: `As of ${formatDate(dateRange.end_date)}`,
-          assets: {
-            current: [
-              { name: 'Cash and Cash Equivalents', amount: 50000 },
-              { name: 'Accounts Receivable', amount: 25000 }
-            ],
-            total: 75000
-          },
-          liabilities: {
-            current: [
-              { name: 'Accounts Payable', amount: 15000 }
-            ],
-            total: 15000
-          },
-          equity: {
-            items: [
-              { name: 'Retained Earnings', amount: 45000 },
-              { name: 'Current Year Surplus', amount: 15000 }
-            ],
-            total: 60000
-          }
-        };
-      default:
-        return { title: 'Report Data', data: [] };
-    }
-  };
+  const dateRangeInvalid =
+    inputs.includes('start_date') && inputs.includes('end_date') &&
+    values.start_date && values.end_date && values.start_date > values.end_date;
+
+  const dateInput = (field, label) => (
+    <div key={field}>
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+        {label}
+      </label>
+      <div className="mt-1 relative">
+        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+          <Calendar className="h-5 w-5 text-gray-400" />
+        </div>
+        <input
+          type="date"
+          className="form-input pl-10"
+          value={values[field]}
+          onChange={setValue(field)}
+        />
+      </div>
+    </div>
+  );
+
+  const reportConfig = report && reportTypes.find(r => r.id === report.type);
 
   return (
     <div className="space-y-6">
@@ -189,25 +194,25 @@ const Reports = () => {
             </div>
             <div className="card-body p-0">
               <div className="space-y-1">
-                {reportTypes.map((report) => {
-                  const Icon = report.icon;
+                {reportTypes.map((reportType) => {
+                  const Icon = reportType.icon;
                   return (
                     <button
-                      key={report.id}
-                      onClick={() => setSelectedReport(report.id)}
+                      key={reportType.id}
+                      onClick={() => setSelectedReport(reportType.id)}
                       className={`w-full text-left px-4 py-3 flex items-center space-x-3 hover:bg-gray-50 dark:hover:bg-gray-700 ${
-                        selectedReport === report.id ? 'bg-indigo-50 dark:bg-indigo-900 border-r-4 border-indigo-500' : ''
+                        selectedReport === reportType.id ? 'bg-indigo-50 dark:bg-indigo-900 border-r-4 border-indigo-500' : ''
                       }`}
                     >
-                      <div className={`${report.color} rounded-md p-2`}>
+                      <div className={`${reportType.color} rounded-md p-2`}>
                         <Icon className="h-5 w-5 text-white" />
                       </div>
                       <div className="flex-1">
                         <div className="font-medium text-gray-900 dark:text-white">
-                          {report.name}
+                          {reportType.name}
                         </div>
                         <div className="text-sm text-gray-500 dark:text-gray-400">
-                          {report.description}
+                          {reportType.description}
                         </div>
                       </div>
                     </button>
@@ -223,117 +228,111 @@ const Reports = () => {
           <div className="card">
             <div className="card-header">
               <h3 className="text-lg font-medium text-gray-900 dark:text-white">
-                {selectedReportConfig?.name} Configuration
+                {selectedReportConfig.name} Configuration
               </h3>
             </div>
             <div className="card-body">
               <div className="space-y-6">
-                {/* Date Range */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
-                    Report Period
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Start Date
-                      </label>
-                      <div className="mt-1 relative">
-                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                          <Calendar className="h-5 w-5 text-gray-400" />
-                        </div>
-                        <input
-                          type="date"
-                          className="form-input pl-10"
-                          value={dateRange.start_date}
-                          onChange={(e) => setDateRange(prev => ({ ...prev, start_date: e.target.value }))}
-                        />
-                      </div>
+                {inputs.length === 0 && (
+                  <p className="text-sm text-gray-500 dark:text-gray-400">
+                    This report covers all active grants and has no options.
+                  </p>
+                )}
+
+                {/* Dates */}
+                {(inputs.includes('as_of_date') || inputs.includes('start_date')) && (
+                  <div>
+                    <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
+                      Report Period
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {inputs.includes('as_of_date') && dateInput('as_of_date', 'As of Date')}
+                      {inputs.includes('start_date') && dateInput('start_date', 'Start Date')}
+                      {inputs.includes('end_date') && dateInput('end_date', 'End Date')}
                     </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        End Date
-                      </label>
-                      <div className="mt-1 relative">
-                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                          <Calendar className="h-5 w-5 text-gray-400" />
-                        </div>
-                        <input
-                          type="date"
-                          className="form-input pl-10"
-                          value={dateRange.end_date}
-                          onChange={(e) => setDateRange(prev => ({ ...prev, end_date: e.target.value }))}
-                        />
-                      </div>
-                    </div>
+                    {dateRangeInvalid && (
+                      <p className="mt-2 text-sm text-red-600">End date must be after start date.</p>
+                    )}
                   </div>
-                </div>
+                )}
 
                 {/* Filters */}
-                <div>
-                  <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
-                    Filters (Optional)
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Account Type
-                      </label>
-                      <select
-                        className="form-select mt-1"
-                        value={filters.account_type}
-                        onChange={(e) => setFilters(prev => ({ ...prev, account_type: e.target.value }))}
-                      >
-                        {accountTypes.map(type => (
-                          <option key={type.value} value={type.value}>
-                            {type.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Project
-                      </label>
-                      <select
-                        className="form-select mt-1"
-                        value={filters.project_id}
-                        onChange={(e) => setFilters(prev => ({ ...prev, project_id: e.target.value }))}
-                      >
-                        <option value="">All Projects</option>
-                        <option value="1">Education Program</option>
-                        <option value="2">Health Initiative</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                        Cost Center
-                      </label>
-                      <select
-                        className="form-select mt-1"
-                        value={filters.cost_center_id}
-                        onChange={(e) => setFilters(prev => ({ ...prev, cost_center_id: e.target.value }))}
-                      >
-                        <option value="">All Cost Centers</option>
-                        <option value="1">Administration</option>
-                        <option value="2">Programs</option>
-                      </select>
+                {(inputs.includes('project_id') || inputs.includes('budget_id')) && (
+                  <div>
+                    <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
+                      Filters (Optional)
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {inputs.includes('project_id') && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                            Project
+                          </label>
+                          <select
+                            className="form-select mt-1"
+                            value={values.project_id}
+                            onChange={setValue('project_id')}
+                          >
+                            <option value="">All Projects</option>
+                            {projects.map(project => (
+                              <option key={project.id} value={project.id}>
+                                {project.code} - {project.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {inputs.includes('budget_id') && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                            Budget
+                          </label>
+                          <select
+                            className="form-select mt-1"
+                            value={values.budget_id}
+                            onChange={setValue('budget_id')}
+                          >
+                            <option value="">All Active Budgets</option>
+                            {budgets.map(budget => (
+                              <option key={budget.id} value={budget.id}>
+                                {budget.name} ({budget.budget_year})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {inputs.includes('period') && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                            Period Type
+                          </label>
+                          <select
+                            className="form-select mt-1"
+                            value={values.period}
+                            onChange={setValue('period')}
+                          >
+                            <option value="monthly">Monthly</option>
+                            <option value="quarterly">Quarterly</option>
+                            <option value="annual">Annual</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
+                )}
 
                 {/* Action Buttons */}
                 <div className="flex items-center justify-between pt-6 border-t border-gray-200 dark:border-gray-700">
                   <div className="text-sm text-gray-500 dark:text-gray-400">
-                    Report will be generated for the selected period and filters
+                    Only posted journal entries are included
                   </div>
                   <div className="flex space-x-3">
                     <button
                       onClick={handleGenerateReport}
-                      disabled={generating}
+                      disabled={generateReport.isLoading || dateRangeInvalid}
                       className="btn-primary"
                     >
-                      {generating ? (
+                      {generateReport.isLoading ? (
                         <>
                           <div className="spinner h-4 w-4 mr-2"></div>
                           Generating...
@@ -353,71 +352,20 @@ const Reports = () => {
         </div>
       </div>
 
-      {/* Recent Reports */}
-      <div className="card">
-        <div className="card-header">
-          <h3 className="text-lg font-medium text-gray-900 dark:text-white">
-            Recent Reports
-          </h3>
-        </div>
-        <div className="card-body p-0">
-          <div className="overflow-x-auto">
-            <table className="table">
-              <thead className="bg-gray-50 dark:bg-gray-700">
-                <tr>
-                  <th className="table-header">Report Type</th>
-                  <th className="table-header">Period</th>
-                  <th className="table-header">Generated</th>
-                  <th className="table-header">Status</th>
-                  <th className="table-header">{t('actions')}</th>
-                </tr>
-              </thead>
-              <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                <tr>
-                  <td className="table-cell">
-                    <div className="flex items-center">
-                      <FileSpreadsheet className="h-5 w-5 text-blue-500 mr-2" />
-                      Trial Balance
-                    </div>
-                  </td>
-                  <td className="table-cell text-gray-500 dark:text-gray-400">
-                    Jan 2024 - Dec 2024
-                  </td>
-                  <td className="table-cell text-gray-500 dark:text-gray-400">
-                    {formatDate(new Date())}
-                  </td>
-                  <td className="table-cell">
-                    <span className="badge badge-success">Completed</span>
-                  </td>
-                  <td className="table-cell">
-                    <div className="flex items-center space-x-2">
-                      <button className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400">
-                        <Eye className="h-4 w-4" />
-                      </button>
-                      <button className="text-green-600 hover:text-green-900 dark:text-green-400">
-                        <Download className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
       {/* Report Preview Modal */}
       <Modal
         isOpen={showPreview}
         onClose={() => setShowPreview(false)}
-        title={`${reportData?.title} Preview`}
+        title={`${reportConfig?.name || ''} Preview`}
         size="xl"
       >
-        {reportData && (
-          <ReportPreview 
-            data={reportData} 
-            reportType={selectedReport}
+        {report && (
+          <ReportPreview
+            report={report}
+            exports={reportConfig?.exports || []}
+            exporting={exportReport.isLoading}
             onExport={handleExportReport}
+            formatDate={formatDate}
           />
         )}
       </Modal>
@@ -425,149 +373,394 @@ const Reports = () => {
   );
 };
 
-// Report Preview Component
-const ReportPreview = ({ data, reportType, onExport }) => {
+// ---------------------------------------------------------------------------
+// Report rendering (shapes from backend/api/reports.py)
+// ---------------------------------------------------------------------------
+const Th = ({ children, right }) => (
+  <th className={`py-2 px-2 ${right ? 'text-right' : 'text-left'}`}>{children}</th>
+);
+const Td = ({ children, right, className = '' }) => (
+  <td className={`py-2 px-2 ${right ? 'text-right' : ''} ${className}`}>{children}</td>
+);
+const Empty = ({ children = 'No data for the selected options.' }) => (
+  <p className="text-center py-6 text-gray-500">{children}</p>
+);
+const pct = (value) => (typeof value === 'number' ? `${value.toFixed(1)}%` : '-');
+
+const LineItems = ({ title, items, amountKey = 'balance' }) => {
   const { formatCurrency } = useLanguage();
-
-  const renderTrialBalance = () => (
-    <div className="space-y-4">
-      <div className="text-center border-b pb-4">
-        <h2 className="text-xl font-bold">{data.title}</h2>
-        <p className="text-gray-600">{data.period}</p>
-      </div>
-      
-      <div className="overflow-x-auto">
-        <table className="w-full">
-          <thead>
-            <tr className="border-b">
-              <th className="text-left py-2">Account Code</th>
-              <th className="text-left py-2">Account Name</th>
-              <th className="text-right py-2">Debit</th>
-              <th className="text-right py-2">Credit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.data.map((item, index) => (
-              <tr key={index} className="border-b">
-                <td className="py-2">{item.account_code}</td>
-                <td className="py-2">{item.account_name}</td>
-                <td className="py-2 text-right">{item.debit > 0 ? formatCurrency(item.debit) : '-'}</td>
-                <td className="py-2 text-right">{item.credit > 0 ? formatCurrency(item.credit) : '-'}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="border-t-2 font-bold">
-              <td colSpan="2" className="py-2">Total</td>
-              <td className="py-2 text-right">{formatCurrency(data.totals.debit)}</td>
-              <td className="py-2 text-right">{formatCurrency(data.totals.credit)}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
+  if (!items?.length) return null;
+  return (
+    <div className="space-y-1">
+      <h4 className="font-medium">{title}</h4>
+      {items.map(item => (
+        <div key={item.account_id} className="flex justify-between pl-4">
+          <span>{item.account_code} - {item.account_name}</span>
+          <span>{formatCurrency(item[amountKey])}</span>
+        </div>
+      ))}
     </div>
   );
+};
 
-  const renderBalanceSheet = () => (
-    <div className="space-y-6">
-      <div className="text-center border-b pb-4">
-        <h2 className="text-xl font-bold">{data.title}</h2>
-        <p className="text-gray-600">{data.period}</p>
-      </div>
+const TotalRow = ({ label, amount }) => {
+  const { formatCurrency } = useLanguage();
+  return (
+    <div className="border-t pt-2 font-semibold flex justify-between">
+      <span>{label}</span>
+      <span>{formatCurrency(amount)}</span>
+    </div>
+  );
+};
 
+const TrialBalanceView = ({ data }) => {
+  const { formatCurrency } = useLanguage();
+  const accounts = data.all_accounts || [];
+  const summary = data.summary || {};
+  if (!accounts.length) return <Empty>No posted balances as of this date.</Empty>;
+  return (
+    <>
+      <table className="w-full">
+        <thead>
+          <tr className="border-b">
+            <Th>Account Code</Th>
+            <Th>Account Name</Th>
+            <Th>Type</Th>
+            <Th right>Debit</Th>
+            <Th right>Credit</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {accounts.map(item => (
+            <tr key={item.account_id} className="border-b">
+              <Td>{item.account_code}</Td>
+              <Td>{item.account_name}</Td>
+              <Td className="capitalize">{item.account_type}</Td>
+              <Td right>{item.debit_amount > 0 ? formatCurrency(item.debit_amount) : '-'}</Td>
+              <Td right>{item.credit_amount > 0 ? formatCurrency(item.credit_amount) : '-'}</Td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="border-t-2 font-bold">
+            <Td>Total</Td>
+            <Td />
+            <Td />
+            <Td right>{formatCurrency(summary.total_debit || 0)}</Td>
+            <Td right>{formatCurrency(summary.total_credit || 0)}</Td>
+          </tr>
+        </tfoot>
+      </table>
+      <p className={`mt-3 text-sm ${summary.is_balanced ? 'text-green-600' : 'text-red-600'}`}>
+        {summary.is_balanced
+          ? 'Trial balance is balanced.'
+          : `Out of balance by ${formatCurrency(summary.variance || 0)}.`}
+      </p>
+    </>
+  );
+};
+
+const BalanceSheetView = ({ data }) => {
+  const current = data.current_period || {};
+  const assets = current.assets || {};
+  const liabilities = current.liabilities || {};
+  const equity = current.equity || {};
+  const summary = data.financial_position_summary || {};
+  return (
+    <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        {/* Assets */}
-        <div>
-          <h3 className="text-lg font-semibold mb-4">ASSETS</h3>
-          <div className="space-y-2">
-            <h4 className="font-medium">Current Assets</h4>
-            {data.assets.current.map((item, index) => (
-              <div key={index} className="flex justify-between pl-4">
-                <span>{item.name}</span>
-                <span>{formatCurrency(item.amount)}</span>
-              </div>
-            ))}
-            <div className="border-t pt-2 font-semibold flex justify-between">
-              <span>Total Assets</span>
-              <span>{formatCurrency(data.assets.total)}</span>
-            </div>
-          </div>
+        <div className="space-y-3">
+          <h3 className="text-lg font-semibold">ASSETS</h3>
+          <LineItems title="Current Assets" items={assets.current_assets} />
+          <LineItems title="Non-current Assets" items={assets.non_current_assets} />
+          <TotalRow label="Total Assets" amount={assets.total_assets || 0} />
         </div>
+        <div className="space-y-3">
+          <h3 className="text-lg font-semibold">LIABILITIES & EQUITY</h3>
+          <LineItems title="Current Liabilities" items={liabilities.current_liabilities} />
+          <LineItems title="Non-current Liabilities" items={liabilities.non_current_liabilities} />
+          <TotalRow label="Total Liabilities" amount={liabilities.total_liabilities || 0} />
+          <LineItems title="Equity" items={equity.equity_items} />
+          <TotalRow label="Total Equity" amount={equity.total_equity || 0} />
+          <TotalRow
+            label="Total Liabilities & Equity"
+            amount={(liabilities.total_liabilities || 0) + (equity.total_equity || 0)}
+          />
+        </div>
+      </div>
+      {summary.balance_check === false && (
+        <p className="mt-3 text-sm text-red-600">
+          Assets do not equal liabilities plus equity (unclosed revenue and expenses are not included).
+        </p>
+      )}
+    </>
+  );
+};
 
-        {/* Liabilities & Equity */}
-        <div>
-          <h3 className="text-lg font-semibold mb-4">LIABILITIES & EQUITY</h3>
-          <div className="space-y-4">
-            <div>
-              <h4 className="font-medium">Current Liabilities</h4>
-              {data.liabilities.current.map((item, index) => (
-                <div key={index} className="flex justify-between pl-4">
-                  <span>{item.name}</span>
-                  <span>{formatCurrency(item.amount)}</span>
-                </div>
-              ))}
-            </div>
-            <div>
-              <h4 className="font-medium">Equity</h4>
-              {data.equity.items.map((item, index) => (
-                <div key={index} className="flex justify-between pl-4">
-                  <span>{item.name}</span>
-                  <span>{formatCurrency(item.amount)}</span>
-                </div>
-              ))}
-            </div>
-            <div className="border-t pt-2 font-semibold flex justify-between">
-              <span>Total Liabilities & Equity</span>
-              <span>{formatCurrency(data.liabilities.total + data.equity.total)}</span>
-            </div>
-          </div>
+const IncomeStatementView = ({ data }) => {
+  const { formatCurrency } = useLanguage();
+  const current = data.current_period || {};
+  const revenues = current.revenues || {};
+  const expenses = current.expenses || {};
+  const ratios = data.financial_ratios || {};
+  return (
+    <div className="space-y-6">
+      <div className="space-y-3">
+        <h3 className="text-lg font-semibold">REVENUE</h3>
+        <LineItems title="By account" items={revenues.by_account} amountKey="amount" />
+        <TotalRow label="Total Revenue" amount={revenues.total_revenue || 0} />
+      </div>
+      <div className="space-y-3">
+        <h3 className="text-lg font-semibold">EXPENSES</h3>
+        <LineItems title="By account" items={expenses.by_account} amountKey="amount" />
+        <div className="pl-4 text-sm text-gray-600 space-y-1">
+          <div className="flex justify-between"><span>Program services</span><span>{formatCurrency(expenses.by_function?.program_services || 0)}</span></div>
+          <div className="flex justify-between"><span>Management & general</span><span>{formatCurrency(expenses.by_function?.management_general || 0)}</span></div>
+          <div className="flex justify-between"><span>Fundraising</span><span>{formatCurrency(expenses.by_function?.fundraising || 0)}</span></div>
         </div>
+        <TotalRow label="Total Expenses" amount={expenses.total_expenses || 0} />
+      </div>
+      <TotalRow label="Change in Net Assets" amount={current.net_income || 0} />
+      <div className="grid grid-cols-3 gap-4 text-sm text-center">
+        <div><div className="font-semibold">{pct(ratios.program_expense_ratio)}</div><div className="text-gray-500">Program ratio</div></div>
+        <div><div className="font-semibold">{pct(ratios.admin_ratio)}</div><div className="text-gray-500">Admin ratio</div></div>
+        <div><div className="font-semibold">{pct(ratios.fundraising_ratio)}</div><div className="text-gray-500">Fundraising ratio</div></div>
       </div>
     </div>
   );
+};
+
+const CashFlowView = ({ data }) => {
+  const { formatCurrency, formatDate } = useLanguage();
+  const summary = data.cash_flow_summary || {};
+  const section = (title, rows, total) => (
+    <div className="space-y-1">
+      <h4 className="font-medium">{title}</h4>
+      {rows?.length ? rows.map((row, index) => (
+        <div key={index} className="flex justify-between pl-4 text-sm">
+          <span>{formatDate(row.date)} - {row.description}</span>
+          <span>{formatCurrency(row.amount)}</span>
+        </div>
+      )) : <p className="pl-4 text-sm text-gray-500">No movements</p>}
+      <TotalRow label={`Net cash from ${title.toLowerCase()}`} amount={total || 0} />
+    </div>
+  );
+  return (
+    <div className="space-y-6">
+      <div className="flex justify-between"><span>Opening cash balance</span><span>{formatCurrency(summary.opening_cash_balance || 0)}</span></div>
+      {section('Operating Activities', data.operating_activities, summary.cash_from_operating)}
+      {section('Investing Activities', data.investing_activities, summary.cash_from_investing)}
+      {section('Financing Activities', data.financing_activities, summary.cash_from_financing)}
+      <TotalRow label="Net change in cash" amount={summary.net_change_in_cash || 0} />
+      <TotalRow label="Closing cash balance" amount={summary.closing_cash_balance || 0} />
+      {Math.abs(summary.reconciliation_difference || 0) >= 0.01 && (
+        <p className="text-sm text-red-600">
+          Reconciliation difference: {formatCurrency(summary.reconciliation_difference)}
+        </p>
+      )}
+    </div>
+  );
+};
+
+const GrantUtilizationView = ({ data }) => {
+  const { formatCurrency } = useLanguage();
+  const grants = data.grants || [];
+  const summary = data.summary || {};
+  if (!grants.length) return <Empty>No active grants.</Empty>;
+  return (
+    <>
+      <table className="w-full">
+        <thead>
+          <tr className="border-b">
+            <Th>Grant</Th>
+            <Th>Donor</Th>
+            <Th>Project</Th>
+            <Th right>Amount</Th>
+            <Th right>Utilized</Th>
+            <Th right>Utilization</Th>
+            <Th right>Days Left</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {grants.map(grant => (
+            <tr key={grant.grant_id} className="border-b">
+              <Td>{grant.grant_number} - {grant.title}</Td>
+              <Td>{grant.donor?.name}</Td>
+              <Td>{grant.project?.name || '-'}</Td>
+              <Td right>{formatCurrency(grant.financial?.grant_amount || 0)}</Td>
+              <Td right>{formatCurrency(grant.financial?.utilized_amount || 0)}</Td>
+              <Td right className={grant.performance_status === 'over_budget' ? 'text-red-600' : ''}>
+                {pct(grant.financial?.utilization_percentage)}
+              </Td>
+              <Td right>{grant.timeline?.days_remaining}</Td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="mt-4 grid grid-cols-3 gap-4 text-sm text-center">
+        <div><div className="font-semibold">{formatCurrency(summary.total_grant_amount || 0)}</div><div className="text-gray-500">Total granted</div></div>
+        <div><div className="font-semibold">{formatCurrency(summary.total_utilized_amount || 0)}</div><div className="text-gray-500">Utilized</div></div>
+        <div><div className="font-semibold">{pct(summary.overall_utilization_rate)}</div><div className="text-gray-500">Overall utilization</div></div>
+      </div>
+    </>
+  );
+};
+
+const ProjectSummaryView = ({ data }) => {
+  const { formatCurrency } = useLanguage();
+  const projects = data.projects || [];
+  if (!projects.length) return <Empty>No active projects.</Empty>;
+  return (
+    <table className="w-full">
+      <thead>
+        <tr className="border-b">
+          <Th>Project</Th>
+          <Th>Cost Center</Th>
+          <Th right>Budget</Th>
+          <Th right>Expenses</Th>
+          <Th right>Variance</Th>
+          <Th right>Utilization</Th>
+          <Th right>Grant Funding</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {projects.map(({ project, financial = {}, performance = {} }) => (
+          <tr key={project.id} className="border-b">
+            <Td>{project.code} - {project.name}</Td>
+            <Td>{project.cost_center || '-'}</Td>
+            <Td right>{formatCurrency(financial.budget_amount || 0)}</Td>
+            <Td right>{formatCurrency(financial.total_expenses || 0)}</Td>
+            <Td right className={performance.status === 'over_budget' ? 'text-red-600' : ''}>
+              {formatCurrency(financial.budget_variance || 0)}
+            </Td>
+            <Td right>{pct(financial.budget_utilization_percentage)}</Td>
+            <Td right>{formatCurrency(financial.total_grant_funding || 0)}</Td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+};
+
+const BudgetComparisonView = ({ data }) => {
+  const { formatCurrency } = useLanguage();
+  const comparisons = data.comparisons || [];
+  if (!comparisons.length) return <Empty>No active budgets.</Empty>;
+  return (
+    <div className="space-y-8">
+      {comparisons.map(({ budget, line_comparisons = [], summary = {} }) => (
+        <div key={budget.id}>
+          <h3 className="font-semibold">
+            {budget.name} ({budget.budget_year}){budget.project_name ? ` - ${budget.project_name}` : ''}
+          </h3>
+          <p className="text-sm text-gray-500 mb-2">{budget.period}</p>
+          {line_comparisons.length ? (
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <Th>Account</Th>
+                  <Th right>Budgeted</Th>
+                  <Th right>Actual</Th>
+                  <Th right>Variance</Th>
+                  <Th right>Variance %</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {line_comparisons.map((line, index) => (
+                  <tr key={`${line.account?.id}-${line.period_month ?? index}`} className="border-b">
+                    <Td>
+                      {line.account?.code} - {line.account?.name}
+                      {line.period_month ? ` (month ${line.period_month})` : ''}
+                    </Td>
+                    <Td right>{formatCurrency(line.budgeted_amount)}</Td>
+                    <Td right>{formatCurrency(line.actual_amount)}</Td>
+                    <Td right className={line.variance_type === 'unfavorable' ? 'text-red-600' : 'text-green-600'}>
+                      {formatCurrency(line.variance)}
+                    </Td>
+                    <Td right>{pct(line.variance_percentage)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 font-bold">
+                  <Td>Total</Td>
+                  <Td right>{formatCurrency(summary.total_budgeted || 0)}</Td>
+                  <Td right>{formatCurrency(summary.total_actual || 0)}</Td>
+                  <Td right>{formatCurrency(summary.total_variance || 0)}</Td>
+                  <Td right>{pct(summary.variance_percentage)}</Td>
+                </tr>
+              </tfoot>
+            </table>
+          ) : (
+            <Empty>This budget has no lines.</Empty>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const REPORT_VIEWS = {
+  'trial-balance': TrialBalanceView,
+  'balance-sheet': BalanceSheetView,
+  'income-statement': IncomeStatementView,
+  'cash-flow': CashFlowView,
+  'grant-utilization': GrantUtilizationView,
+  'project-financial-summary': ProjectSummaryView,
+  'budget-comparison': BudgetComparisonView,
+};
+
+// Report Preview Component
+const ReportPreview = ({ report, exports, exporting, onExport, formatDate }) => {
+  const { data, params, type } = report;
+  const View = REPORT_VIEWS[type];
+  const info = data.report_info || {};
+
+  let period = info.period || '';
+  if (params.as_of_date) period = `As of ${formatDate(params.as_of_date)}`;
+  else if (params.start_date && params.end_date) {
+    period = `${formatDate(params.start_date)} to ${formatDate(params.end_date)}`;
+  }
 
   return (
     <div className="space-y-6">
       {/* Report Content */}
-      <div className="bg-white p-6 border rounded-lg max-h-96 overflow-y-auto">
-        {reportType === 'trial-balance' && renderTrialBalance()}
-        {reportType === 'balance-sheet' && renderBalanceSheet()}
-        {!['trial-balance', 'balance-sheet'].includes(reportType) && (
-          <div className="text-center py-8 text-gray-500">
-            Report preview for {reportType} would be displayed here
-          </div>
-        )}
+      <div className="bg-white dark:bg-gray-800 p-6 border rounded-lg max-h-[60vh] overflow-auto">
+        <div className="text-center border-b pb-4 mb-4">
+          <h2 className="text-xl font-bold">{info.report_name}</h2>
+          {period && <p className="text-gray-600 dark:text-gray-400">{period}</p>}
+          {info.currency && <p className="text-xs text-gray-500">Currency: {info.currency}</p>}
+        </div>
+        {View ? <View data={data} /> : <Empty />}
       </div>
 
       {/* Export Options */}
-      <div className="flex items-center justify-between pt-4 border-t">
-        <div className="text-sm text-gray-500">
-          Report generated successfully. Choose export format:
+      {exports.length > 0 && (
+        <div className="flex items-center justify-between pt-4 border-t">
+          <div className="text-sm text-gray-500">
+            Download this report:
+          </div>
+          <div className="flex space-x-2">
+            {exports.map(option => (
+              <button
+                key={`${option.kind}-${option.format}`}
+                onClick={() => onExport(option)}
+                disabled={exporting}
+                className="btn-secondary"
+              >
+                {option.format === 'excel' ? (
+                  <FileSpreadsheet className="h-4 w-4 mr-2" />
+                ) : option.format === 'csv' ? (
+                  <FileText className="h-4 w-4 mr-2" />
+                ) : (
+                  <Download className="h-4 w-4 mr-2" />
+                )}
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex space-x-2">
-          <button
-            onClick={() => onExport('pdf')}
-            className="btn-secondary"
-          >
-            <Download className="h-4 w-4 mr-2" />
-            Export PDF
-          </button>
-          <button
-            onClick={() => onExport('excel')}
-            className="btn-secondary"
-          >
-            <FileSpreadsheet className="h-4 w-4 mr-2" />
-            Export Excel
-          </button>
-          <button
-            onClick={() => onExport('csv')}
-            className="btn-secondary"
-          >
-            <FileText className="h-4 w-4 mr-2" />
-            Export CSV
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

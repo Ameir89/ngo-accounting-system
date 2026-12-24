@@ -6,11 +6,8 @@ import { createOptimisticUpdate, handleMutationError } from "./core";
 // ===== DASHBOARD HOOKS =====
 export const useDashboardData = (params = {}) => {
   return useQuery({
-    queryKey: ["dashboard", "summary", params],
-    queryFn: () =>
-      apiService.dashboard.getSummary
-        ? apiService.dashboard.getSummary(params)
-        : apiService.dashboard.getOverview(params),
+    queryKey: ["dashboard", "overview", params],
+    queryFn: () => apiService.dashboard.getOverview(params),
     select: (data) => data.data,
     staleTime: 2 * 60 * 1000,
     retry: 2,
@@ -56,13 +53,17 @@ export const useDashboardCharts = (params = {}) => {
   });
 };
 
-export const useComprehensiveDashboard = (params = {}) => {
+// Returns { overview, financialSummary, revenueChart, expenseChart }; a part
+// is null when its endpoint failed (the api.js interceptor reports the error).
+export const useComprehensiveDashboard = (params = {}, options = {}) => {
   return useQuery({
     queryKey: ["dashboard", "comprehensive", params],
     queryFn: () => apiService.dashboard.getComprehensiveData(params),
     staleTime: 2 * 60 * 1000,
-    retry: 2,
-    select: (data) => data,
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
+    retry: 1,
+    ...options,
   });
 };
 
@@ -104,6 +105,98 @@ export const useCashFlow = (params = {}) => {
     select: (data) => data.data,
     enabled: false,
     staleTime: 0,
+  });
+};
+
+// Report id (as used by pages/Reports.jsx) -> backend call
+const REPORT_FETCHERS = {
+  "trial-balance": apiService.reports.trialBalance,
+  "balance-sheet": apiService.reports.balanceSheet,
+  "income-statement": apiService.reports.incomeStatement,
+  "cash-flow": apiService.reports.cashFlow,
+  "grant-utilization": apiService.reports.grantUtilization,
+  "project-financial-summary": apiService.reports.projectFinancialSummary,
+  "budget-comparison": apiService.reports.budgetComparison,
+};
+
+// Drop empty params so the backend applies its own defaults.
+const cleanParams = (params = {}) =>
+  Object.fromEntries(
+    Object.entries(params).filter(
+      ([, value]) => value !== "" && value !== null && value !== undefined
+    )
+  );
+
+/**
+ * Generate a report on demand: mutate({ reportType, params }) resolves with
+ * the report JSON. HTTP errors are toasted by the api.js interceptor.
+ */
+export const useGenerateReport = () => {
+  return useMutation({
+    mutationFn: async ({ reportType, params }) => {
+      const fetcher = REPORT_FETCHERS[reportType];
+      if (!fetcher) throw new Error(`Unknown report: ${reportType}`);
+      const response = await fetcher(cleanParams(params));
+      return response.data;
+    },
+    onError: (error) => console.error("Report generation failed:", error),
+  });
+};
+
+const downloadBlob = (blob, filename) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};
+
+const EXPORT_EXTENSIONS = { excel: "xlsx", csv: "csv", pdf: "pdf" };
+
+/**
+ * Download a report file from /data-exchange/export/*.
+ * mutate({ kind: 'trial-balance' | 'financial-statements', format, params })
+ */
+export const useExportReport = () => {
+  return useMutation({
+    mutationFn: async ({ kind, format, params }) => {
+      const query = cleanParams({ ...params, format });
+      const response =
+        kind === "trial-balance"
+          ? await apiService.dataExchange.exportTrialBalance(query)
+          : await apiService.dataExchange.exportFinancialStatements(query);
+      const stamp = Object.values(cleanParams(params)).join("_") || "export";
+      const filename = `${kind.replace("-", "_")}_${stamp}.${
+        EXPORT_EXTENSIONS[format] || format
+      }`;
+      downloadBlob(response.data, filename);
+      return filename;
+    },
+    onError: (error) => console.error("Report export failed:", error),
+  });
+};
+
+// Selector options for report filters; only fetched when the user may read them.
+export const useReportProjects = (enabled = true) => {
+  return useQuery({
+    queryKey: ["projects", { per_page: 200, is_active: true }],
+    queryFn: () => apiService.projects.getAll({ per_page: 200, is_active: true }),
+    select: (data) => data.data?.projects || [],
+    enabled,
+    staleTime: 5 * 60 * 1000,
+  });
+};
+
+export const useReportBudgets = (enabled = true) => {
+  return useQuery({
+    queryKey: ["budgets", { per_page: 200 }],
+    queryFn: () => apiService.budgets.getAll({ per_page: 200 }),
+    select: (data) => data.data?.budgets || [],
+    enabled,
+    staleTime: 5 * 60 * 1000,
   });
 };
 

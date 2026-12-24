@@ -2,6 +2,7 @@
 
 import pandas as pd
 import json
+import io
 from io import StringIO, BytesIO
 from datetime import datetime
 from decimal import Decimal
@@ -210,6 +211,49 @@ class DataExchangeService:
         else:
             return DataExchangeService._export_to_json(trial_balance_data)
     
+    # Trial balance export helpers
+
+    EXPORT_COLUMNS = [
+        ('account_code', 'Account Code'), ('account_name', 'Account Name'),
+        ('account_type', 'Type'), ('debit_amount', 'Debit'), ('credit_amount', 'Credit'),
+    ]
+
+    @staticmethod
+    def _get_trial_balance_data(as_of_date):
+        """Rows of the trial balance report (same numbers as /reports/trial-balance)."""
+        from api.reports import build_trial_balance
+        report = build_trial_balance(as_of_date)
+        rows = [{key: account[key] for key, _label in DataExchangeService.EXPORT_COLUMNS}
+                for account in report['all_accounts']]
+        rows.append({'account_code': '', 'account_name': 'TOTAL', 'account_type': '',
+                     'debit_amount': report['summary']['total_debit'],
+                     'credit_amount': report['summary']['total_credit']})
+        return rows
+
+    @staticmethod
+    def _rows_to_frame(rows):
+        columns = DataExchangeService.EXPORT_COLUMNS
+        frame = pd.DataFrame(rows, columns=[key for key, _label in columns])
+        return frame.rename(columns=dict(columns))
+
+    @staticmethod
+    def _export_to_excel(rows, sheet_name):
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+            DataExchangeService._rows_to_frame(rows).to_excel(writer, sheet_name=sheet_name[:31], index=False)
+        buffer.seek(0)
+        return buffer
+
+    @staticmethod
+    def _export_to_csv(rows):
+        text = DataExchangeService._rows_to_frame(rows).to_csv(index=False)
+        # BOM so that Excel opens Arabic account names correctly
+        return io.BytesIO(text.encode('utf-8-sig'))
+
+    @staticmethod
+    def _export_to_json(rows):
+        return io.BytesIO(json.dumps(rows, ensure_ascii=False, default=str).encode('utf-8'))
+
     @staticmethod
     def _validate_accounts_data(df):
         """Validate accounts data before import"""

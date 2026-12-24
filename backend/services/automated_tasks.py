@@ -9,9 +9,9 @@ from services.financial_calculations import FinancialCalculationService
 from services.automated_journals import AutomatedJournalService
 from services.report_generator import EnhancedReportGenerator
 import smtplib
-from email.mime.text import MimeText
-from email.mime.multipart import MimeMultipart
-from email.mime.base import MimeBase
+from email.mime.text import MIMEText as MimeText
+from email.mime.multipart import MIMEMultipart as MimeMultipart
+from email.mime.base import MIMEBase as MimeBase
 from email import encoders
 
 class AutomatedTaskService:
@@ -62,41 +62,15 @@ class AutomatedTaskService:
     
     @staticmethod
     def daily_backup():
-        """Perform daily database backup"""
+        """Perform daily database backup (see services/backup_service.py)."""
+        from services.backup_service import BackupError, run_database_backup
         try:
-            import subprocess
-            import os
-            from datetime import datetime
-            
-            backup_dir = os.environ.get('BACKUP_FOLDER', './backups')
-            os.makedirs(backup_dir, exist_ok=True)
-            
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            backup_file = f"{backup_dir}/backup_{timestamp}.sql"
-            
-            # PostgreSQL backup command
-            db_url = os.environ.get('DATABASE_URL')
-            if db_url and 'postgresql' in db_url:
-                cmd = f"pg_dump {db_url} > {backup_file}"
-                subprocess.run(cmd, shell=True, check=True)
-            
-            # Cleanup old backups (keep last 30 days)
-            retention_days = int(os.environ.get('BACKUP_RETENTION_DAYS', 30))
-            cutoff_date = datetime.now() - timedelta(days=retention_days)
-            
-            for filename in os.listdir(backup_dir):
-                file_path = os.path.join(backup_dir, filename)
-                if os.path.isfile(file_path):
-                    file_date = datetime.fromtimestamp(os.path.getctime(file_path))
-                    if file_date < cutoff_date:
-                        os.remove(file_path)
-            
-            print(f"Backup completed: {backup_file}")
-            return True
-            
-        except Exception as e:
-            print(f"Backup failed: {e}")
+            result = run_database_backup()
+        except BackupError as error:
+            print(f"Backup failed: {error}")
             return False
+        print(f"Backup completed: {result['file']}")
+        return True
     
     @staticmethod
     def check_grant_expiration():

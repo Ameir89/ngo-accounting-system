@@ -12,9 +12,165 @@ from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from services.financial_calculations import FinancialCalculationService
+from services.actuals_service import budget_actual
 
 budgets_bp = Blueprint('budgets', __name__)
 validator = RequestValidator()
+
+BUDGET_STATUSES = ('draft', 'submitted', 'approved')
+
+
+def _current_user_id():
+    user = getattr(g, 'current_user', None)
+    return user.id if user else None
+
+
+def _user_name(user):
+    return f"{user.first_name} {user.last_name}".strip() if user else None
+
+
+def _serialize_budget(budget, actual_expenses=None):
+    if actual_expenses is None:
+        actual_expenses = budget_actual(budget)
+    total = budget.total_budget or Decimal('0')
+    variance = total - actual_expenses
+    return {
+        'id': budget.id,
+        'name': budget.name,
+        'name_ar': budget.name_ar,
+        'description': budget.description,
+        'budget_year': budget.budget_year,
+        'project_id': budget.project_id,
+        'project_name': budget.project.name if budget.project else None,
+        'start_date': budget.start_date.isoformat(),
+        'end_date': budget.end_date.isoformat(),
+        'total_budget': float(total),
+        'actual_expenses': float(actual_expenses),
+        'variance': float(variance),
+        'variance_percentage': float(variance / total * 100) if total > 0 else 0.0,
+        'utilization_percentage': float(actual_expenses / total * 100) if total > 0 else 0.0,
+        'budget_lines_count': len(budget.lines),
+        'status': budget.status,
+        'created_by': _user_name(budget.creator),
+        'created_by_id': budget.created_by,
+        'submitted_by_id': budget.submitted_by,
+        'submitted_by': _user_name(budget.submitter),
+        'submitted_at': budget.submitted_at.isoformat() if budget.submitted_at else None,
+        'approved_by': _user_name(budget.approver),
+        'approved_at': budget.approved_at.isoformat() if budget.approved_at else None,
+        'review_notes': budget.review_notes,
+        'is_active': budget.is_active,
+        'created_at': budget.created_at.isoformat() if budget.created_at else None
+    }
+
+
+def _serialize_line(line):
+    return {
+        'id': line.id,
+        'account_id': line.account_id,
+        'account_code': line.account.code if line.account else None,
+        'account_name': line.account.name if line.account else None,
+        'cost_center_id': line.cost_center_id,
+        'cost_center_name': line.cost_center.name if line.cost_center else None,
+        'budgeted_amount': float(line.budgeted_amount),
+        'period_month': line.period_month,
+        'notes': line.notes
+    }
+
+
+def _parse_date(value, field):
+    try:
+        return datetime.strptime(str(value), '%Y-%m-%d').date(), None
+    except (TypeError, ValueError):
+        return None, f'{field} must use YYYY-MM-DD'
+
+
+def _parse_amount(value, field):
+    try:
+        amount = Decimal(str(value))
+    except Exception:
+        return None, f'{field} must be a number'
+    if not amount.is_finite() or amount < 0:
+        return None, f'{field} cannot be negative'
+    return amount.quantize(Decimal('0.01')), None
+
+
+def _validate_budget_payload(data, budget=None):
+    """Validate a create (budget=None) or update payload.
+
+    Returns (values, lines, error). lines is None when the payload does not
+    replace the lines. Nothing is written to the session.
+    """
+    def given(field):
+        return field in data if budget is not None else True
+
+    values = {}
+    for field in ('name', 'budget_year', 'start_date', 'end_date'):
+        if budget is None and not data.get(field):
+            return None, None, f'{field} is required'
+    if given('name'):
+        if not str(data.get('name') or '').strip():
+            return None, None, 'name is required'
+        values['name'] = str(data['name']).strip()
+    for field in ('name_ar', 'description'):
+        if field in data:
+            values[field] = data[field]
+    if given('budget_year'):
+        try:
+            values['budget_year'] = int(data['budget_year'])
+        except (TypeError, ValueError):
+            return None, None, 'budget_year must be a year'
+    for field in ('start_date', 'end_date'):
+        if given(field):
+            parsed, error = _parse_date(data.get(field), field)
+            if error:
+                return None, None, error
+            values[field] = parsed
+    start = values.get('start_date', budget.start_date if budget else None)
+    end = values.get('end_date', budget.end_date if budget else None)
+    if end <= start:
+        return None, None, 'End date must be after start date'
+    if 'project_id' in data:
+        if data['project_id'] and not db.session.get(Project, data['project_id']):
+            return None, None, 'Project not found'
+        values['project_id'] = data['project_id'] or None
+    if 'is_active' in data:
+        values['is_active'] = bool(data['is_active'])
+
+    lines = None
+    if 'budget_lines' in data:
+        lines = []
+        for index, line in enumerate(data.get('budget_lines') or [], start=1):
+            account = db.session.get(Account, line.get('account_id') or 0)
+            if account is None:
+                return None, None, f'Line {index}: account not found'
+            if line.get('cost_center_id') and not db.session.get(CostCenter, line['cost_center_id']):
+                return None, None, f'Line {index}: cost center not found'
+            amount, error = _parse_amount(line.get('budgeted_amount'), f'Line {index}: budgeted_amount')
+            if error:
+                return None, None, error
+            month = line.get('period_month')
+            if month not in (None, '') and (not str(month).isdigit() or not 1 <= int(month) <= 12):
+                return None, None, f'Line {index}: period_month must be 1-12'
+            lines.append({'account_id': account.id, 'cost_center_id': line.get('cost_center_id') or None,
+                          'budgeted_amount': amount,
+                          'period_month': int(month) if month not in (None, '') else None,
+                          'notes': line.get('notes')})
+        values['total_budget'] = sum((line['budgeted_amount'] for line in lines), Decimal('0.00'))
+    elif 'total_budget' in data and not (budget is not None and budget.lines):
+        # A budget without lines can carry its total directly
+        amount, error = _parse_amount(data['total_budget'], 'total_budget')
+        if error:
+            return None, None, error
+        values['total_budget'] = amount
+    return values, lines, None
+
+
+def _audit_values(budget):
+    return {'name': budget.name, 'budget_year': budget.budget_year, 'project_id': budget.project_id,
+            'total_budget': budget.total_budget, 'status': budget.status,
+            'start_date': budget.start_date, 'end_date': budget.end_date}
+
 
 @budgets_bp.route('', methods=['GET'])
 @check_permission('budget_read')
@@ -23,7 +179,8 @@ validator = RequestValidator()
     per_page={'type': int, 'min': 1, 'max': 100},
     budget_year={'type': int},
     project_id={'type': int},
-    is_active={'type': bool}
+    is_active={'type': bool},
+    status={'type': str}
 )
 def get_budgets():
     """Get list of budgets with pagination and filtering"""
@@ -32,141 +189,170 @@ def get_budgets():
     budget_year = request.args.get('budget_year', type=int)
     project_id = request.args.get('project_id', type=int)
     is_active = request.args.get('is_active')
+    status = request.args.get('status')
     
-    query = Budget.query.join(Project, Budget.project_id == Project.id, isouter=True)
+    query = Budget.query
     
     if budget_year:
         query = query.filter(Budget.budget_year == budget_year)
-    
     if project_id:
         query = query.filter(Budget.project_id == project_id)
-    
     if is_active is not None:
-        query = query.filter(Budget.is_active == is_active)
+        query = query.filter(Budget.is_active == (str(is_active).lower() in ('1', 'true', 'yes')))
+    if status:
+        if status not in BUDGET_STATUSES:
+            return jsonify({'message': f"status must be one of {', '.join(BUDGET_STATUSES)}"}), 400
+        query = query.filter(Budget.status == status)
     
     budgets = query.order_by(Budget.budget_year.desc(), Budget.name).paginate(
         page=page, per_page=per_page, error_out=False
     )
     
-    budgets_data = []
-    for budget in budgets.items:
-        # Calculate actual expenses for budget period
-        actual_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            and_(
-                JournalEntryLine.project_id == budget.project_id,
-                JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                JournalEntry.is_posted == True
-            )
-        ).scalar() or Decimal('0')
-        
-        # Calculate variance
-        variance = float(budget.total_budget) - float(actual_expenses)
-        variance_percentage = (variance / float(budget.total_budget) * 100) if budget.total_budget > 0 else 0
-        
-        budgets_data.append({
-            'id': budget.id,
-            'name': budget.name,
-            'name_ar': budget.name_ar,
-            'description': budget.description,
-            'budget_year': budget.budget_year,
-            'project_id': budget.project_id,
-            'project_name': budget.project.name if budget.project else None,
-            'start_date': budget.start_date.isoformat(),
-            'end_date': budget.end_date.isoformat(),
-            'total_budget': float(budget.total_budget),
-            'actual_expenses': float(actual_expenses),
-            'variance': variance,
-            'variance_percentage': variance_percentage,
-            'budget_lines_count': len(budget.lines),
-            'is_active': budget.is_active,
-            'created_at': budget.created_at.isoformat()
-        })
-    
     return jsonify({
-        'budgets': budgets_data,
+        'budgets': [_serialize_budget(budget) for budget in budgets.items],
         'total': budgets.total,
         'pages': budgets.pages,
         'current_page': page
     })
 
+
 @budgets_bp.route('', methods=['POST'])
 @check_permission('budget_create')
 def create_budget():
-    """Create a new budget"""
-    data = request.get_json()
-    
-    # Validate required fields
-    required_fields = ['name', 'budget_year', 'start_date', 'end_date']
-    for field in required_fields:
-        if not data.get(field):
-            return jsonify({'message': f'{field} is required'}), 400
-    
-    # Validate dates
-    start_date = datetime.strptime(data['start_date'], '%Y-%m-%d').date()
-    end_date = datetime.strptime(data['end_date'], '%Y-%m-%d').date()
-    
-    if end_date <= start_date:
-        return jsonify({'message': 'End date must be after start date'}), 400
-    
-    # Check if project exists if specified
-    if data.get('project_id'):
-        project = Project.query.get(data['project_id'])
-        if not project:
-            return jsonify({'message': 'Project not found'}), 400
-    
-    budget = Budget(
-        name=data['name'],
-        name_ar=data.get('name_ar'),
-        description=data.get('description'),
-        budget_year=data['budget_year'],
-        project_id=data.get('project_id'),
-        start_date=start_date,
-        end_date=end_date,
-        total_budget=Decimal('0')  # Will be calculated from budget lines
-    )
-    
+    """Create a draft budget (optionally with lines)"""
+    data = request.get_json(silent=True) or {}
+    values, lines, error = _validate_budget_payload(data)
+    if error:
+        return jsonify({'message': error}), 400
+
+    budget = Budget(status='draft', created_by=_current_user_id(),
+                    total_budget=values.pop('total_budget', Decimal('0')), **values)
     db.session.add(budget)
-    db.session.flush()  # Get the ID
-    
-    # Create budget lines if provided
-    if data.get('budget_lines'):
-        total_budget = Decimal('0')
-        for line_data in data['budget_lines']:
-            # Validate account exists
-            account = Account.query.get(line_data['account_id'])
-            if not account:
-                return jsonify({'message': f'Account {line_data["account_id"]} not found'}), 400
-            
-            budget_line = BudgetLine(
-                budget_id=budget.id,
-                account_id=line_data['account_id'],
-                cost_center_id=line_data.get('cost_center_id'),
-                budgeted_amount=Decimal(str(line_data['budgeted_amount'])),
-                period_month=line_data.get('period_month'),
-                notes=line_data.get('notes')
-            )
-            db.session.add(budget_line)
-            total_budget += budget_line.budgeted_amount
-        
-        budget.total_budget = total_budget
-    
+    db.session.flush()
+    for line in lines or []:
+        db.session.add(BudgetLine(budget_id=budget.id, **line))
+    log_audit_trail('budgets', budget.id, 'INSERT', new_values=_audit_values(budget), commit=False)
     db.session.commit()
     
-    log_audit_trail('budgets', budget.id, 'INSERT', new_values={
-        'name': budget.name,
-        'budget_year': budget.budget_year,
-        'total_budget': float(budget.total_budget)
-    })
-    
-    return jsonify({
-        'id': budget.id,
-        'name': budget.name,
-        'budget_year': budget.budget_year,
-        'total_budget': float(budget.total_budget),
-        'message': 'Budget created successfully'
-    }), 201
+    return jsonify({**_serialize_budget(budget), 'message': 'Budget created successfully'}), 201
+
+
+@budgets_bp.route('/<int:budget_id>', methods=['GET'])
+@check_permission('budget_read')
+def get_budget(budget_id):
+    budget = db.session.get(Budget, budget_id)
+    if budget is None:
+        return jsonify({'message': 'Budget not found'}), 404
+    body = _serialize_budget(budget)
+    body['budget_lines'] = [_serialize_line(line) for line in budget.lines]
+    return jsonify(body)
+
+
+@budgets_bp.route('/<int:budget_id>', methods=['PUT'])
+@check_permission('budget_update')
+def update_budget(budget_id):
+    """Edit a draft budget. budget_lines, when given, replace all lines."""
+    budget = db.session.get(Budget, budget_id)
+    if budget is None:
+        return jsonify({'message': 'Budget not found'}), 404
+    if budget.status != 'draft':
+        return jsonify({'message': f'Only draft budgets can be edited (this one is {budget.status})'}), 409
+    data = request.get_json(silent=True) or {}
+    values, lines, error = _validate_budget_payload(data, budget)
+    if error:
+        return jsonify({'message': error}), 400
+
+    old_values = _audit_values(budget)
+    for field, value in values.items():
+        setattr(budget, field, value)
+    if lines is not None:
+        budget.lines.clear()
+        db.session.flush()
+        for line in lines:
+            budget.lines.append(BudgetLine(**line))
+    log_audit_trail('budgets', budget.id, 'UPDATE', old_values=old_values,
+                    new_values=_audit_values(budget), commit=False)
+    db.session.commit()
+    return jsonify({**_serialize_budget(budget), 'message': 'Budget updated successfully'})
+
+
+@budgets_bp.route('/<int:budget_id>', methods=['DELETE'])
+@check_permission('budget_delete')
+def delete_budget(budget_id):
+    budget = db.session.get(Budget, budget_id)
+    if budget is None:
+        return jsonify({'message': 'Budget not found'}), 404
+    if budget.status != 'draft':
+        return jsonify({'message': f'Only draft budgets can be deleted (this one is {budget.status})'}), 409
+    log_audit_trail('budgets', budget.id, 'DELETE', old_values=_audit_values(budget), commit=False)
+    db.session.delete(budget)
+    db.session.commit()
+    return jsonify({'message': 'Budget deleted successfully'})
+
+
+@budgets_bp.route('/<int:budget_id>/submit', methods=['POST'])
+@check_permission('budget_update')
+def submit_budget(budget_id):
+    """Send a draft for approval."""
+    budget = db.session.get(Budget, budget_id)
+    if budget is None:
+        return jsonify({'message': 'Budget not found'}), 404
+    if budget.status != 'draft':
+        return jsonify({'message': f'Only draft budgets can be submitted (this one is {budget.status})'}), 409
+    if not budget.total_budget or budget.total_budget <= 0:
+        return jsonify({'message': 'A budget must have a positive total before it is submitted'}), 400
+    old_values = _audit_values(budget)
+    budget.status = 'submitted'
+    budget.submitted_by = _current_user_id()
+    budget.submitted_at = datetime.utcnow()
+    budget.review_notes = None
+    log_audit_trail('budgets', budget.id, 'SUBMIT', old_values=old_values,
+                    new_values=_audit_values(budget), commit=False)
+    db.session.commit()
+    return jsonify({**_serialize_budget(budget), 'message': 'Budget submitted for approval'})
+
+
+def _review(budget_id, approve):
+    budget = db.session.get(Budget, budget_id)
+    if budget is None:
+        return jsonify({'message': 'Budget not found'}), 404
+    if budget.status != 'submitted':
+        return jsonify({'message': f'Only submitted budgets can be reviewed (this one is {budget.status})'}), 409
+    reviewer_id = _current_user_id()
+    # Segregation of duties: whoever submitted (or created) a budget cannot approve it
+    if reviewer_id in (budget.submitted_by, budget.created_by):
+        return jsonify({'message': 'You cannot review a budget you created or submitted'}), 403
+    data = request.get_json(silent=True) or {}
+    notes = str(data.get('notes') or data.get('reason') or '').strip() or None
+    if not approve and not notes:
+        return jsonify({'message': 'A reason is required to reject a budget'}), 400
+
+    old_values = _audit_values(budget)
+    if approve:
+        budget.status = 'approved'
+        budget.approved_by = reviewer_id
+        budget.approved_at = datetime.utcnow()
+    else:
+        budget.status = 'draft'
+    budget.review_notes = notes
+    log_audit_trail('budgets', budget.id, 'APPROVE' if approve else 'REJECT', old_values=old_values,
+                    new_values={**_audit_values(budget), 'notes': notes}, commit=False)
+    db.session.commit()
+    return jsonify({**_serialize_budget(budget),
+                    'message': 'Budget approved' if approve else 'Budget returned to draft'})
+
+
+@budgets_bp.route('/<int:budget_id>/approve', methods=['POST'])
+@check_permission('budget_approve')
+def approve_budget(budget_id):
+    return _review(budget_id, approve=True)
+
+
+@budgets_bp.route('/<int:budget_id>/reject', methods=['POST'])
+@check_permission('budget_approve')
+def reject_budget(budget_id):
+    return _review(budget_id, approve=False)
+
 
 @budgets_bp.route('/<int:budget_id>/lines', methods=['GET'])
 @check_permission('budget_read')
@@ -178,17 +364,7 @@ def get_budget_lines(budget_id):
     
     lines_data = []
     for line in budget_lines:
-        # Calculate actual expenses for this account and budget period
-        actual_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            and_(
-                JournalEntryLine.account_id == line.account_id,
-                JournalEntryLine.project_id == budget.project_id if budget.project_id else True,
-                JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-                JournalEntry.is_posted == True
-            )
-        ).scalar() or Decimal('0')
+        actual_expenses = budget_actual(budget, line)
         
         variance = float(line.budgeted_amount) - float(actual_expenses)
         
@@ -232,24 +408,7 @@ def get_budget_variance_analysis(budget_id):
     total_actual = Decimal('0')
     
     for line in budget_lines:
-        # Get actual expenses for this account in the budget period
-        actual_query = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            JournalEntryLine.account_id == line.account_id,
-            JournalEntry.entry_date.between(budget.start_date, budget.end_date),
-            JournalEntry.is_posted == True
-        )
-        
-        # Add project filter if budget is project-specific
-        if budget.project_id:
-            actual_query = actual_query.filter(JournalEntryLine.project_id == budget.project_id)
-        
-        # Add cost center filter if line is cost center-specific
-        if line.cost_center_id:
-            actual_query = actual_query.filter(JournalEntryLine.cost_center_id == line.cost_center_id)
-        
-        actual_expenses = actual_query.scalar() or Decimal('0')
+        actual_expenses = budget_actual(budget, line)
         
         # Calculate variance
         variance_analysis_line = FinancialCalculationService.calculate_budget_variance(

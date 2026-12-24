@@ -9,6 +9,7 @@ from models import (
     Payment, Currency, Project, Account, JournalEntry, JournalEntryLine
 )
 from utils.decorators import check_permission
+from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
@@ -19,6 +20,52 @@ validator = RequestValidator()
 # ============================================================================
 # SUPPLIERS MANAGEMENT
 # ============================================================================
+
+def _serialize_supplier(supplier):
+    total_orders = PurchaseOrder.query.filter_by(supplier_id=supplier.id).count()
+    pending_orders = PurchaseOrder.query.filter_by(supplier_id=supplier.id, status='pending').count()
+    total_invoices = SupplierInvoice.query.filter_by(supplier_id=supplier.id).count()
+    total_purchases = db.session.query(func.sum(PurchaseOrder.total_amount)).filter_by(
+        supplier_id=supplier.id
+    ).scalar() or Decimal('0')
+    outstanding_balance = db.session.query(
+        func.sum(SupplierInvoice.total_amount - SupplierInvoice.paid_amount)
+    ).filter_by(supplier_id=supplier.id, status='pending').scalar() or Decimal('0')
+    return {
+        'id': supplier.id,
+        'supplier_number': supplier.supplier_number,
+        'name': supplier.name,
+        'name_ar': supplier.name_ar,
+        'contact_info': {
+            'contact_person': supplier.contact_person,
+            'email': supplier.email,
+            'phone': supplier.phone,
+            'address': supplier.address
+        },
+        'business_info': {
+            'tax_number': supplier.tax_number,
+            'payment_terms': supplier.payment_terms
+        },
+        'statistics': {
+            'total_orders': total_orders,
+            'pending_orders': pending_orders,
+            'total_invoices': total_invoices,
+            'total_purchases': float(total_purchases),
+            'outstanding_balance': float(outstanding_balance)
+        },
+        'is_active': supplier.is_active,
+        'created_at': supplier.created_at.isoformat() if supplier.created_at else None
+    }
+
+
+@suppliers_bp.route('/<int:supplier_id>', methods=['GET'])
+@check_permission('supplier_read')
+def get_supplier(supplier_id):
+    supplier = db.session.get(Supplier, supplier_id)
+    if supplier is None:
+        return jsonify({'message': 'Supplier not found'}), 404
+    return jsonify(_serialize_supplier(supplier))
+
 
 @suppliers_bp.route('', methods=['GET'])
 @check_permission('supplier_read')
@@ -47,54 +94,13 @@ def get_suppliers():
         ))
     
     if is_active is not None:
-        query = query.filter(Supplier.is_active == is_active)
+        query = query.filter(Supplier.is_active == parse_bool(is_active))
     
     suppliers = query.order_by(Supplier.supplier_number).paginate(
         page=page, per_page=per_page, error_out=False
     )
     
-    suppliers_data = []
-    for supplier in suppliers.items:
-        # Get supplier statistics
-        total_orders = PurchaseOrder.query.filter_by(supplier_id=supplier.id).count()
-        pending_orders = PurchaseOrder.query.filter_by(supplier_id=supplier.id, status='pending').count()
-        total_invoices = SupplierInvoice.query.filter_by(supplier_id=supplier.id).count()
-        
-        # Calculate total purchase amount
-        total_purchases = db.session.query(func.sum(PurchaseOrder.total_amount)).filter_by(
-            supplier_id=supplier.id
-        ).scalar() or Decimal('0')
-        
-        # Calculate outstanding balance
-        outstanding_balance = db.session.query(
-            func.sum(SupplierInvoice.total_amount - SupplierInvoice.paid_amount)
-        ).filter_by(supplier_id=supplier.id, status='pending').scalar() or Decimal('0')
-        
-        suppliers_data.append({
-            'id': supplier.id,
-            'supplier_number': supplier.supplier_number,
-            'name': supplier.name,
-            'name_ar': supplier.name_ar,
-            'contact_info': {
-                'contact_person': supplier.contact_person,
-                'email': supplier.email,
-                'phone': supplier.phone,
-                'address': supplier.address
-            },
-            'business_info': {
-                'tax_number': supplier.tax_number,
-                'payment_terms': supplier.payment_terms
-            },
-            'statistics': {
-                'total_orders': total_orders,
-                'pending_orders': pending_orders,
-                'total_invoices': total_invoices,
-                'total_purchases': float(total_purchases),
-                'outstanding_balance': float(outstanding_balance)
-            },
-            'is_active': supplier.is_active,
-            'created_at': supplier.created_at.isoformat()
-        })
+    suppliers_data = [_serialize_supplier(supplier) for supplier in suppliers.items]
     
     return jsonify({
         'suppliers': suppliers_data,

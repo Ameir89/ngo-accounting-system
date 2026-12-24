@@ -14,17 +14,8 @@ const FinancialChart = ({
 }) => {
   const { formatCurrency } = useLanguage();
 
-  // Default data if none provided
-  const defaultData = [
-    { month: 'Jan', revenue: 45000, expenses: 38000, profit: 7000 },
-    { month: 'Feb', revenue: 52000, expenses: 42000, profit: 10000 },
-    { month: 'Mar', revenue: 48000, expenses: 45000, profit: 3000 },
-    { month: 'Apr', revenue: 61000, expenses: 47000, profit: 14000 },
-    { month: 'May', revenue: 55000, expenses: 49000, profit: 6000 },
-    { month: 'Jun', revenue: 67000, expenses: 52000, profit: 15000 },
-  ];
-
-  const chartData = data.length > 0 ? data : defaultData;
+  // No made-up fallback: an empty data set shows an empty state.
+  const chartData = data || [];
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
@@ -41,6 +32,22 @@ const FinancialChart = ({
     }
     return null;
   };
+
+  if (chartData.length === 0) {
+    return (
+      <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>
+        {title && (
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">{title}</h3>
+        )}
+        <div
+          className="flex items-center justify-center text-sm text-gray-500 dark:text-gray-400"
+          style={{ height }}
+        >
+          No data for this period
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${className}`}>

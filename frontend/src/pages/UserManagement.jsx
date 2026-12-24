@@ -1,55 +1,127 @@
-// frontend/src/pages/UserManagement.jsx - Fixed Version
+// frontend/src/pages/UserManagement.jsx - users and roles via /users and /users/roles
 import {
+  Copy,
   Edit,
+  KeyRound,
   Lock,
   Plus,
   Shield,
-  Trash2,
   User,
   UserCheck,
   UserX,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import DataTable from "../components/Tables/DataTable";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import Modal, { ConfirmModal } from "../components/UI/Modal";
+import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { useAuth } from "../hooks/useAuth";
+import {
+  useCreateRole,
+  useCreateUser,
+  useResetUserPassword,
+  useRoles,
+  useUpdateRole,
+  useUpdateUser,
+  useUsers,
+} from "../hooks/useApi/admin";
+
+const PER_PAGE = 20;
+
+// Mirrors PERMISSION_GROUPS in backend/utils/permissions.py (the backend has
+// no endpoint listing the permission catalogue). Permissions found on
+// existing roles are merged in, so nothing the server knows is hidden.
+const PERMISSION_GROUPS = {
+  account: ["account_read", "account_create", "account_update", "account_delete"],
+  journal: ["journal_read", "journal_create", "journal_update", "journal_delete", "journal_post"],
+  cost_center: ["cost_center_read", "cost_center_create", "cost_center_update", "cost_center_delete"],
+  project: ["project_read", "project_create", "project_update", "project_delete"],
+  budget: ["budget_read", "budget_create", "budget_update", "budget_delete", "budget_approve"],
+  donor: ["donor_read", "donor_create", "donor_update", "donor_delete"],
+  grant: ["grant_read", "grant_create", "grant_update", "grant_delete"],
+  currency: ["currency_read", "currency_create", "currency_update"],
+  supplier: ["supplier_read", "supplier_create", "supplier_update", "supplier_delete", "supplier_invoice_create"],
+  purchase_order: ["purchase_order_read", "purchase_order_create", "purchase_order_update"],
+  payment: ["payment_read", "payment_create"],
+  asset: ["asset_read", "asset_create", "asset_update", "asset_delete"],
+  reporting: ["reports_read", "dashboard_read"],
+  audit: ["audit_read"],
+  organization: ["organization_read", "organization_update"],
+  data: ["data_import"],
+  users: ["user_read", "user_create", "user_update", "user_admin"],
+  system: ["system_admin"],
+};
+
+// Same rules as utils/validators.validate_password on the server.
+const passwordProblems = (password) => {
+  const problems = [];
+  if (password.length < 8) problems.push("at least 8 characters");
+  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password))
+    problems.push("upper and lower case letters");
+  if (!/\d/.test(password)) problems.push("a number");
+  if (!/[!@#$%^&*(),.?":{}|<>]/.test(password))
+    problems.push("a special character");
+  return problems;
+};
+
+// Flatten the GET /users item shape for the table and the form.
+const toUserRow = (u) => ({
+  id: u.id,
+  username: u.username,
+  email: u.email,
+  first_name: u.personal_info?.first_name || "",
+  last_name: u.personal_info?.last_name || "",
+  full_name: u.personal_info?.full_name || u.username,
+  phone: u.personal_info?.phone || "",
+  role_id: u.account_info?.role?.id,
+  role_name: u.account_info?.role?.name || "",
+  language: u.account_info?.language || "en",
+  is_active: !!u.account_info?.is_active,
+  last_login: u.account_info?.last_login,
+  created_at: u.account_info?.created_at,
+});
 
 // User Form Component
-const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
+const UserForm = ({
+  user = null,
+  roles = [],
+  canChangeRoleAndStatus,
+  isSelf,
+  onSubmit,
+  onCancel,
+  loading,
+}) => {
   const { t } = useLanguage();
   const [formData, setFormData] = useState({
     username: user?.username || "",
     email: user?.email || "",
     first_name: user?.first_name || "",
     last_name: user?.last_name || "",
-    role_name: user?.role_name || "Data Entry Clerk",
+    role_id: user?.role_id ? String(user.role_id) : "",
     phone: user?.phone || "",
-    is_active: user?.is_active !== undefined ? user.is_active : true,
-    must_change_password: user ? false : true,
+    language: user?.language || "en",
+    is_active: user ? user.is_active : true,
     password: "",
     confirm_password: "",
   });
-
   const [errors, setErrors] = useState({});
-
-  const roles = [
-    { value: "Administrator", label: "Administrator" },
-    { value: "Financial Manager", label: "Financial Manager" },
-    { value: "Accountant", label: "Accountant" },
-    { value: "Data Entry Clerk", label: "Data Entry Clerk" },
-    { value: "Auditor", label: "Auditor" },
-  ];
 
   const validateForm = () => {
     const newErrors = {};
 
-    if (!formData.username.trim()) {
-      newErrors.username = "Username is required";
-    } else if (formData.username.length < 3) {
-      newErrors.username = "Username must be at least 3 characters";
+    if (!user) {
+      if (!formData.username.trim()) {
+        newErrors.username = "Username is required";
+      } else if (
+        formData.username.trim().length < 3 ||
+        formData.username.trim().length > 50
+      ) {
+        newErrors.username = "Username must be between 3 and 50 characters";
+      } else if (!/^[A-Za-z0-9_-]+$/.test(formData.username.trim())) {
+        newErrors.username =
+          "Username can only contain letters, numbers, underscores and hyphens";
+      }
     }
 
     if (!formData.email.trim()) {
@@ -58,24 +130,20 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
       newErrors.email = "Please enter a valid email address";
     }
 
-    if (!formData.first_name.trim()) {
-      newErrors.first_name = "First name is required";
-    }
+    if (!formData.first_name.trim()) newErrors.first_name = "First name is required";
+    if (!formData.last_name.trim()) newErrors.last_name = "Last name is required";
+    if (!formData.role_id) newErrors.role_id = "Role is required";
 
-    if (!formData.last_name.trim()) {
-      newErrors.last_name = "Last name is required";
-    }
-
-    if (!user && !formData.password) {
-      newErrors.password = "Password is required for new users";
-    }
-
-    if (!user && formData.password && formData.password.length < 8) {
-      newErrors.password = "Password must be at least 8 characters";
-    }
-
-    if (!user && formData.password !== formData.confirm_password) {
-      newErrors.confirm_password = "Passwords do not match";
+    if (!user) {
+      const problems = passwordProblems(formData.password);
+      if (!formData.password) {
+        newErrors.password = "Password is required for new users";
+      } else if (problems.length) {
+        newErrors.password = `Password needs ${problems.join(", ")}`;
+      }
+      if (formData.password !== formData.confirm_password) {
+        newErrors.confirm_password = "Passwords do not match";
+      }
     }
 
     setErrors(newErrors);
@@ -84,18 +152,36 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (validateForm()) {
-      const submitData = { ...formData };
-      if (user) {
-        // Don't send password fields if not changing password
-        if (!submitData.password) {
-          delete submitData.password;
-          delete submitData.confirm_password;
-        }
-      }
-      delete submitData.confirm_password;
-      onSubmit(submitData);
+    if (!validateForm()) return;
+
+    const payload = {
+      email: formData.email.trim(),
+      first_name: formData.first_name.trim(),
+      last_name: formData.last_name.trim(),
+      phone: formData.phone.trim(),
+      language: formData.language,
+    };
+
+    if (!user) {
+      onSubmit({
+        ...payload,
+        username: formData.username.trim(),
+        password: formData.password,
+        role_id: Number(formData.role_id),
+      });
+      return;
     }
+
+    // Role and status are admin-only on the server: send them only when changed.
+    if (canChangeRoleAndStatus) {
+      if (Number(formData.role_id) !== user.role_id) {
+        payload.role_id = Number(formData.role_id);
+      }
+      if (!isSelf && formData.is_active !== user.is_active) {
+        payload.is_active = formData.is_active;
+      }
+    }
+    onSubmit(payload);
   };
 
   const handleChange = (field, value) => {
@@ -105,13 +191,15 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
     }
   };
 
+  const roleDisabled = !!user && !canChangeRoleAndStatus;
+
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Username */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Username *
+            {t("Username")} *
           </label>
           <input
             type="text"
@@ -120,6 +208,7 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
             className={`form-input ${errors.username ? "border-red-500" : ""}`}
             placeholder="Enter username"
             disabled={!!user} // Username cannot be changed after creation
+            autoComplete="off"
           />
           {errors.username && (
             <p className="mt-1 text-sm text-red-600">{errors.username}</p>
@@ -129,7 +218,7 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
         {/* Email */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Email *
+            {t("Email")} *
           </label>
           <input
             type="email"
@@ -146,16 +235,15 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
         {/* First Name */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            First Name *
+            {t("First Name")} *
           </label>
           <input
             type="text"
             value={formData.first_name}
             onChange={(e) => handleChange("first_name", e.target.value)}
-            className={`form-input ${
-              errors.first_name ? "border-red-500" : ""
-            }`}
+            className={`form-input ${errors.first_name ? "border-red-500" : ""}`}
             placeholder="First name"
+            maxLength={50}
           />
           {errors.first_name && (
             <p className="mt-1 text-sm text-red-600">{errors.first_name}</p>
@@ -165,7 +253,7 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
         {/* Last Name */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Last Name *
+            {t("Last Name")} *
           </label>
           <input
             type="text"
@@ -173,6 +261,7 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
             onChange={(e) => handleChange("last_name", e.target.value)}
             className={`form-input ${errors.last_name ? "border-red-500" : ""}`}
             placeholder="Last name"
+            maxLength={50}
           />
           {errors.last_name && (
             <p className="mt-1 text-sm text-red-600">{errors.last_name}</p>
@@ -182,7 +271,7 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
         {/* Phone */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Phone
+            {t("Phone")}
           </label>
           <input
             type="tel"
@@ -190,67 +279,95 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
             onChange={(e) => handleChange("phone", e.target.value)}
             className="form-input"
             placeholder="+1-234-567-8900"
+            maxLength={20}
           />
+        </div>
+
+        {/* Language */}
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            {t("Language")}
+          </label>
+          <select
+            value={formData.language}
+            onChange={(e) => handleChange("language", e.target.value)}
+            className="form-select"
+          >
+            <option value="en">English</option>
+            <option value="ar">العربية (Arabic)</option>
+          </select>
         </div>
 
         {/* Role */}
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Role *
+            {t("Role")} *
           </label>
           <select
-            value={formData.role_name}
-            onChange={(e) => handleChange("role_name", e.target.value)}
-            className="form-select"
+            value={formData.role_id}
+            onChange={(e) => handleChange("role_id", e.target.value)}
+            className={`form-select ${errors.role_id ? "border-red-500" : ""}`}
+            disabled={roleDisabled}
           >
+            <option value="">{t("Select a role")}</option>
             {roles.map((role) => (
-              <option key={role.value} value={role.value}>
-                {role.label}
+              <option key={role.id} value={String(role.id)}>
+                {role.name}
               </option>
             ))}
           </select>
+          {errors.role_id && (
+            <p className="mt-1 text-sm text-red-600">{errors.role_id}</p>
+          )}
+          {roleDisabled && (
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Only an administrator can change roles.
+            </p>
+          )}
         </div>
       </div>
 
-      {/* Password Section */}
+      {/* Password Section (new users only) */}
       {!user && (
         <div>
           <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-            Password
+            {t("Password")}
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Password *
+                {t("Password")} *
               </label>
               <input
                 type="password"
                 value={formData.password}
                 onChange={(e) => handleChange("password", e.target.value)}
-                className={`form-input ${
-                  errors.password ? "border-red-500" : ""
-                }`}
+                className={`form-input ${errors.password ? "border-red-500" : ""}`}
                 placeholder="Enter password"
+                autoComplete="new-password"
               />
               {errors.password && (
                 <p className="mt-1 text-sm text-red-600">{errors.password}</p>
               )}
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                At least 8 characters with upper and lower case letters, a
+                number and a special character.
+              </p>
             </div>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                Confirm Password *
+                {t("Confirm Password")} *
               </label>
               <input
                 type="password"
                 value={formData.confirm_password}
-                onChange={(e) =>
-                  handleChange("confirm_password", e.target.value)
-                }
+                onChange={(e) => handleChange("confirm_password", e.target.value)}
                 className={`form-input ${
                   errors.confirm_password ? "border-red-500" : ""
                 }`}
                 placeholder="Confirm password"
+                autoComplete="new-password"
               />
               {errors.confirm_password && (
                 <p className="mt-1 text-sm text-red-600">
@@ -262,294 +379,335 @@ const UserForm = ({ user = null, onSubmit, onCancel, loading }) => {
         </div>
       )}
 
-      {/* User Status */}
-      <div>
-        <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
-          User Status
-        </h3>
-        <div className="space-y-4">
-          <div className="flex items-center">
-            <input
-              type="checkbox"
-              id="is_active"
-              checked={formData.is_active}
-              onChange={(e) => handleChange("is_active", e.target.checked)}
-              className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-            />
-            <label
-              htmlFor="is_active"
-              className="ml-2 block text-sm text-gray-700 dark:text-gray-300"
-            >
-              Active user account
-            </label>
-          </div>
-
-          {!user && (
-            <div className="flex items-center">
-              <input
-                type="checkbox"
-                id="must_change_password"
-                checked={formData.must_change_password}
-                onChange={(e) =>
-                  handleChange("must_change_password", e.target.checked)
-                }
-                className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-              />
-              <label
-                htmlFor="must_change_password"
-                className="ml-2 block text-sm text-gray-700 dark:text-gray-300"
-              >
-                User must change password on first login
-              </label>
-            </div>
-          )}
+      {/* User Status (edit only; new users are created active) */}
+      {user && canChangeRoleAndStatus && (
+        <div className="flex items-center">
+          <input
+            type="checkbox"
+            id="is_active"
+            checked={formData.is_active}
+            onChange={(e) => handleChange("is_active", e.target.checked)}
+            disabled={isSelf}
+            className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+          />
+          <label
+            htmlFor="is_active"
+            className="ml-2 block text-sm text-gray-700 dark:text-gray-300"
+          >
+            {t("Active user account")}
+            {isSelf && " (you cannot deactivate your own account)"}
+          </label>
         </div>
-      </div>
+      )}
 
       {/* Form Actions */}
       <div className="flex items-center justify-end space-x-3 pt-6 border-t border-gray-200 dark:border-gray-700">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={loading}
-          className="btn-secondary"
-        >
-          Cancel
+        <button type="button" onClick={onCancel} disabled={loading} className="btn-secondary">
+          {t("Cancel")}
         </button>
-        <button
-          type="submit"
-          disabled={loading}
-          className="btn-primary flex items-center"
-        >
+        <button type="submit" disabled={loading} className="btn-primary flex items-center">
           {loading && (
             <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
           )}
-          {user ? "Update User" : "Create User"}
+          {user ? t("Update User") : t("Create User")}
         </button>
       </div>
     </form>
   );
 };
 
-// Mock data for users (replace with actual API calls)
-const mockUsersData = [
-  {
-    id: "1",
-    username: "admin",
-    email: "admin@ngo.org",
-    first_name: "Admin",
-    last_name: "User",
-    role_name: "Administrator",
-    phone: "+1-555-0001",
-    is_active: true,
-    last_login: "2024-01-15T10:30:00Z",
-    created_at: "2023-01-01T00:00:00Z",
-  },
-  {
-    id: "2",
-    username: "jdoe",
-    email: "john.doe@ngo.org",
-    first_name: "John",
-    last_name: "Doe",
-    role_name: "Financial Manager",
-    phone: "+1-555-0002",
-    is_active: true,
-    last_login: "2024-01-15T09:15:00Z",
-    created_at: "2023-02-15T00:00:00Z",
-  },
-  {
-    id: "3",
-    username: "jsmith",
-    email: "jane.smith@ngo.org",
-    first_name: "Jane",
-    last_name: "Smith",
-    role_name: "Accountant",
-    phone: "+1-555-0003",
-    is_active: true,
-    last_login: "2024-01-14T16:45:00Z",
-    created_at: "2023-03-20T00:00:00Z",
-  },
-  {
-    id: "4",
-    username: "mwilson",
-    email: "mike.wilson@ngo.org",
-    first_name: "Mike",
-    last_name: "Wilson",
-    role_name: "Data Entry Clerk",
-    phone: "+1-555-0004",
-    is_active: false,
-    last_login: "2023-12-20T14:30:00Z",
-    created_at: "2023-05-10T00:00:00Z",
-  },
-  {
-    id: "5",
-    username: "sauditor",
-    email: "sarah.auditor@ngo.org",
-    first_name: "Sarah",
-    last_name: "Auditor",
-    role_name: "Auditor",
-    phone: "+1-555-0005",
-    is_active: true,
-    last_login: "2024-01-10T11:20:00Z",
-    created_at: "2023-08-15T00:00:00Z",
-  },
-];
+// Role Form Component
+const RoleForm = ({ role = null, availablePermissions, onSubmit, onCancel, loading }) => {
+  const { t } = useLanguage();
+  const [name, setName] = useState(role?.name || "");
+  const [description, setDescription] = useState(role?.description || "");
+  const [permissions, setPermissions] = useState(
+    new Set((role?.permissions || []).filter((p) => p !== "*"))
+  );
+  const [error, setError] = useState(null);
+
+  const togglePermission = (permission) => {
+    setPermissions((prev) => {
+      const next = new Set(prev);
+      if (next.has(permission)) next.delete(permission);
+      else next.add(permission);
+      return next;
+    });
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError("Role name is required");
+      return;
+    }
+    onSubmit({
+      name: name.trim(),
+      description: description.trim(),
+      permissions: [...permissions].sort(),
+    });
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            {t("Role Name")} *
+          </label>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setError(null);
+            }}
+            className={`form-input ${error ? "border-red-500" : ""}`}
+          />
+          {error && <p className="mt-1 text-sm text-red-600">{error}</p>}
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            {t("Description")}
+          </label>
+          <input
+            type="text"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="form-input"
+          />
+        </div>
+      </div>
+
+      <div>
+        <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">
+          {t("Permissions")} ({permissions.size})
+        </h3>
+        <div className="max-h-96 overflow-y-auto space-y-4 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
+          {Object.entries(availablePermissions).map(([group, perms]) => (
+            <div key={group}>
+              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
+                {group.replace(/_/g, " ")}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                {perms.map((permission) => (
+                  <label
+                    key={permission}
+                    className="flex items-center text-sm text-gray-700 dark:text-gray-300"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={permissions.has(permission)}
+                      onChange={() => togglePermission(permission)}
+                      className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded mr-2"
+                    />
+                    <span className="font-mono text-xs">{permission}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-end space-x-3 pt-6 border-t border-gray-200 dark:border-gray-700">
+        <button type="button" onClick={onCancel} disabled={loading} className="btn-secondary">
+          {t("Cancel")}
+        </button>
+        <button type="submit" disabled={loading} className="btn-primary flex items-center">
+          {loading && (
+            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+          )}
+          {role ? t("Update Role") : t("Create Role")}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+// Full class names so Tailwind keeps them in the build.
+const STAT_COLORS = {
+  blue: ["bg-blue-100 dark:bg-blue-900/20", "text-blue-600 dark:text-blue-400"],
+  green: ["bg-green-100 dark:bg-green-900/20", "text-green-600 dark:text-green-400"],
+  red: ["bg-red-100 dark:bg-red-900/20", "text-red-600 dark:text-red-400"],
+  purple: ["bg-purple-100 dark:bg-purple-900/20", "text-purple-600 dark:text-purple-400"],
+};
+
+const StatCard = ({ icon: Icon, color, label, value }) => {
+  const [bg, fg] = STAT_COLORS[color];
+  return (
+    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+      <div className="flex items-center">
+        <div className={`p-2 rounded-lg ${bg}`}>
+          <Icon className={`h-5 w-5 ${fg}`} />
+        </div>
+        <div className="ml-3">
+          <p className="text-sm font-medium text-gray-500 dark:text-gray-400">{label}</p>
+          <p className="text-2xl font-semibold text-gray-900 dark:text-white">{value}</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const getRoleBadgeColor = (role) => {
+  switch (role) {
+    case "Administrator":
+      return "badge-danger";
+    case "Financial Manager":
+      return "badge-warning";
+    case "Accountant":
+      return "badge-info";
+    case "Auditor":
+      return "badge-success";
+    default:
+      return "badge-secondary";
+  }
+};
 
 const UserManagement = () => {
   const { t, formatDate } = useLanguage();
-  const { user: currentUser } = useAuth();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [users, setUsers] = useState(mockUsersData);
+  const { user: currentUser, hasPermission } = useAuth();
+
+  const canCreate = hasPermission("user_create");
+  const canUpdate = hasPermission("user_update");
+  const canAdmin = hasPermission("user_admin");
+
+  const [activeTab, setActiveTab] = useState("users");
+  const [page, setPage] = useState(1);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showEditModal, setShowEditModal] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [showResetPasswordConfirm, setShowResetPasswordConfirm] =
-    useState(false);
-  const [userToDelete, setUserToDelete] = useState(null);
   const [userToResetPassword, setUserToResetPassword] = useState(null);
+  const [resetResult, setResetResult] = useState(null);
+  const [roleModal, setRoleModal] = useState(null); // { role: null|role }
 
-  // Format date time helper
-  const formatDateTime = useCallback((dateString) => {
-    if (!dateString) return 'Never';
-    try {
+  // Debounce the server-side search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  const usersQuery = useUsers({
+    page,
+    per_page: PER_PAGE,
+    search,
+    role_id: roleFilter,
+    is_active: statusFilter,
+  });
+  const rolesQuery = useRoles();
+
+  const createUser = useCreateUser();
+  const updateUser = useUpdateUser();
+  const statusUpdate = useUpdateUser({ silent: true });
+  const resetPassword = useResetUserPassword();
+  const createRole = useCreateRole();
+  const updateRole = useUpdateRole();
+
+  const users = useMemo(
+    () => (usersQuery.data?.users || []).map(toUserRow),
+    [usersQuery.data]
+  );
+  const roles = useMemo(() => rolesQuery.data?.roles || [], [rolesQuery.data]);
+  const summary = usersQuery.data?.summary;
+  const pagination = usersQuery.data?.pagination;
+
+  const adminCount = roles
+    .filter((role) => role.is_admin_role)
+    .reduce((sum, role) => sum + (role.user_count || 0), 0);
+
+  const availablePermissions = useMemo(() => {
+    const known = new Set(Object.values(PERMISSION_GROUPS).flat());
+    const extra = [
+      ...new Set(roles.flatMap((role) => role.permissions || [])),
+    ].filter((p) => p !== "*" && !known.has(p));
+    return extra.length
+      ? { ...PERMISSION_GROUPS, other: extra.sort() }
+      : PERMISSION_GROUPS;
+  }, [roles]);
+
+  const formatDateTime = useCallback(
+    (dateString) => {
+      if (!dateString) return t("Never");
       const date = new Date(dateString);
-      return date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
-    } catch (error) {
-      return 'Invalid date';
-    }
-  }, []);
+      if (Number.isNaN(date.getTime())) return "-";
+      return `${formatDate(date)} ${date.toLocaleTimeString()}`;
+    },
+    [formatDate, t]
+  );
 
-  // Get role badge color
-  const getRoleBadgeColor = (role) => {
-    switch (role) {
-      case "Administrator":
-        return "badge-danger";
-      case "Financial Manager":
-        return "badge-warning";
-      case "Accountant":
-        return "badge-info";
-      case "Data Entry Clerk":
-        return "badge-secondary";
-      case "Auditor":
-        return "badge-success";
-      default:
-        return "badge-secondary";
-    }
-  };
+  const isSelf = (user) => user?.id === currentUser?.id;
+  // The server lets a non-admin edit only their own profile.
+  const canEditUser = (user) => canUpdate && (canAdmin || isSelf(user));
 
-  // Handle creating a new user
   const handleCreateUser = async (userData) => {
-    setLoading(true);
-    try {
-      // Mock API call - replace with actual API call
-      const newUser = {
-        ...userData,
-        id: Date.now().toString(),
-        created_at: new Date().toISOString(),
-        last_login: null,
-      };
-
-      setUsers((prev) => [...prev, newUser]);
-      setShowCreateModal(false);
-      toast.success("User created successfully");
-    } catch (error) {
-      console.error('Create user error:', error);
-      toast.error("Failed to create user");
-    } finally {
-      setLoading(false);
-    }
+    await createUser.mutateAsync(userData);
+    setShowCreateModal(false);
   };
 
-  // Handle editing a user
   const handleEditUser = async (userData) => {
-    setLoading(true);
-    try {
-      // Mock API call - replace with actual API call
-      setUsers((prev) =>
-        prev.map((user) =>
-          user.id === selectedUser.id ? { ...user, ...userData } : user
-        )
-      );
-      setShowEditModal(false);
-      setSelectedUser(null);
-      toast.success("User updated successfully");
-    } catch (error) {
-      console.error('Update user error:', error);
-      toast.error("Failed to update user");
-    } finally {
-      setLoading(false);
-    }
+    await updateUser.mutateAsync({ id: selectedUser.id, data: userData });
+    setSelectedUser(null);
   };
 
-  // Handle deleting a user
-  const handleDeleteUser = async () => {
-    if (!userToDelete) return;
-
-    setLoading(true);
-    try {
-      // Mock API call - replace with actual API call
-      setUsers((prev) => prev.filter((user) => user.id !== userToDelete.id));
-      setShowDeleteConfirm(false);
-      setUserToDelete(null);
-      toast.success("User deleted successfully");
-    } catch (error) {
-      console.error('Delete user error:', error);
-      toast.error("Failed to delete user");
-    } finally {
-      setLoading(false);
-    }
+  const handleToggleUserStatus = async (user) => {
+    await statusUpdate.mutateAsync({
+      id: user.id,
+      data: { is_active: !user.is_active },
+    });
+    toast.success(
+      user.is_active
+        ? `${user.username} deactivated; their sessions were signed out`
+        : `${user.username} activated`
+    );
   };
 
-  // Handle resetting password
   const handleResetPassword = async () => {
     if (!userToResetPassword) return;
+    const response = await resetPassword.mutateAsync(userToResetPassword.id);
+    // The server returns a one-time temporary password for the admin to hand
+    // over. It is shown once and dropped when the dialog closes; never logged.
+    setResetResult({
+      username: userToResetPassword.username,
+      temporaryPassword: response.data?.temporary_password,
+      instructions: response.data?.instructions,
+    });
+  };
 
-    setLoading(true);
+  const handleRoleSubmit = async (data) => {
+    if (roleModal?.role) {
+      await updateRole.mutateAsync({ id: roleModal.role.id, data });
+    } else {
+      await createRole.mutateAsync(data);
+    }
+    setRoleModal(null);
+  };
+
+  const closeResetResult = () => {
+    setResetResult(null);
+    resetPassword.reset(); // drop the response (and its password) from the mutation cache
+  };
+
+  const copyTemporaryPassword = async () => {
     try {
-      // Mock API call - replace with actual API call
-      toast.success(
-        `Password reset email sent to ${userToResetPassword.email}`
-      );
-      setShowResetPasswordConfirm(false);
-      setUserToResetPassword(null);
-    } catch (error) {
-      console.error('Reset password error:', error);
-      toast.error("Failed to reset password");
-    } finally {
-      setLoading(false);
+      await navigator.clipboard.writeText(resetResult?.temporaryPassword || "");
+      toast.success(t("Copied to clipboard"));
+    } catch {
+      toast.error(t("Could not copy; select the text and copy it manually"));
     }
   };
 
-  // Handle toggling user status
-  const handleToggleUserStatus = async (user) => {
-    setLoading(true);
-    try {
-      // Mock API call - replace with actual API call
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === user.id ? { ...u, is_active: !u.is_active } : u
-        )
-      );
-
-      toast.success(
-        `User ${!user.is_active ? "activated" : "deactivated"} successfully`
-      );
-    } catch (error) {
-      console.error('Toggle user status error:', error);
-      toast.error("Failed to update user status");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Table columns configuration
   const columns = [
     {
       key: "username",
-      title: "User",
-      sortable: true,
+      title: t("User"),
       render: (value, user) => (
         <div className="flex items-center space-x-3">
           <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-900/20 rounded-full flex items-center justify-center">
@@ -557,44 +715,37 @@ const UserManagement = () => {
           </div>
           <div>
             <div className="text-sm font-medium text-gray-900 dark:text-white">
-              {user.first_name} {user.last_name}
+              {user.full_name}
             </div>
-            <div className="text-sm text-gray-500 dark:text-gray-400">
-              @{value}
-            </div>
+            <div className="text-sm text-gray-500 dark:text-gray-400">@{value}</div>
           </div>
         </div>
       ),
     },
     {
       key: "email",
-      title: "Email",
-      sortable: true,
+      title: t("Email"),
       render: (value) => (
         <div className="text-sm text-gray-900 dark:text-white">{value}</div>
       ),
     },
     {
       key: "role_name",
-      title: "Role",
-      sortable: true,
+      title: t("Role"),
       render: (value) => (
         <span className={`badge ${getRoleBadgeColor(value)}`}>{value}</span>
       ),
     },
     {
       key: "phone",
-      title: "Phone",
+      title: t("Phone"),
       render: (value) => (
-        <div className="text-sm text-gray-600 dark:text-gray-400">
-          {value || "N/A"}
-        </div>
+        <div className="text-sm text-gray-600 dark:text-gray-400">{value || "N/A"}</div>
       ),
     },
     {
       key: "last_login",
-      title: "Last Login",
-      sortable: true,
+      title: t("Last Login"),
       render: (value) => (
         <div className="text-sm text-gray-600 dark:text-gray-400">
           {formatDateTime(value)}
@@ -603,87 +754,125 @@ const UserManagement = () => {
     },
     {
       key: "is_active",
-      title: "Status",
-      render: (value) => (
-        <div className="flex items-center">
-          {value ? (
-            <span className="badge badge-success flex items-center">
-              <UserCheck className="h-3 w-3 mr-1" />
-              Active
-            </span>
-          ) : (
-            <span className="badge badge-danger flex items-center">
-              <UserX className="h-3 w-3 mr-1" />
-              Inactive
-            </span>
+      title: t("Status"),
+      render: (value) =>
+        value ? (
+          <span className="badge badge-success inline-flex items-center">
+            <UserCheck className="h-3 w-3 mr-1" />
+            {t("Active")}
+          </span>
+        ) : (
+          <span className="badge badge-danger inline-flex items-center">
+            <UserX className="h-3 w-3 mr-1" />
+            {t("Inactive")}
+          </span>
+        ),
+    },
+  ];
+
+  const actions = [
+    {
+      key: "edit",
+      title: t("Edit User"),
+      icon: <Edit className="h-4 w-4" />,
+      className: "text-indigo-600 hover:text-indigo-900 dark:text-indigo-400",
+      condition: (user) => canEditUser(user),
+    },
+    {
+      key: "deactivate",
+      title: t("Deactivate"),
+      icon: <UserX className="h-4 w-4" />,
+      className: "text-red-600 hover:text-red-900",
+      condition: (user) => canAdmin && user.is_active && !isSelf(user),
+      disabled: () => statusUpdate.isLoading,
+    },
+    {
+      key: "activate",
+      title: t("Activate"),
+      icon: <UserCheck className="h-4 w-4" />,
+      className: "text-green-600 hover:text-green-900",
+      condition: (user) => canAdmin && !user.is_active,
+      disabled: () => statusUpdate.isLoading,
+    },
+    {
+      key: "reset_password",
+      title: t("Reset Password"),
+      icon: <Lock className="h-4 w-4" />,
+      className: "text-orange-600 hover:text-orange-900",
+      condition: (user) => canAdmin && !isSelf(user),
+    },
+  ];
+
+  const handleRowAction = (action, user) => {
+    switch (action) {
+      case "edit":
+        setSelectedUser(user);
+        break;
+      case "deactivate":
+      case "activate":
+        handleToggleUserStatus(user).catch(() => {});
+        break;
+      case "reset_password":
+        setUserToResetPassword(user);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const roleColumns = [
+    {
+      key: "name",
+      title: t("Role"),
+      render: (value, role) => (
+        <div>
+          <span className={`badge ${getRoleBadgeColor(value)}`}>{value}</span>
+          {role.description && (
+            <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              {role.description}
+            </div>
           )}
         </div>
       ),
     },
+    {
+      key: "permission_count",
+      title: t("Permissions"),
+      render: (value, role) => (
+        <span className="text-sm text-gray-700 dark:text-gray-300">
+          {role.is_admin_role ? t("All (administrator)") : value}
+        </span>
+      ),
+    },
+    {
+      key: "user_count",
+      title: t("Users"),
+      render: (value) => (
+        <span className="text-sm text-gray-700 dark:text-gray-300">{value}</span>
+      ),
+    },
   ];
 
-  // Table actions
-  const actions = [
+  const roleActions = [
     {
-      key: "edit",
-      title: "Edit User",
+      key: "edit_role",
+      title: t("Edit Role"),
       icon: <Edit className="h-4 w-4" />,
       className: "text-indigo-600 hover:text-indigo-900 dark:text-indigo-400",
-    },
-    {
-      key: "toggle_status",
-      title: (user) => (user.is_active ? "Deactivate" : "Activate"),
-      icon: (user) =>
-        user.is_active ? (
-          <UserX className="h-4 w-4" />
-        ) : (
-          <UserCheck className="h-4 w-4" />
-        ),
-      className: (user) =>
-        user.is_active
-          ? "text-red-600 hover:text-red-900"
-          : "text-green-600 hover:text-green-900",
-    },
-    {
-      key: "reset_password",
-      title: "Reset Password",
-      icon: <Lock className="h-4 w-4" />,
-      className: "text-orange-600 hover:text-orange-900",
-    },
-    {
-      key: "delete",
-      title: "Delete User",
-      icon: <Trash2 className="h-4 w-4" />,
-      className: "text-red-600 hover:text-red-900",
-      condition: (user) => user.username !== "admin" && user.id !== currentUser?.id,
+      // The server refuses to modify the Administrator role.
+      condition: (role) => canAdmin && role.name !== "Administrator",
     },
   ];
 
-  // Handle table actions
-  const handleRowAction = useCallback((action, user) => {
-    switch (action) {
-      case "edit":
-        setSelectedUser(user);
-        setShowEditModal(true);
-        break;
-      case "toggle_status":
-        handleToggleUserStatus(user);
-        break;
-      case "reset_password":
-        setUserToResetPassword(user);
-        setShowResetPasswordConfirm(true);
-        break;
-      case "delete":
-        setUserToDelete(user);
-        setShowDeleteConfirm(true);
-        break;
-      default:
-        console.warn(`Unhandled action: ${action}`);
-    }
-  }, []);
-
-  if (error) {
-    return <ErrorMessage message={error} onRetry={() => setError(null)} />;
+  if (usersQuery.isError && !usersQuery.data) {
+    return (
+      <ErrorMessage
+        message={
+          usersQuery.error?.response?.data?.message || t("Failed to load users")
+        }
+        onRetry={() => usersQuery.refetch()}
+      />
+    );
   }
 
   return (
@@ -696,166 +885,233 @@ const UserManagement = () => {
           </div>
           <div>
             <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-              User Management
+              {t("User Management")}
             </h1>
             <p className="text-sm text-gray-500 dark:text-gray-400">
-              Manage system users and their permissions
+              {t("Manage system users and their permissions")}
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="btn-primary"
-        >
-          <Plus className="h-4 w-4 mr-2" />
-          Add User
-        </button>
+        {activeTab === "users" && canCreate && (
+          <button onClick={() => setShowCreateModal(true)} className="btn-primary">
+            <Plus className="h-4 w-4 mr-2" />
+            {t("Add User")}
+          </button>
+        )}
+        {activeTab === "roles" && canAdmin && (
+          <button onClick={() => setRoleModal({ role: null })} className="btn-primary">
+            <Plus className="h-4 w-4 mr-2" />
+            {t("Add Role")}
+          </button>
+        )}
       </div>
 
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-          <div className="flex items-center">
-            <div className="p-2 bg-blue-100 dark:bg-blue-900/20 rounded-lg">
-              <User className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-            </div>
-            <div className="ml-3">
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                Total Users
-              </p>
-              <p className="text-2xl font-semibold text-gray-900 dark:text-white">
-                {users.length}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-          <div className="flex items-center">
-            <div className="p-2 bg-green-100 dark:bg-green-900/20 rounded-lg">
-              <UserCheck className="h-5 w-5 text-green-600 dark:text-green-400" />
-            </div>
-            <div className="ml-3">
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                Active Users
-              </p>
-              <p className="text-2xl font-semibold text-gray-900 dark:text-white">
-                {users.filter((u) => u.is_active).length}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-          <div className="flex items-center">
-            <div className="p-2 bg-red-100 dark:bg-red-900/20 rounded-lg">
-              <UserX className="h-5 w-5 text-red-600 dark:text-red-400" />
-            </div>
-            <div className="ml-3">
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                Inactive Users
-              </p>
-              <p className="text-2xl font-semibold text-gray-900 dark:text-white">
-                {users.filter((u) => !u.is_active).length}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
-          <div className="flex items-center">
-            <div className="p-2 bg-purple-100 dark:bg-purple-900/20 rounded-lg">
-              <Shield className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-            </div>
-            <div className="ml-3">
-              <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-                Admins
-              </p>
-              <p className="text-2xl font-semibold text-gray-900 dark:text-white">
-                {users.filter((u) => u.role_name === "Administrator").length}
-              </p>
-            </div>
-          </div>
-        </div>
+        <StatCard icon={User} color="blue" label={t("Total Users")} value={summary?.total_users ?? "-"} />
+        <StatCard icon={UserCheck} color="green" label={t("Active Users")} value={summary?.active_users ?? "-"} />
+        <StatCard icon={UserX} color="red" label={t("Inactive Users")} value={summary?.inactive_users ?? "-"} />
+        <StatCard icon={Shield} color="purple" label={t("Admins")} value={rolesQuery.data ? adminCount : "-"} />
       </div>
 
-      {/* Users Table */}
-      <DataTable
-        data={users}
-        columns={columns}
-        actions={actions}
-        onRowAction={handleRowAction}
-        loading={loading}
-        emptyMessage="No users found"
-        searchable={true}
-        exportable={true}
-      />
+      {/* Tabs */}
+      <div className="border-b border-gray-200 dark:border-gray-700">
+        <nav className="-mb-px flex space-x-8">
+          {[
+            { id: "users", label: t("Users"), icon: User },
+            { id: "roles", label: t("Roles"), icon: KeyRound },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center space-x-2 ${
+                activeTab === id
+                  ? "border-indigo-500 text-indigo-600 dark:text-indigo-400"
+                  : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {activeTab === "users" && (
+        <>
+          {/* Server-side filters */}
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="form-input"
+              placeholder={t("Search by name, username or email")}
+            />
+            <select
+              value={roleFilter}
+              onChange={(e) => {
+                setRoleFilter(e.target.value);
+                setPage(1);
+              }}
+              className="form-select"
+            >
+              <option value="">{t("All Roles")}</option>
+              {roles.map((role) => (
+                <option key={role.id} value={String(role.id)}>
+                  {role.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="form-select"
+            >
+              <option value="">{t("All Statuses")}</option>
+              <option value="true">{t("Active")}</option>
+              <option value="false">{t("Inactive")}</option>
+            </select>
+          </div>
+
+          <DataTable
+            data={users}
+            columns={columns}
+            actions={actions}
+            onRowAction={handleRowAction}
+            loading={usersQuery.isLoading}
+            pagination={pagination}
+            onPageChange={setPage}
+            rowsPerPage={PER_PAGE}
+            emptyMessage={t("No users found")}
+            searchable={false}
+            exportable={false}
+          />
+        </>
+      )}
+
+      {activeTab === "roles" && (
+        <DataTable
+          data={roles}
+          columns={roleColumns}
+          actions={roleActions}
+          onRowAction={(action, role) => {
+            if (action === "edit_role") setRoleModal({ role });
+          }}
+          loading={rolesQuery.isLoading}
+          emptyMessage={t("No roles found")}
+          searchable={false}
+          exportable={false}
+        />
+      )}
 
       {/* Create User Modal */}
       <Modal
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
-        title="Create New User"
+        title={t("Create New User")}
         size="xl"
       >
         <UserForm
-          onSubmit={handleCreateUser}
+          roles={roles}
+          canChangeRoleAndStatus={canAdmin}
+          onSubmit={(data) => handleCreateUser(data).catch(() => {})}
           onCancel={() => setShowCreateModal(false)}
-          loading={loading}
+          loading={createUser.isLoading}
         />
       </Modal>
 
       {/* Edit User Modal */}
       <Modal
-        isOpen={showEditModal}
-        onClose={() => {
-          setShowEditModal(false);
-          setSelectedUser(null);
-        }}
-        title="Edit User"
+        isOpen={!!selectedUser}
+        onClose={() => setSelectedUser(null)}
+        title={t("Edit User")}
         size="xl"
       >
-        <UserForm
-          user={selectedUser}
-          onSubmit={handleEditUser}
-          onCancel={() => {
-            setShowEditModal(false);
-            setSelectedUser(null);
-          }}
-          loading={loading}
-        />
+        {selectedUser && (
+          <UserForm
+            key={selectedUser.id}
+            user={selectedUser}
+            roles={roles}
+            canChangeRoleAndStatus={canAdmin}
+            isSelf={isSelf(selectedUser)}
+            onSubmit={(data) => handleEditUser(data).catch(() => {})}
+            onCancel={() => setSelectedUser(null)}
+            loading={updateUser.isLoading}
+          />
+        )}
       </Modal>
 
-      {/* Delete Confirmation Modal */}
-      <ConfirmModal
-        isOpen={showDeleteConfirm}
-        onClose={() => {
-          setShowDeleteConfirm(false);
-          setUserToDelete(null);
-        }}
-        onConfirm={handleDeleteUser}
-        title="Delete User"
-        message={`Are you sure you want to delete user "${userToDelete?.username}"? This action cannot be undone.`}
-        confirmText="Delete"
-        type="danger"
-        loading={loading}
-      />
+      {/* Role Modal */}
+      <Modal
+        isOpen={!!roleModal}
+        onClose={() => setRoleModal(null)}
+        title={roleModal?.role ? t("Edit Role") : t("Create Role")}
+        size="xl"
+      >
+        {roleModal && (
+          <RoleForm
+            key={roleModal.role?.id || "new"}
+            role={roleModal.role}
+            availablePermissions={availablePermissions}
+            onSubmit={(data) => handleRoleSubmit(data).catch(() => {})}
+            onCancel={() => setRoleModal(null)}
+            loading={createRole.isLoading || updateRole.isLoading}
+          />
+        )}
+      </Modal>
 
       {/* Reset Password Confirmation Modal */}
       <ConfirmModal
-        isOpen={showResetPasswordConfirm}
-        onClose={() => {
-          setShowResetPasswordConfirm(false);
-          setUserToResetPassword(null);
-        }}
+        isOpen={!!userToResetPassword}
+        onClose={() => setUserToResetPassword(null)}
         onConfirm={handleResetPassword}
-        title="Reset Password"
-        message={`A password reset email will be sent to "${userToResetPassword?.email}". Continue?`}
-        confirmText="Send Reset Email"
+        title={t("Reset Password")}
+        message={`Generate a new temporary password for "${userToResetPassword?.username}"? Their current password stops working and all their sessions are signed out.`}
+        confirmText={t("Reset Password")}
         type="warning"
-        loading={loading}
+        loading={resetPassword.isLoading}
       />
+
+      {/* Temporary password (shown once) */}
+      <Modal
+        isOpen={!!resetResult}
+        onClose={closeResetResult}
+        title={t("Temporary Password")}
+        size="md"
+      >
+        {resetResult && (
+          <div className="space-y-4">
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              The password for <strong>{resetResult.username}</strong> was reset.
+              Give them this temporary password through a secure channel. It is
+              shown only once.
+            </p>
+            <div className="flex items-center space-x-2">
+              <code className="flex-1 font-mono text-sm bg-gray-100 dark:bg-gray-700 px-3 py-2 rounded select-all break-all">
+                {resetResult.temporaryPassword}
+              </code>
+              <button type="button" onClick={copyTemporaryPassword} className="btn-secondary" title={t("Copy")}>
+                <Copy className="h-4 w-4" />
+              </button>
+            </div>
+            {resetResult.instructions && (
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                {resetResult.instructions}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <button type="button" onClick={closeResetResult} className="btn-primary">
+                {t("Done")}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

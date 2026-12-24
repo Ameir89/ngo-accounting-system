@@ -520,10 +520,12 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
       const filtered = [];
       navigationSections.forEach((section) => {
         section.items.forEach((item) => {
+          const query = searchQuery.toLowerCase();
+          const allowed = !item.permission || hasPermission(item.permission);
           if (
-            // hasPermission(item.permission) && // Disabled permission check
-            item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            item.description.toLowerCase().includes(searchQuery.toLowerCase())
+            allowed &&
+            (item.name.toLowerCase().includes(query) ||
+              (item.description || "").toLowerCase().includes(query))
           ) {
             filtered.push({ ...item, section: section.title });
           }
@@ -533,7 +535,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
     } else {
       setFilteredItems([]);
     }
-  }, [searchQuery, navigationSections]); // Removed hasPermission dependency
+  }, [searchQuery, navigationSections, hasPermission]);
 
   const clearSearch = useCallback(() => {
     setSearchQuery("");

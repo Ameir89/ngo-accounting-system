@@ -6,15 +6,55 @@ import {
   Eye,
   FileText,
   Plus,
+  Save,
   Search,
   Trash2,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { useState } from "react";
 import Modal from "../components/UI/Modal";
+import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { useGrants } from "../hooks/useApi/";
+import {
+  useCreateGrant,
+  useCurrencies,
+  useDeleteGrant,
+  useDonors,
+  useGrant,
+  useGrants,
+  useGrantsSummary,
+  useUpdateGrant,
+} from "../hooks/useApi/other";
+import { useProjects } from "../hooks/useApi/projects";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
+
+// Drop empty filters so the backend validators don't see e.g. status=""
+const cleanParams = (params) =>
+  Object.fromEntries(
+    Object.entries(params).filter(([, v]) => v !== "" && v !== null && v !== undefined)
+  );
+
+// Matches GrantStatus in backend/models.py
+const GRANT_STATUSES = ["active", "expired", "completed"];
+
+const getStatusColor = (status) => {
+  const colors = {
+    active: "badge-success",
+    expired: "badge-warning",
+    completed: "badge-info",
+  };
+  return colors[status] || "badge-info";
+};
+
+const calculateUtilization = (grant) => {
+  const financial = grant?.financial;
+  if (!financial?.amount) return 0;
+  if (typeof financial.utilization_percentage === "number") {
+    return Math.round(financial.utilization_percentage);
+  }
+  return Math.round(((financial.utilized_amount || 0) / financial.amount) * 100);
+};
 
 const Grants = () => {
   const [searchTerm, setSearchTerm] = useState("");
@@ -23,53 +63,91 @@ const Grants = () => {
   const [selectedGrant, setSelectedGrant] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
   const [showForm, setShowForm] = useState(false);
+  const [editingGrant, setEditingGrant] = useState(null);
 
   const { t, formatCurrency, formatDate } = useLanguage();
+  const { hasPermission } = useAuth();
+  const canCreate = hasPermission("grant_create");
+  const canUpdate = hasPermission("grant_update");
+  const canDelete = hasPermission("grant_delete");
 
   const {
     data: grantsData,
     isLoading,
     error,
-  } = useGrants({
-    search: searchTerm,
-    status: statusFilter,
-    page: currentPage,
-    per_page: 20,
-  });
+  } = useGrants(
+    cleanParams({
+      search: searchTerm,
+      status: statusFilter,
+      page: currentPage,
+      per_page: 20,
+    })
+  );
+  const { data: summary } = useGrantsSummary();
+
+  const createGrantMutation = useCreateGrant();
+  const updateGrantMutation = useUpdateGrant();
+  const deleteGrantMutation = useDeleteGrant();
 
   const grants = grantsData?.grants || [];
   const pagination = grantsData?.pagination || {};
 
-  console.log("Grants Data:", grants);
-
   const statusOptions = [
     { value: "", label: "All Statuses" },
     { value: "active", label: "Active" },
-    { value: "pending", label: "Pending" },
+    { value: "expired", label: "Expired" },
     { value: "completed", label: "Completed" },
-    { value: "cancelled", label: "Cancelled" },
   ];
-
-  const getStatusColor = (status) => {
-    const colors = {
-      active: "badge-success",
-      pending: "badge-warning",
-      completed: "badge-info",
-      cancelled: "badge-danger",
-    };
-    return colors[status] || "badge-info";
-  };
-
-  const calculateUtilization = (grant) => {
-    if (!grant?.financial?.amount || grant?.financial?.amount === 0) return 0;
-    return Math.round(
-      (grant?.financial?.utilized_amount / grant?.financial?.amount) * 100
-    );
-  };
 
   const handleViewDetails = (grant) => {
     setSelectedGrant(grant);
     setShowDetails(true);
+  };
+
+  const openCreateForm = () => {
+    setEditingGrant(null);
+    setShowForm(true);
+  };
+
+  const openEditForm = (grant) => {
+    setEditingGrant(grant);
+    setShowDetails(false);
+    setShowForm(true);
+  };
+
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingGrant(null);
+  };
+
+  const handleSubmitGrant = async (payload) => {
+    try {
+      if (editingGrant) {
+        await updateGrantMutation.mutateAsync({
+          id: editingGrant.id,
+          data: payload,
+        });
+      } else {
+        await createGrantMutation.mutateAsync(payload);
+      }
+      closeForm();
+    } catch (err) {
+      // The API layer already shows the error toast
+    }
+  };
+
+  const handleDeleteGrant = async (grant) => {
+    if (
+      !window.confirm(
+        `Delete grant "${grant.title}"? Grants with posted transactions cannot be deleted; otherwise the grant is closed (marked completed).`
+      )
+    )
+      return;
+    try {
+      await deleteGrantMutation.mutateAsync(grant.id);
+    } catch (err) {
+      // The API layer already shows the error toast
+    }
   };
 
   const clearFilters = () => {
@@ -100,6 +178,9 @@ const Grants = () => {
     );
   }
 
+  const financialSummary = summary?.financial_summary;
+  const portfolio = summary?.portfolio_overview;
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -112,103 +193,54 @@ const Grants = () => {
             Manage grants and funding for your organization's projects
           </p>
         </div>
-        <div className="mt-4 flex md:mt-0 md:ml-4">
-          <button onClick={() => setShowForm(true)} className="btn-primary">
-            <Plus className="h-4 w-4 mr-2" />
-            Add Grant
-          </button>
-        </div>
+        {canCreate && (
+          <div className="mt-4 flex md:mt-0 md:ml-4">
+            <button onClick={openCreateForm} className="btn-primary">
+              <Plus className="h-4 w-4 mr-2" />
+              Add Grant
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards (GET /grants/summary) */}
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="card">
-          <div className="card-body">
-            <div className="flex items-center">
-              <div className="flex-shrink-0">
-                <div className="bg-blue-500 rounded-md p-3">
-                  <DollarSign className="h-6 w-6 text-white" />
-                </div>
-              </div>
-              <div className="ml-5 w-0 flex-1">
-                <dl>
-                  <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
-                    Total Grants
-                  </dt>
-                  <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
-                    {formatCurrency(1250000)}
-                  </dd>
-                </dl>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="card-body">
-            <div className="flex items-center">
-              <div className="flex-shrink-0">
-                <div className="bg-green-500 rounded-md p-3">
-                  <TrendingUp className="h-6 w-6 text-white" />
-                </div>
-              </div>
-              <div className="ml-5 w-0 flex-1">
-                <dl>
-                  <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
-                    Utilized
-                  </dt>
-                  <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
-                    {formatCurrency(850000)}
-                  </dd>
-                </dl>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="card-body">
-            <div className="flex items-center">
-              <div className="flex-shrink-0">
-                <div className="bg-yellow-500 rounded-md p-3">
-                  <FileText className="h-6 w-6 text-white" />
-                </div>
-              </div>
-              <div className="ml-5 w-0 flex-1">
-                <dl>
-                  <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
-                    Active Grants
-                  </dt>
-                  <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
-                    8
-                  </dd>
-                </dl>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="card-body">
-            <div className="flex items-center">
-              <div className="flex-shrink-0">
-                <div className="bg-purple-500 rounded-md p-3">
-                  <BarChart3 className="h-6 w-6 text-white" />
-                </div>
-              </div>
-              <div className="ml-5 w-0 flex-1">
-                <dl>
-                  <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
-                    Avg. Utilization
-                  </dt>
-                  <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
-                    68%
-                  </dd>
-                </dl>
-              </div>
-            </div>
-          </div>
-        </div>
+        <SummaryCard
+          icon={DollarSign}
+          color="bg-blue-500"
+          label="Total Grants"
+          value={
+            financialSummary
+              ? formatCurrency(financialSummary.total_grant_amount || 0)
+              : "-"
+          }
+        />
+        <SummaryCard
+          icon={TrendingUp}
+          color="bg-green-500"
+          label="Utilized (Active)"
+          value={
+            financialSummary
+              ? formatCurrency(financialSummary.total_utilized || 0)
+              : "-"
+          }
+        />
+        <SummaryCard
+          icon={FileText}
+          color="bg-yellow-500"
+          label="Active Grants"
+          value={portfolio ? portfolio.active_grants : "-"}
+        />
+        <SummaryCard
+          icon={BarChart3}
+          color="bg-purple-500"
+          label="Utilization Rate"
+          value={
+            financialSummary
+              ? `${Math.round(financialSummary.overall_utilization_rate || 0)}%`
+              : "-"
+          }
+        />
       </div>
 
       {/* Filters */}
@@ -228,7 +260,10 @@ const Grants = () => {
                   className="form-input pl-10"
                   placeholder="Search grants..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
                 />
               </div>
             </div>
@@ -240,7 +275,10 @@ const Grants = () => {
               <select
                 className="form-select mt-1"
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
               >
                 {statusOptions.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -278,6 +316,7 @@ const Grants = () => {
               {grants.length > 0 ? (
                 grants.map((grant) => {
                   const utilization = calculateUtilization(grant);
+                  const currency = grant?.financial?.currency_code;
                   return (
                     <tr
                       key={grant.id}
@@ -289,8 +328,13 @@ const Grants = () => {
                             {grant.title}
                           </div>
                           <div className="text-sm text-gray-500 dark:text-gray-400">
-                            {grant.reference_number}
+                            {grant.grant_number}
                           </div>
+                          {grant.project && (
+                            <div className="text-xs text-gray-400">
+                              {grant.project.code} - {grant.project.name}
+                            </div>
+                          )}
                           {grant.description && (
                             <div className="text-xs text-gray-400 mt-1 max-w-xs truncate">
                               {grant.description}
@@ -302,18 +346,24 @@ const Grants = () => {
                         <div className="text-sm text-gray-900 dark:text-white">
                           {grant?.donor?.name || "Unknown Donor"}
                         </div>
-                        <div className="text-sm text-gray-500 dark:text-gray-400">
-                          {grant?.donor?.name_ar || "N/A"}
-                        </div>
+                        {grant?.donor?.name_ar && (
+                          <div
+                            className="text-sm text-gray-500 dark:text-gray-400"
+                            dir="rtl"
+                          >
+                            {grant.donor.name_ar}
+                          </div>
+                        )}
                       </td>
                       <td className="table-cell">
                         <div className="text-sm font-medium text-gray-900 dark:text-white">
-                          {formatCurrency(grant?.financial?.amount || 0)}
+                          {formatCurrency(grant?.financial?.amount || 0, currency)}
                         </div>
                         <div className="text-xs text-gray-500 dark:text-gray-400">
                           Used:{" "}
                           {formatCurrency(
-                            grant?.financial?.utilized_amount || 0
+                            grant?.financial?.utilized_amount || 0,
+                            currency
                           )}
                         </div>
                       </td>
@@ -326,35 +376,13 @@ const Grants = () => {
                         </div>
                       </td>
                       <td className="table-cell">
-                        <div className="flex items-center">
-                          <div className="flex-1">
-                            <div className="flex items-center justify-between text-sm">
-                              <span className="text-gray-900 dark:text-white">
-                                {utilization}%
-                              </span>
-                            </div>
-                            <div className="w-full bg-gray-200 rounded-full h-2 mt-1">
-                              <div
-                                className={`h-2 rounded-full ${
-                                  utilization >= 90
-                                    ? "bg-red-500"
-                                    : utilization >= 75
-                                    ? "bg-yellow-500"
-                                    : "bg-green-500"
-                                }`}
-                                style={{
-                                  width: `${Math.min(utilization, 100)}%`,
-                                }}
-                              ></div>
-                            </div>
-                          </div>
-                        </div>
+                        <UtilizationBar utilization={utilization} />
                       </td>
                       <td className="table-cell">
                         <span
                           className={`badge ${getStatusColor(grant.status)}`}
                         >
-                          {grant.status || "active"}
+                          {grant.status}
                         </span>
                       </td>
                       <td className="table-cell">
@@ -366,18 +394,25 @@ const Grants = () => {
                           >
                             <Eye className="h-4 w-4" />
                           </button>
-                          <button
-                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
-                            title="Edit Grant"
-                          >
-                            <Edit className="h-4 w-4" />
-                          </button>
-                          <button
-                            className="text-red-600 hover:text-red-900 dark:text-red-400"
-                            title="Delete Grant"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {canUpdate && (
+                            <button
+                              onClick={() => openEditForm(grant)}
+                              className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
+                              title="Edit Grant"
+                            >
+                              <Edit className="h-4 w-4" />
+                            </button>
+                          )}
+                          {canDelete && grant.status !== "completed" && (
+                            <button
+                              onClick={() => handleDeleteGrant(grant)}
+                              disabled={deleteGrantMutation.isLoading}
+                              className="text-red-600 hover:text-red-900 dark:text-red-400"
+                              title="Delete Grant"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -467,38 +502,409 @@ const Grants = () => {
           <GrantDetailsView
             grant={selectedGrant}
             onClose={() => setShowDetails(false)}
+            onEdit={canUpdate ? () => openEditForm(selectedGrant) : null}
           />
         )}
       </Modal>
 
-      {/* Grant Form Modal - Placeholder */}
+      {/* Grant Form Modal */}
       <Modal
         isOpen={showForm}
-        onClose={() => setShowForm(false)}
-        title="Add New Grant"
+        onClose={closeForm}
+        title={editingGrant ? `Edit Grant - ${editingGrant.title}` : "Add New Grant"}
         size="lg"
       >
-        <div className="text-center py-8 text-gray-500">
-          <FileText className="h-12 w-12 mx-auto mb-4 text-gray-400" />
-          <p>Grant form would be implemented here</p>
-          <button
-            onClick={() => setShowForm(false)}
-            className="btn-secondary mt-4"
-          >
-            Close
-          </button>
-        </div>
+        <GrantForm
+          key={editingGrant?.id || "new"}
+          grant={editingGrant}
+          onSubmit={handleSubmitGrant}
+          onCancel={closeForm}
+          loading={
+            createGrantMutation.isLoading || updateGrantMutation.isLoading
+          }
+        />
       </Modal>
     </div>
   );
 };
 
-// Grant Details Component
-const GrantDetailsView = ({ grant, onClose }) => {
+const SummaryCard = ({ icon: Icon, color, label, value }) => (
+  <div className="card">
+    <div className="card-body">
+      <div className="flex items-center">
+        <div className="flex-shrink-0">
+          <div className={`${color} rounded-md p-3`}>
+            <Icon className="h-6 w-6 text-white" />
+          </div>
+        </div>
+        <div className="ml-5 w-0 flex-1">
+          <dl>
+            <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
+              {label}
+            </dt>
+            <dd className="text-2xl font-semibold text-gray-900 dark:text-white">
+              {value}
+            </dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
+const UtilizationBar = ({ utilization, height = "h-2" }) => (
+  <div className="flex items-center">
+    <div className="flex-1">
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-gray-900 dark:text-white">{utilization}%</span>
+      </div>
+      <div className={`w-full bg-gray-200 rounded-full ${height} mt-1`}>
+        <div
+          className={`${height} rounded-full ${
+            utilization >= 90
+              ? "bg-red-500"
+              : utilization >= 75
+              ? "bg-yellow-500"
+              : "bg-green-500"
+          }`}
+          style={{ width: `${Math.min(utilization, 100)}%` }}
+        ></div>
+      </div>
+    </div>
+  </div>
+);
+
+// Grant create/edit form. POST /grants requires title, donor_id, amount,
+// currency_id, start_date, end_date. PUT /grants/<id> only accepts title,
+// title_ar, end_date, status, conditions and description, so the funding
+// fields are read-only when editing.
+const GrantForm = ({ grant, onSubmit, onCancel, loading }) => {
+  const isEdit = !!grant;
+  const [values, setValues] = useState(() => ({
+    title: grant?.title || "",
+    title_ar: grant?.title_ar || "",
+    donor_id: grant?.donor?.id ? String(grant.donor.id) : "",
+    project_id: grant?.project?.id ? String(grant.project.id) : "",
+    currency_id: "",
+    amount: grant?.financial?.amount ?? "",
+    start_date: grant?.timeline?.start_date || "",
+    end_date: grant?.timeline?.end_date || "",
+    status: grant?.status || "active",
+    conditions: grant?.conditions || "",
+    description: grant?.description || "",
+  }));
+  const [errors, setErrors] = useState({});
+
+  const { data: donorsData, isLoading: donorsLoading } = useDonors(
+    { is_active: "true", per_page: 100 },
+    { enabled: !isEdit }
+  );
+  const { data: currenciesData, isLoading: currenciesLoading } = useCurrencies(
+    { is_active: "true", per_page: 100 },
+    { enabled: !isEdit }
+  );
+  const { data: projectsData } = useProjects({ per_page: 100 });
+
+  const donors = donorsData?.donors || [];
+  const currencies = currenciesData?.currencies || [];
+  const projects = (projectsData?.projects || []).filter((p) => p.is_active);
+
+  // Default the currency to the base currency once currencies are loaded
+  const baseCurrency = currencies.find((c) => c.is_base_currency) || currencies[0];
+  const currencyId = values.currency_id || (baseCurrency ? String(baseCurrency.id) : "");
+
+  const setField = (name, value) => {
+    setValues((prev) => ({ ...prev, [name]: value }));
+    if (errors[name]) setErrors((prev) => ({ ...prev, [name]: null }));
+  };
+
+  const validate = () => {
+    const next = {};
+    if (!values.title.trim()) next.title = "Title is required";
+    if (!values.end_date) next.end_date = "End date is required";
+    if (!isEdit) {
+      if (!values.donor_id) next.donor_id = "Donor is required";
+      if (!currencyId) next.currency_id = "Currency is required";
+      if (!values.start_date) next.start_date = "Start date is required";
+      const amount = parseFloat(values.amount);
+      if (!(amount > 0)) next.amount = "Amount must be greater than 0";
+    }
+    if (values.start_date && values.end_date && values.end_date <= values.start_date) {
+      next.end_date = "End date must be after start date";
+    }
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!validate()) return;
+
+    const common = {
+      title: values.title.trim(),
+      title_ar: values.title_ar.trim() || null,
+      end_date: values.end_date,
+      conditions: values.conditions.trim() || null,
+      description: values.description.trim() || null,
+    };
+
+    if (isEdit) {
+      onSubmit({ ...common, status: values.status });
+    } else {
+      onSubmit({
+        ...common,
+        donor_id: parseInt(values.donor_id, 10),
+        project_id: values.project_id ? parseInt(values.project_id, 10) : null,
+        currency_id: parseInt(currencyId, 10),
+        amount: parseFloat(values.amount),
+        start_date: values.start_date,
+      });
+    }
+  };
+
+  const fieldError = (name) =>
+    errors[name] ? <p className="mt-1 text-sm text-red-600">{errors[name]}</p> : null;
+  const inputClass = (base, name) => `${base} ${errors[name] ? "border-red-500" : ""}`;
+  const labelClass =
+    "block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1";
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label className={labelClass}>
+            Title <span className="text-red-500">*</span>
+          </label>
+          <input
+            type="text"
+            className={inputClass("form-input", "title")}
+            value={values.title}
+            onChange={(e) => setField("title", e.target.value)}
+            maxLength={200}
+          />
+          {fieldError("title")}
+        </div>
+        <div>
+          <label className={labelClass}>Title (Arabic)</label>
+          <input
+            type="text"
+            className="form-input"
+            dir="rtl"
+            value={values.title_ar}
+            onChange={(e) => setField("title_ar", e.target.value)}
+            maxLength={200}
+          />
+        </div>
+
+        <div>
+          <label className={labelClass}>
+            Donor <span className="text-red-500">*</span>
+          </label>
+          {isEdit ? (
+            <input
+              type="text"
+              className="form-input"
+              value={grant?.donor?.name || ""}
+              disabled
+            />
+          ) : (
+            <select
+              className={inputClass("form-select", "donor_id")}
+              value={values.donor_id}
+              onChange={(e) => setField("donor_id", e.target.value)}
+              disabled={donorsLoading}
+            >
+              <option value="">
+                {donorsLoading ? "Loading donors..." : "Select donor"}
+              </option>
+              {donors.map((donor) => (
+                <option key={donor.id} value={donor.id}>
+                  {donor.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {fieldError("donor_id")}
+        </div>
+        <div>
+          <label className={labelClass}>Project</label>
+          {isEdit ? (
+            <input
+              type="text"
+              className="form-input"
+              value={
+                grant?.project
+                  ? `${grant.project.code} - ${grant.project.name}`
+                  : "None"
+              }
+              disabled
+            />
+          ) : (
+            <select
+              className="form-select"
+              value={values.project_id}
+              onChange={(e) => setField("project_id", e.target.value)}
+            >
+              <option value="">No project</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.code} - {project.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div>
+          <label className={labelClass}>
+            Amount <span className="text-red-500">*</span>
+          </label>
+          <input
+            type="number"
+            min="0.01"
+            step="0.01"
+            className={inputClass("form-input", "amount")}
+            value={values.amount}
+            onChange={(e) => setField("amount", e.target.value)}
+            disabled={isEdit}
+          />
+          {fieldError("amount")}
+        </div>
+        <div>
+          <label className={labelClass}>
+            Currency <span className="text-red-500">*</span>
+          </label>
+          {isEdit ? (
+            <input
+              type="text"
+              className="form-input"
+              value={grant?.financial?.currency_code || ""}
+              disabled
+            />
+          ) : (
+            <select
+              className={inputClass("form-select", "currency_id")}
+              value={currencyId}
+              onChange={(e) => setField("currency_id", e.target.value)}
+              disabled={currenciesLoading}
+            >
+              <option value="">
+                {currenciesLoading ? "Loading currencies..." : "Select currency"}
+              </option>
+              {currencies.map((currency) => (
+                <option key={currency.id} value={currency.id}>
+                  {currency.code} - {currency.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {fieldError("currency_id")}
+        </div>
+
+        <div>
+          <label className={labelClass}>
+            Start Date <span className="text-red-500">*</span>
+          </label>
+          <input
+            type="date"
+            className={inputClass("form-input", "start_date")}
+            value={values.start_date}
+            onChange={(e) => setField("start_date", e.target.value)}
+            disabled={isEdit}
+          />
+          {fieldError("start_date")}
+        </div>
+        <div>
+          <label className={labelClass}>
+            End Date <span className="text-red-500">*</span>
+          </label>
+          <input
+            type="date"
+            className={inputClass("form-input", "end_date")}
+            value={values.end_date}
+            min={values.start_date || undefined}
+            onChange={(e) => setField("end_date", e.target.value)}
+          />
+          {fieldError("end_date")}
+        </div>
+
+        {isEdit && (
+          <div>
+            <label className={labelClass}>Status</label>
+            <select
+              className="form-select"
+              value={values.status}
+              onChange={(e) => setField("status", e.target.value)}
+            >
+              {GRANT_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  {status.charAt(0).toUpperCase() + status.slice(1)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {isEdit && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          Donor, project, amount, currency and start date cannot be changed
+          after a grant is created.
+        </p>
+      )}
+
+      <div>
+        <label className={labelClass}>Conditions</label>
+        <textarea
+          className="form-textarea"
+          rows={3}
+          value={values.conditions}
+          onChange={(e) => setField("conditions", e.target.value)}
+        />
+      </div>
+      <div>
+        <label className={labelClass}>Description</label>
+        <textarea
+          className="form-textarea"
+          rows={3}
+          value={values.description}
+          onChange={(e) => setField("description", e.target.value)}
+        />
+      </div>
+
+      <div className="flex items-center justify-end space-x-3 pt-6 border-t border-gray-200 dark:border-gray-700">
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={loading}
+          className="btn-secondary"
+        >
+          <X className="h-4 w-4 mr-2" />
+          Cancel
+        </button>
+        <button type="submit" disabled={loading} className="btn-primary">
+          <Save className="h-4 w-4 mr-2" />
+          {loading ? "Saving..." : isEdit ? "Save Changes" : "Create Grant"}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+// Grant Details Component. Amounts come from the list item (financial.*);
+// donor contact and the expense breakdown come from GET /grants/<id>.
+const GrantDetailsView = ({ grant, onClose, onEdit }) => {
   const { formatCurrency, formatDate } = useLanguage();
-  const utilization = grant.total_amount
-    ? Math.round((grant.utilized_amount / grant.total_amount) * 100)
-    : 0;
+  const { data: detail, isLoading: detailLoading } = useGrant(grant.id);
+
+  const financial = grant.financial || {};
+  const currency = financial.currency_code;
+  const totalAmount = financial.amount || 0;
+  const utilizedAmount = financial.utilized_amount || 0;
+  const remainingAmount = financial.remaining_amount ?? totalAmount - utilizedAmount;
+  const utilization = calculateUtilization(grant);
+  const donor = detail?.grant?.donor || grant.donor || {};
+  const expenseBreakdown = detail?.expense_breakdown || [];
 
   return (
     <div className="space-y-6">
@@ -509,18 +915,19 @@ const GrantDetailsView = ({ grant, onClose }) => {
             <h3 className="text-lg font-semibold text-gray-900">
               {grant.title}
             </h3>
-            <p className="text-gray-600">{grant.reference_number}</p>
-            <span
-              className={`badge ${
-                grant.status === "active" ? "badge-success" : "badge-warning"
-              } mt-2`}
-            >
-              {grant.status || "active"}
+            {grant.title_ar && (
+              <p className="text-gray-600" dir="rtl">
+                {grant.title_ar}
+              </p>
+            )}
+            <p className="text-gray-600">{grant.grant_number}</p>
+            <span className={`badge ${getStatusColor(grant.status)} mt-2`}>
+              {grant.status}
             </span>
           </div>
           <div className="text-right">
             <div className="text-2xl font-bold text-gray-900">
-              {formatCurrency(grant.total_amount || 0)}
+              {formatCurrency(totalAmount, currency)}
             </div>
             <div className="text-sm text-gray-500">Total Amount</div>
           </div>
@@ -529,7 +936,6 @@ const GrantDetailsView = ({ grant, onClose }) => {
 
       {/* Grant Information */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Basic Information */}
         <div>
           <h4 className="text-sm font-medium text-gray-900 mb-3">
             Grant Information
@@ -540,31 +946,44 @@ const GrantDetailsView = ({ grant, onClose }) => {
                 Donor/Funder
               </dt>
               <dd className="text-sm text-gray-900">
-                {grant.donor_name || "Not specified"}
+                {donor.name || "Not specified"}
+              </dd>
+            </div>
+            {(donor.contact_person || donor.email) && (
+              <div>
+                <dt className="text-sm font-medium text-gray-500">
+                  Donor Contact
+                </dt>
+                <dd className="text-sm text-gray-900">
+                  {[donor.contact_person, donor.email].filter(Boolean).join(" - ")}
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt className="text-sm font-medium text-gray-500">Project</dt>
+              <dd className="text-sm text-gray-900">
+                {grant.project
+                  ? `${grant.project.code} - ${grant.project.name}`
+                  : "Not linked to a project"}
               </dd>
             </div>
             <div>
-              <dt className="text-sm font-medium text-gray-500">Donor Type</dt>
+              <dt className="text-sm font-medium text-gray-500">Period</dt>
               <dd className="text-sm text-gray-900">
-                {grant.donor_type || "Not specified"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">Start Date</dt>
-              <dd className="text-sm text-gray-900">
-                {formatDate(grant.start_date)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm font-medium text-gray-500">End Date</dt>
-              <dd className="text-sm text-gray-900">
-                {formatDate(grant.end_date)}
+                {formatDate(grant.timeline?.start_date)} -{" "}
+                {formatDate(grant.timeline?.end_date)}
+                {typeof grant.timeline?.days_remaining === "number" &&
+                  grant.timeline.days_remaining >= 0 && (
+                    <span className="text-gray-500">
+                      {" "}
+                      ({grant.timeline.days_remaining} days remaining)
+                    </span>
+                  )}
               </dd>
             </div>
           </dl>
         </div>
 
-        {/* Financial Information */}
         <div>
           <h4 className="text-sm font-medium text-gray-900 mb-3">
             Financial Details
@@ -575,7 +994,7 @@ const GrantDetailsView = ({ grant, onClose }) => {
                 Total Grant Amount
               </dt>
               <dd className="text-sm text-gray-900">
-                {formatCurrency(grant.total_amount || 0)}
+                {formatCurrency(totalAmount, currency)}
               </dd>
             </div>
             <div>
@@ -583,7 +1002,7 @@ const GrantDetailsView = ({ grant, onClose }) => {
                 Utilized Amount
               </dt>
               <dd className="text-sm text-gray-900">
-                {formatCurrency(grant.utilized_amount || 0)}
+                {formatCurrency(utilizedAmount, currency)}
               </dd>
             </div>
             <div>
@@ -591,9 +1010,7 @@ const GrantDetailsView = ({ grant, onClose }) => {
                 Remaining Amount
               </dt>
               <dd className="text-sm text-gray-900">
-                {formatCurrency(
-                  (grant.total_amount || 0) - (grant.utilized_amount || 0)
-                )}
+                {formatCurrency(remainingAmount, currency)}
               </dd>
             </div>
             <div>
@@ -606,7 +1023,17 @@ const GrantDetailsView = ({ grant, onClose }) => {
         </div>
       </div>
 
-      {/* Description */}
+      {grant.conditions && (
+        <div>
+          <h4 className="text-sm font-medium text-gray-900 mb-2">Conditions</h4>
+          <div className="bg-gray-50 rounded-lg p-3">
+            <p className="text-sm text-gray-700 whitespace-pre-line">
+              {grant.conditions}
+            </p>
+          </div>
+        </div>
+      )}
+
       {grant.description && (
         <div>
           <h4 className="text-sm font-medium text-gray-900 mb-2">
@@ -626,42 +1053,49 @@ const GrantDetailsView = ({ grant, onClose }) => {
           Grant Utilization
         </h4>
         <div className="bg-gray-50 rounded-lg p-4">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-sm font-medium text-gray-700">Progress</span>
-            <span className="text-sm font-medium text-gray-900">
-              {utilization}%
-            </span>
-          </div>
-          <div className="w-full bg-gray-200 rounded-full h-3">
-            <div
-              className={`h-3 rounded-full ${
-                utilization >= 90
-                  ? "bg-red-500"
-                  : utilization >= 75
-                  ? "bg-yellow-500"
-                  : "bg-green-500"
-              }`}
-              style={{ width: `${Math.min(utilization, 100)}%` }}
-            ></div>
-          </div>
+          <UtilizationBar utilization={utilization} height="h-3" />
           <div className="flex justify-between text-xs text-gray-500 mt-1">
-            <span>{formatCurrency(0)}</span>
-            <span>{formatCurrency(grant.total_amount || 0)}</span>
+            <span>{formatCurrency(0, currency)}</span>
+            <span>{formatCurrency(totalAmount, currency)}</span>
           </div>
         </div>
       </div>
 
-      {/* Recent Activities Placeholder */}
+      {/* Expense breakdown by account (GET /grants/<id>) */}
       <div>
         <h4 className="text-sm font-medium text-gray-900 mb-3">
-          Recent Activities
+          Expenses by Account
         </h4>
-        <div className="bg-gray-50 rounded-lg p-4 text-center text-gray-500">
-          <p>No recent activities found</p>
-          <p className="text-xs mt-1">
-            Grant activities and transactions would be displayed here
-          </p>
-        </div>
+        {detailLoading ? (
+          <LoadingSpinner />
+        ) : expenseBreakdown.length > 0 ? (
+          <table className="table">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className="table-header">Account</th>
+                <th className="table-header text-right">Amount</th>
+                <th className="table-header text-right">% of Grant</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {expenseBreakdown.map((row) => (
+                <tr key={row.account.id}>
+                  <td className="table-cell">
+                    {row.account.code} - {row.account.name}
+                  </td>
+                  <td className="table-cell text-right">
+                    {formatCurrency(row.amount, currency)}
+                  </td>
+                  <td className="table-cell text-right">{row.percentage}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div className="bg-gray-50 rounded-lg p-4 text-center text-gray-500">
+            <p>No posted expenses recorded against this grant yet</p>
+          </div>
+        )}
       </div>
 
       {/* Action Buttons */}
@@ -669,7 +1103,11 @@ const GrantDetailsView = ({ grant, onClose }) => {
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
-        <button className="btn-primary">Edit Grant</button>
+        {onEdit && (
+          <button onClick={onEdit} className="btn-primary">
+            Edit Grant
+          </button>
+        )}
       </div>
     </div>
   );

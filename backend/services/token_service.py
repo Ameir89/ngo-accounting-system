@@ -7,6 +7,7 @@ Gunicorn workers and restarts.
 from datetime import datetime, timezone
 
 from models import db, TokenBlocklist, UserTokenRevocation
+from services.session_service import is_session_revoked
 
 
 def _utc_naive(timestamp):
@@ -44,6 +45,10 @@ def is_token_revoked(jwt_payload):
     """Callback for JWTManager.token_in_blocklist_loader."""
     jti = jwt_payload.get('jti')
     if jti and TokenBlocklist.query.filter_by(jti=jti).first():
+        return True
+
+    # Closing a session (logout, session limit, terminate) invalidates its tokens.
+    if is_session_revoked(jwt_payload.get('session_id')):
         return True
 
     try:

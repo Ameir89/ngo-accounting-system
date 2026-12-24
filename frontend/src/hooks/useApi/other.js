@@ -1,10 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
 import { apiService } from "../../services/api";
-import {
-  defaultQueryOptions,
-  createMutationSuccessHandler,
-  createMutationErrorHandler,
-} from "./core";
+import { defaultQueryOptions } from "./core";
+
+// HTTP errors are already toasted by the axios interceptor in services/api.js,
+// so these mutations only report success.
+const useInvalidatingMutation = (mutationFn, queryKeys, successMessage) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (response) => {
+      queryKeys.forEach((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      );
+      toast.success(response?.data?.message || successMessage);
+      return response?.data;
+    },
+  });
+};
 
 // ===== SUPPLIERS HOOKS =====
 export const useSuppliers = (params = {}) => {
@@ -12,6 +25,7 @@ export const useSuppliers = (params = {}) => {
     queryKey: ["suppliers", params],
     queryFn: () => apiService.suppliers.getAll(params),
     select: (data) => data.data,
+    keepPreviousData: true,
     ...defaultQueryOptions,
   });
 };
@@ -25,58 +39,41 @@ export const useSupplier = (id) => {
   });
 };
 
-export const useCreateSupplier = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.suppliers.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["suppliers"]],
-      "Supplier created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create supplier"),
-  });
-};
+export const useCreateSupplier = () =>
+  useInvalidatingMutation(
+    (data) => apiService.suppliers.create(data),
+    [["suppliers"]],
+    "Supplier created successfully"
+  );
 
-export const useUpdateSupplier = () => {
-  const queryClient = useQueryClient();
+export const useUpdateSupplier = () =>
+  useInvalidatingMutation(
+    ({ id, data }) => apiService.suppliers.update(id, data),
+    [["suppliers"]],
+    "Supplier updated successfully"
+  );
 
-  return useMutation({
-    mutationFn: ({ id, data }) => apiService.suppliers.update(id, data),
-    onSuccess: (response, { id }) => {
-      queryClient.invalidateQueries({ queryKey: ["suppliers"] });
-      queryClient.invalidateQueries({ queryKey: ["suppliers", id] });
-      return createMutationSuccessHandler(
-        [],
-        "Supplier updated successfully"
-      )(response);
-    },
-    onError: createMutationErrorHandler("Failed to update supplier"),
-  });
-};
-
-export const useDeleteSupplier = () => {
-  return useMutation({
-    mutationFn: (id) => apiService.suppliers.delete(id),
-    onSuccess: createMutationSuccessHandler(
-      [["suppliers"]],
-      "Supplier deleted successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to delete supplier"),
-  });
-};
+export const useDeleteSupplier = () =>
+  useInvalidatingMutation(
+    (id) => apiService.suppliers.delete(id),
+    [["suppliers"]],
+    "Supplier deleted successfully"
+  );
 
 // ===== GRANTS HOOKS =====
 export const useGrants = (params = {}) => {
   return useQuery({
-    queryKey: ["grants", params],
+    queryKey: ["grants", "list", params],
     queryFn: () => apiService.grants.getAll(params),
     select: (data) => data.data,
+    keepPreviousData: true,
     ...defaultQueryOptions,
   });
 };
 
 export const useGrant = (id) => {
   return useQuery({
-    queryKey: ["grants", id],
+    queryKey: ["grants", "detail", id],
     queryFn: () => apiService.grants.getById(id),
     select: (data) => data.data,
     enabled: !!id,
@@ -85,7 +82,7 @@ export const useGrant = (id) => {
 
 export const useGrantUtilization = (id) => {
   return useQuery({
-    queryKey: ["grants", id, "utilization"],
+    queryKey: ["grants", "utilization", id],
     queryFn: () => apiService.grants.getUtilization(id),
     select: (data) => data.data,
     enabled: !!id,
@@ -93,44 +90,113 @@ export const useGrantUtilization = (id) => {
   });
 };
 
-export const useCreateGrant = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.grants.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["grants"], ["dashboard"]],
-      "Grant created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create grant"),
+export const useGrantsSummary = () => {
+  return useQuery({
+    queryKey: ["grants", "summary"],
+    queryFn: () => apiService.grants.getSummary(),
+    select: (data) => data.data,
+    ...defaultQueryOptions,
   });
 };
+
+export const useCreateGrant = () =>
+  useInvalidatingMutation(
+    (data) => apiService.grants.create(data),
+    [["grants"], ["dashboard"]],
+    "Grant created successfully"
+  );
+
+export const useUpdateGrant = () =>
+  useInvalidatingMutation(
+    ({ id, data }) => apiService.grants.update(id, data),
+    [["grants"], ["dashboard"]],
+    "Grant updated successfully"
+  );
+
+export const useDeleteGrant = () =>
+  useInvalidatingMutation(
+    (id) => apiService.grants.delete(id),
+    [["grants"], ["dashboard"]],
+    "Grant deleted successfully"
+  );
 
 // ===== FIXED ASSETS HOOKS =====
 export const useFixedAssets = (params = {}) => {
   return useQuery({
-    queryKey: ["fixed-assets", params],
+    queryKey: ["fixed-assets", "list", params],
     queryFn: () => apiService.fixedAssets.getAll(params),
     select: (data) => data.data,
+    keepPreviousData: true,
     ...defaultQueryOptions,
   });
 };
 
 export const useFixedAsset = (id) => {
   return useQuery({
-    queryKey: ["fixed-assets", id],
+    queryKey: ["fixed-assets", "detail", id],
     queryFn: () => apiService.fixedAssets.getById(id),
     select: (data) => data.data,
     enabled: !!id,
   });
 };
 
-export const useCreateFixedAsset = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.fixedAssets.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["fixed-assets"], ["dashboard"]],
-      "Fixed asset created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create fixed asset"),
+export const useFixedAssetDepreciation = (id) => {
+  return useQuery({
+    queryKey: ["fixed-assets", "depreciation", id],
+    queryFn: () => apiService.fixedAssets.getDepreciation(id),
+    select: (data) => data.data,
+    enabled: !!id,
+  });
+};
+
+export const useFixedAssetsSummary = () => {
+  return useQuery({
+    queryKey: ["fixed-assets", "summary"],
+    queryFn: () => apiService.fixedAssets.getSummary(),
+    select: (data) => data.data,
+    ...defaultQueryOptions,
+  });
+};
+
+export const useCreateFixedAsset = () =>
+  useInvalidatingMutation(
+    (data) => apiService.fixedAssets.create(data),
+    [["fixed-assets"], ["dashboard"]],
+    "Fixed asset created successfully"
+  );
+
+export const useUpdateFixedAsset = () =>
+  useInvalidatingMutation(
+    ({ id, data }) => apiService.fixedAssets.update(id, data),
+    [["fixed-assets"], ["dashboard"]],
+    "Fixed asset updated successfully"
+  );
+
+export const useDeleteFixedAsset = () =>
+  useInvalidatingMutation(
+    (id) => apiService.fixedAssets.delete(id),
+    [["fixed-assets"], ["dashboard"]],
+    "Fixed asset deleted successfully"
+  );
+
+// ===== LOOKUPS (used by forms) =====
+export const useDonors = (params = {}, options = {}) => {
+  return useQuery({
+    queryKey: ["donors", params],
+    queryFn: () => apiService.donors.getAll(params),
+    select: (data) => data.data,
+    ...defaultQueryOptions,
+    ...options,
+  });
+};
+
+export const useCurrencies = (params = {}, options = {}) => {
+  return useQuery({
+    queryKey: ["currencies", params],
+    queryFn: () => apiService.currencies.getAll(params),
+    select: (data) => data.data,
+    staleTime: 30 * 60 * 1000,
+    ...options,
   });
 };
 
@@ -154,56 +220,23 @@ export const useCostCenter = (id) => {
   });
 };
 
-export const useCreateCostCenter = () => {
-  return useMutation({
-    mutationFn: (data) => apiService.costCenters.create(data),
-    onSuccess: createMutationSuccessHandler(
-      [["cost-centers"], ["dashboard"]],
-      "Cost center created successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to create cost center"),
-  });
-};
+export const useCreateCostCenter = () =>
+  useInvalidatingMutation(
+    (data) => apiService.costCenters.create(data),
+    [["cost-centers"], ["dashboard"]],
+    "Cost center created successfully"
+  );
 
-/*************  ✨ Windsurf Command ⭐  *************/
-/**
-   * Hook for updating a cost center.
-   *
-   * Upon success, invalidates the cache for:
-   * - The list of cost centers
-   * - The specific cost center that was updated
-   * - The dashboard
-   *
-   * @returns A mutation hook with the following properties:
-   * - `mutate`: A function that accepts an object with `id` and `data` properties.
-   * - `isLoading`: A boolean indicating whether the mutation is in progress.
-   * - `isSuccess`: A boolean indicating whether the mutation was successful.
-   * - `isError`: A boolean indicating whether the mutation failed.
+export const useUpdateCostCenter = () =>
+  useInvalidatingMutation(
+    ({ id, data }) => apiService.costCenters.update(id, data),
+    [["cost-centers"], ["dashboard"]],
+    "Cost center updated successfully"
+  );
 
-/*******  fd10d162-12d3-4046-9f1d-5732c415c698  *******/
-export const useUpdateCostCenter = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, data }) => apiService.costCenters.update(id, data),
-    onSuccess: (response, { id }) => {
-      queryClient.invalidateQueries({ queryKey: ["cost-centers"] });
-      queryClient.invalidateQueries({ queryKey: ["cost-centers", id] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-
-      // Use toast directly here (not in a handler function)
-      toast.success("Cost center updated successfully");
-    },
-    onError: createMutationErrorHandler("Failed to update cost center"),
-  });
-};
-
-export const useDeleteCostCenter = () => {
-  return useMutation({
-    mutationFn: (id) => apiService.costCenters.delete(id),
-    onSuccess: createMutationSuccessHandler(
-      [["cost-centers"], ["dashboard"]],
-      "Cost center deleted successfully"
-    ),
-    onError: createMutationErrorHandler("Failed to delete cost center"),
-  });
-};
+export const useDeleteCostCenter = () =>
+  useInvalidatingMutation(
+    (id) => apiService.costCenters.delete(id),
+    [["cost-centers"], ["dashboard"]],
+    "Cost center deleted successfully"
+  );

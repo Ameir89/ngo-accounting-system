@@ -45,13 +45,9 @@ class FinancialCalculationService:
         if not grant:
             return None
         
-        # Calculate total expenses charged to this grant
-        total_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            JournalEntryLine.project_id == grant.project_id,
-            JournalEntry.is_posted == True
-        ).scalar() or Decimal('0')
+        # Actual expenditure of the grant's project within the grant period
+        from services.actuals_service import grant_actual
+        total_expenses = grant_actual(grant)
         
         utilization_percentage = (total_expenses / grant.amount * 100) if grant.amount > 0 else 0
         remaining_balance = grant.amount - total_expenses

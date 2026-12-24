@@ -6,25 +6,21 @@ import {
   TrendingDown,
   TrendingUp,
   Users,
+  Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import toast from "react-hot-toast";
+import { useCallback, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 // Components
-import BudgetChart from "../components/Charts/BudgetChart";
 import FinancialChart from "../components/Charts/FinancialChart";
-import RevenueChart from "../components/Charts/RevenueChart";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 
 // Hooks and Services
+import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import {
-  useComprehensiveDashboard,
-  useDashboardOverview,
-} from "../hooks/useApi/";
+import { useComprehensiveDashboard } from "../hooks/useApi/reportsAndDashboard";
 import { dashboardService } from "../services/dashboardService";
-import { errorHandler } from "../services/errorHandling";
 
 // Dashboard Card Component
 const DashboardCard = ({
@@ -125,8 +121,6 @@ const DashboardCard = ({
 
 // Alert Component
 const AlertCard = ({ alert, onDismiss }) => {
-  const { t } = useLanguage();
-
   const alertColors = {
     info: "border-blue-500 bg-blue-50 dark:bg-blue-900/20",
     warning: "border-yellow-500 bg-yellow-50 dark:bg-yellow-900/20",
@@ -169,132 +163,122 @@ const AlertCard = ({ alert, onDismiss }) => {
 // Main Dashboard Component
 const Dashboard = () => {
   const { t, formatCurrency } = useLanguage();
-  const [alerts, setAlerts] = useState([]);
-  const [kpis, setKpis] = useState(null);
+  const { hasPermission } = useAuth();
+  const navigate = useNavigate();
+  const [dismissedAlerts, setDismissedAlerts] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState(null);
 
-  // Use the enhanced dashboard hooks
+  // One bundle: overview, financial summary, revenue trend, expense breakdown.
+  // A part is null when its endpoint failed (api.js already toasted the error).
   const {
     data: dashboardData,
-    isLoading: isDashboardLoading,
-    error: dashboardError,
-    refetch: refetchDashboard,
+    isLoading,
+    error,
+    refetch,
+    dataUpdatedAt,
   } = useComprehensiveDashboard();
 
-  const {
-    data: overviewData,
-    isLoading: isOverviewLoading,
-    error: overviewError,
-    refetch: refetchOverview,
-  } = useDashboardOverview();
+  const overview = dashboardData?.overview;
+  const financialSummary = dashboardData?.financialSummary;
+  const revenueChart = dashboardData?.revenueChart;
+  const expenseChart = dashboardData?.expenseChart;
+  const allFailed =
+    !!dashboardData &&
+    !overview &&
+    !financialSummary &&
+    !revenueChart &&
+    !expenseChart;
 
-  // Load alerts and KPIs
-  useEffect(() => {
-    const loadDashboardExtras = async () => {
-      try {
-        // Load alerts
-        const alertsData = await dashboardService.getAlerts();
-        setAlerts(alertsData);
-
-        // Load KPIs if we have dashboard data
-        if (dashboardData) {
-          const kpisData = await dashboardService.getKPIs();
-          setKpis(kpisData);
-        }
-      } catch (error) {
-        console.error("Failed to load dashboard extras:", error);
-      }
-    };
-
-    loadDashboardExtras();
-  }, [dashboardData]);
-
-  // Setup auto-refresh
-  useEffect(() => {
-    dashboardService.setupAutoRefresh(5); // 5 minutes
-    return () => dashboardService.stopAutoRefresh();
-  }, []);
-
-  // Handle manual refresh
   const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
     try {
-      setRefreshing(true);
-      dashboardService.clearCache();
-
-      await Promise.all([refetchDashboard(), refetchOverview()]);
-
-      setLastRefresh(new Date());
-      toast.success("Dashboard refreshed successfully");
-    } catch (error) {
-      errorHandler.handleApiError(error, { context: "dashboard_refresh" });
-      toast.error("Failed to refresh dashboard");
+      await refetch();
     } finally {
       setRefreshing(false);
     }
-  }, [refetchDashboard, refetchOverview]);
+  }, [refetch]);
 
-  // Handle alert dismissal
   const handleDismissAlert = useCallback((alertId) => {
-    setAlerts((prev) => prev.filter((alert) => alert.id !== alertId));
+    setDismissedAlerts((prev) => [...prev, alertId]);
   }, []);
 
-  // Memoized summary cards data
+  const alerts = useMemo(
+    () =>
+      dashboardService
+        .buildAlerts(overview, financialSummary)
+        .filter((alert) => !dismissedAlerts.includes(alert.id)),
+    [overview, financialSummary, dismissedAlerts]
+  );
+
+  const kpis = useMemo(
+    () => dashboardService.buildKpis(overview, financialSummary),
+    [overview, financialSummary]
+  );
+
+  const revenueTrend = useMemo(
+    () => dashboardService.buildRevenueTrend(revenueChart),
+    [revenueChart]
+  );
+
+  const expenseBreakdown = useMemo(
+    () => dashboardService.buildExpenseBreakdown(expenseChart),
+    [expenseChart]
+  );
+
   const summaryCards = useMemo(() => {
-    if (!dashboardData || !overviewData) return [];
+    const performance = financialSummary?.current_month_performance;
+    return [
+      {
+        title: t("Total Revenue"),
+        value: formatCurrency(performance?.revenue || 0),
+        icon: DollarSign,
+        color: "green",
+        subtitle: "This month",
+        error: !financialSummary,
+      },
+      {
+        title: t("Total Expenses"),
+        value: formatCurrency(performance?.expenses || 0),
+        icon: TrendingDown,
+        color: "red",
+        subtitle: "This month",
+        error: !financialSummary,
+      },
+      {
+        title: t("Net Income"),
+        value: formatCurrency(performance?.net_income || 0),
+        icon: TrendingUp,
+        color: "blue",
+        subtitle: "This month",
+        error: !financialSummary,
+      },
+      {
+        title: "Cash Position",
+        value: formatCurrency(overview?.cash_position?.total_cash || 0),
+        icon: Wallet,
+        color: "yellow",
+        subtitle: "Cash and bank accounts",
+        error: !overview,
+      },
+      {
+        title: t("Active Projects"),
+        value: overview?.quick_stats?.total_projects ?? 0,
+        icon: Users,
+        color: "purple",
+        subtitle: `${overview?.quick_stats?.active_grants ?? 0} active grants`,
+        error: !overview,
+      },
+    ];
+  }, [financialSummary, overview, t, formatCurrency]);
 
-    try {
-      const financialSummary = dashboardData.financialSummary;
-      const overview = overviewData;
-
-      return [
-        {
-          title: t("Total Revenue"),
-          value: formatCurrency(
-            financialSummary?.current_month_performance?.revenue || 0
-          ),
-          icon: DollarSign,
-          color: "green",
-          trend: kpis?.netIncome?.trend,
-          subtitle: "This month",
-        },
-        {
-          title: t("Total Expenses"),
-          value: formatCurrency(
-            financialSummary?.current_month_performance?.expenses || 0
-          ),
-          icon: TrendingDown,
-          color: "red",
-          trend: kpis?.expenseRatio?.trend,
-          subtitle: "This month",
-        },
-        {
-          title: t("Net Income"),
-          value: formatCurrency(
-            (financialSummary?.current_month_performance?.revenue || 0) -
-              (financialSummary?.current_month_performance?.expenses || 0)
-          ),
-          icon: TrendingUp,
-          color: "blue",
-          trend: kpis?.profitMargin?.trend,
-          subtitle: "This month",
-        },
-        {
-          title: t("Active Projects"),
-          value: overview?.quick_stats?.total_projects || "0",
-          icon: Users,
-          color: "purple",
-          subtitle: "Currently running",
-        },
-      ];
-    } catch (error) {
-      console.error("Error preparing summary cards:", error);
-      return [];
-    }
-  }, [dashboardData, overviewData, kpis, t, formatCurrency]);
+  const formatKpi = (kpi) => {
+    if (kpi.kind === "currency") return formatCurrency(kpi.value);
+    if (kpi.kind === "percent") return `${kpi.value.toFixed(1)}%`;
+    return kpi.value.toFixed(2);
+  };
 
   // Loading state
-  if (isDashboardLoading || isOverviewLoading) {
+  if (isLoading) {
     return (
       <div className="space-y-6">
         <div className="flex items-center justify-between">
@@ -305,8 +289,8 @@ const Dashboard = () => {
         </div>
 
         {/* Loading skeleton */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          {[...Array(4)].map((_, i) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
+          {[...Array(5)].map((_, i) => (
             <DashboardCard key={i} loading />
           ))}
         </div>
@@ -324,7 +308,7 @@ const Dashboard = () => {
   }
 
   // Error state
-  if (dashboardError || overviewError) {
+  if (error || allFailed) {
     return (
       <div className="space-y-6">
         <div className="flex items-center justify-between">
@@ -344,11 +328,7 @@ const Dashboard = () => {
         </div>
 
         <ErrorMessage
-          message={
-            dashboardError?.message ||
-            overviewError?.message ||
-            "Failed to load dashboard data"
-          }
+          message={error?.message || "Failed to load dashboard data"}
           onRetry={handleRefresh}
           showRetry={true}
         />
@@ -364,9 +344,9 @@ const Dashboard = () => {
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
             {t("dashboard")}
           </h1>
-          {lastRefresh && (
+          {dataUpdatedAt > 0 && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-              Last updated: {lastRefresh.toLocaleTimeString()}
+              Last updated: {new Date(dataUpdatedAt).toLocaleTimeString()}
             </p>
           )}
         </div>
@@ -401,48 +381,90 @@ const Dashboard = () => {
       )}
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {summaryCards.map((card, index) => (
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
+        {summaryCards.map((card) => (
           <DashboardCard
-            key={index}
+            key={card.title}
             title={card.title}
             value={card.value}
             icon={card.icon}
             color={card.color}
-            trend={card.trend}
             subtitle={card.subtitle}
+            error={card.error}
           />
         ))}
       </div>
 
       {/* Charts Section */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Financial Overview Chart */}
-        <FinancialChart
-          title="Financial Performance"
-          data={dashboardData?.charts?.revenue?.chart_data}
-          height={350}
-        />
+        {/* Revenue trend: GET /dashboard/charts/revenue-trend */}
+        {revenueTrend.length > 0 ? (
+          <FinancialChart
+            title="Revenue Trend (last 12 months)"
+            data={revenueTrend}
+            height={350}
+          />
+        ) : (
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
+              Revenue Trend (last 12 months)
+            </h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+              {revenueChart
+                ? "No posted revenue in the last 12 months."
+                : "Revenue trend could not be loaded."}
+            </p>
+          </div>
+        )}
 
-        {/* Revenue Breakdown Chart */}
-        <RevenueChart
-          title="Revenue Sources"
-          data={dashboardData?.charts?.revenue?.chart_data}
-          height={350}
-        />
-      </div>
-
-      {/* Additional Charts */}
-      <div className="grid grid-cols-1 gap-6">
-        <BudgetChart
-          title="Budget vs Actual Analysis"
-          data={dashboardData?.charts?.expenses?.chart_data}
-          height={400}
-        />
+        {/* Expense breakdown: GET /dashboard/charts/expense-breakdown */}
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+          <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-1">
+            Expenses by Function (year to date)
+          </h3>
+          {expenseChart ? (
+            <>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                Total: {formatCurrency(expenseChart.total_expenses || 0)}
+              </p>
+              {expenseChart.total_expenses > 0 ? (
+                <div className="space-y-4">
+                  {expenseBreakdown.map((row) => (
+                    <div key={row.key}>
+                      <div className="flex justify-between text-sm mb-1">
+                        <span className="text-gray-700 dark:text-gray-300">
+                          {row.label}
+                        </span>
+                        <span className="font-medium text-gray-900 dark:text-white">
+                          {formatCurrency(row.amount)} (
+                          {row.percentage.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
+                        <div
+                          className="bg-indigo-600 h-2 rounded-full"
+                          style={{ width: `${Math.min(row.percentage, 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  No posted expenses this year.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-gray-500 dark:text-gray-400">
+              Expense breakdown could not be loaded.
+            </p>
+          )}
+        </div>
       </div>
 
       {/* KPI Details */}
-      {kpis && (
+      {kpis.length > 0 && (
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
           <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
             <h3 className="text-lg font-medium text-gray-900 dark:text-white">
@@ -451,26 +473,14 @@ const Dashboard = () => {
           </div>
           <div className="p-6">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              {Object.entries(kpis).map(([key, kpi]) => (
-                <div key={key} className="text-center">
+              {kpis.map((kpi) => (
+                <div key={kpi.key} className="text-center">
                   <div className="text-2xl font-bold text-gray-900 dark:text-white">
-                    {kpi.formatted}
+                    {formatKpi(kpi)}
                   </div>
-                  <div className="text-sm text-gray-500 dark:text-gray-400 capitalize">
-                    {key.replace(/([A-Z])/g, " $1").trim()}
+                  <div className="text-sm text-gray-500 dark:text-gray-400">
+                    {kpi.label}
                   </div>
-                  {kpi.trend && (
-                    <div
-                      className={`text-xs mt-1 ${
-                        kpi.trend.direction === "up"
-                          ? "text-green-600"
-                          : "text-red-600"
-                      }`}
-                    >
-                      {kpi.trend.direction === "up" ? "↗" : "↘"}{" "}
-                      {kpi.trend.percentage}%
-                    </div>
-                  )}
                 </div>
               ))}
             </div>
@@ -487,9 +497,28 @@ const Dashboard = () => {
         </div>
         <div className="p-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <button className="btn-primary w-full">Create Journal Entry</button>
-            <button className="btn-secondary w-full">Generate Report</button>
-            <button className="btn-secondary w-full">Export Dashboard</button>
+            {hasPermission("journal_create") && (
+              <button
+                className="btn-primary w-full"
+                onClick={() => navigate("/journal-entries")}
+              >
+                Create Journal Entry
+              </button>
+            )}
+            {hasPermission("reports_read") && (
+              <button
+                className="btn-secondary w-full"
+                onClick={() => navigate("/reports")}
+              >
+                Generate Report
+              </button>
+            )}
+            <button
+              className="btn-secondary w-full"
+              onClick={() => dashboardService.exportDashboardJson(dashboardData)}
+            >
+              Export Dashboard (JSON)
+            </button>
           </div>
         </div>
       </div>

@@ -197,3 +197,13 @@ def test_auditor_is_read_only(client, login, create_entry):
     auditor = login('auditor')
     assert client.get(URL, headers=auditor).status_code == 200
     assert client.post(URL, headers=auditor, json=entry_payload(balanced_lines())).status_code == 403
+
+
+def test_list_shows_reversal_links(client, login, create_entry):
+    headers = login('admin')
+    original = create_entry(post=True, headers=headers)
+    reversal = client.post(f"/api/v1/journal-entries/{original['id']}/reverse", headers=headers,
+                           json={'reason': 'mistake'}).get_json()
+    entries = {e['id']: e for e in client.get('/api/v1/journal-entries', headers=headers).get_json()['entries']}
+    assert entries[original['id']]['reversed_by']['id'] == reversal['id']
+    assert entries[reversal['id']]['is_reversal'] and entries[reversal['id']]['reversed_by'] is None

@@ -351,7 +351,7 @@ def get_audit_analytics():
         'trends': {
             'daily_activity': [
                 {
-                    'date': day.date.isoformat(),
+                    'date': day.date.isoformat() if hasattr(day.date, 'isoformat') else str(day.date),
                     'count': day.count
                 }
                 for day in daily_activity

@@ -13,6 +13,8 @@ from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
 from services.financial_calculations import FinancialCalculationService
+from services.actuals_service import (grant_actual, grant_scope, actual_expenses_by,
+                                      monthly_actuals, to_money)
 
 grants_bp = Blueprint('grants', __name__)
 validator = RequestValidator()
@@ -62,17 +64,11 @@ def get_grants():
     )
     
     grants_data = []
+    utilized_by_grant = {}
     for grant in grants.items:
-        # Calculate utilization efficiently with subquery
-        total_expenses = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-            JournalEntry
-        ).filter(
-            and_(
-                JournalEntryLine.project_id == grant.project_id if grant.project_id else False,
-                JournalEntry.is_posted == True,
-                JournalEntry.entry_date.between(grant.start_date, grant.end_date)
-            )
-        ).scalar() or Decimal('0')
+        # Actual expenditure of the grant (services/actuals_service.py)
+        total_expenses = grant_actual(grant)
+        utilized_by_grant[grant.id] = total_expenses
         
         utilization_percentage = (float(total_expenses) / float(grant.amount) * 100) if grant.amount > 0 else 0
         days_remaining = (grant.end_date - date.today()).days
@@ -131,14 +127,7 @@ def get_grants():
         },
         'summary': {
             'total_amount': sum(float(g.amount) for g in grants.items),
-            'total_utilized': sum(
-                float(db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-                    JournalEntry
-                ).filter(
-                    JournalEntryLine.project_id == g.project_id if g.project_id else False,
-                    JournalEntry.is_posted == True
-                ).scalar() or 0) for g in grants.items
-            )
+            'total_utilized': float(sum(utilized_by_grant.values(), Decimal('0')))
         }
     })
 
@@ -253,30 +242,20 @@ def get_grant(grant_id):
     # Get detailed utilization data
     utilization_data = FinancialCalculationService.calculate_grant_utilization(grant_id)
     
-    # Get expense breakdown by account
-    expenses_by_account = db.session.query(
-        Account.id,
-        Account.code,
-        Account.name,
-        func.sum(JournalEntryLine.debit_amount).label('total_amount')
-    ).join(JournalEntryLine).join(JournalEntry).filter(
-        and_(
-            JournalEntryLine.project_id == grant.project_id if grant.project_id else False,
-            JournalEntry.is_posted == True,
-            JournalEntry.entry_date.between(grant.start_date, grant.end_date)
-        )
-    ).group_by(Account.id, Account.code, Account.name).all()
+    # Expense breakdown by account
+    scope = grant_scope(grant)
+    expenses_by_account = actual_expenses_by(Account.id, Account.code, Account.name, **scope) if scope else []
     
     expense_breakdown = []
-    for expense in expenses_by_account:
-        amount = float(expense.total_amount or 0)
+    for expense in sorted(expenses_by_account, key=lambda row: row[1]):
+        amount = float(expense.actual)
         percentage = (amount / float(grant.amount) * 100) if grant.amount > 0 else 0
         
         expense_breakdown.append({
             'account': {
-                'id': expense.id,
-                'code': expense.code,
-                'name': expense.name
+                'id': expense[0],
+                'code': expense[1],
+                'name': expense[2]
             },
             'amount': amount,
             'percentage': round(percentage, 2)
@@ -450,75 +429,36 @@ def get_grant_utilization(grant_id):
     """Get comprehensive grant utilization report with timeline analysis"""
     grant = Grant.query.get_or_404(grant_id)
     
-    # Get monthly utilization breakdown
-    monthly_utilization = db.session.query(
-        func.extract('year', JournalEntry.entry_date).label('year'),
-        func.extract('month', JournalEntry.entry_date).label('month'),
-        func.sum(JournalEntryLine.debit_amount).label('amount')
-    ).join(JournalEntry).filter(
-        and_(
-            JournalEntryLine.project_id == grant.project_id if grant.project_id else False,
-            JournalEntry.entry_date.between(grant.start_date, grant.end_date),
-            JournalEntry.is_posted == True
-        )
-    ).group_by(
-        func.extract('year', JournalEntry.entry_date),
-        func.extract('month', JournalEntry.entry_date)
-    ).order_by('year', 'month').all()
-    
+    scope = grant_scope(grant)
     monthly_data = []
     cumulative_amount = 0
-    
-    for row in monthly_utilization:
-        amount = float(row.amount or 0)
-        cumulative_amount += amount
-        
+    for year, month, amount in (monthly_actuals(**scope) if scope else []):
+        cumulative_amount += float(amount)
         monthly_data.append({
-            'period': f"{int(row.year)}-{int(row.month):02d}",
-            'monthly_amount': amount,
+            'period': f"{year}-{month:02d}",
+            'monthly_amount': float(amount),
             'cumulative_amount': cumulative_amount,
             'cumulative_percentage': (cumulative_amount / float(grant.amount) * 100) if grant.amount > 0 else 0
         })
-    
-    # Get expenses by functional category
-    expense_categories = db.session.query(
-        func.sum(
-            func.case(
-                (Account.name.ilike('%program%'), JournalEntryLine.debit_amount),
-                else_=0
-            )
-        ).label('program_expenses'),
-        func.sum(
-            func.case(
-                (Account.name.ilike('%admin%'), JournalEntryLine.debit_amount),
-                else_=0
-            )
-        ).label('admin_expenses'),
-        func.sum(
-            func.case(
-                (Account.name.ilike('%fundraising%'), JournalEntryLine.debit_amount),
-                else_=0
-            )
-        ).label('fundraising_expenses')
-    ).join(JournalEntry).join(Account).filter(
-        and_(
-            JournalEntryLine.project_id == grant.project_id if grant.project_id else False,
-            JournalEntry.entry_date.between(grant.start_date, grant.end_date),
-            JournalEntry.is_posted == True
-        )
-    ).first()
-    
-    total_expenses = float(expense_categories.program_expenses or 0) + \
-                    float(expense_categories.admin_expenses or 0) + \
-                    float(expense_categories.fundraising_expenses or 0)
-    
+
+    # Functional split. Accounts have no functional classification yet (G03), so
+    # it is inferred from the account name; anything unmatched is "other" and the
+    # categories always add up to the grant's actual.
+    categories = {'program_expenses': 0.0, 'admin_expenses': 0.0,
+                  'fundraising_expenses': 0.0, 'other_expenses': 0.0}
+    for row in (actual_expenses_by(Account.name, **scope) if scope else []):
+        name = (row[0] or '').lower()
+        key = ('program_expenses' if 'program' in name else
+               'admin_expenses' if 'admin' in name else
+               'fundraising_expenses' if 'fundraising' in name else 'other_expenses')
+        categories[key] += float(row.actual)
+    total_expenses = float(grant_actual(grant))
+
     functional_breakdown = {
-        'program_expenses': float(expense_categories.program_expenses or 0),
-        'admin_expenses': float(expense_categories.admin_expenses or 0),
-        'fundraising_expenses': float(expense_categories.fundraising_expenses or 0),
-        'program_ratio': (float(expense_categories.program_expenses or 0) / total_expenses * 100) if total_expenses > 0 else 0,
-        'admin_ratio': (float(expense_categories.admin_expenses or 0) / total_expenses * 100) if total_expenses > 0 else 0,
-        'fundraising_ratio': (float(expense_categories.fundraising_expenses or 0) / total_expenses * 100) if total_expenses > 0 else 0
+        **categories,
+        'program_ratio': (categories['program_expenses'] / total_expenses * 100) if total_expenses > 0 else 0,
+        'admin_ratio': (categories['admin_expenses'] / total_expenses * 100) if total_expenses > 0 else 0,
+        'fundraising_ratio': (categories['fundraising_expenses'] / total_expenses * 100) if total_expenses > 0 else 0
     }
     
     return jsonify({
@@ -568,17 +508,7 @@ def get_grants_summary():
     active_grants_list = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
     
     for grant in active_grants_list:
-        if grant.project_id:
-            utilized = db.session.query(func.sum(JournalEntryLine.debit_amount)).join(
-                JournalEntry
-            ).filter(
-                and_(
-                    JournalEntryLine.project_id == grant.project_id,
-                    JournalEntry.entry_date.between(grant.start_date, grant.end_date),
-                    JournalEntry.is_posted == True
-                )
-            ).scalar() or Decimal('0')
-            total_utilized += utilized
+        total_utilized += grant_actual(grant)
     
     # Grants by donor
     grants_by_donor = db.session.query(

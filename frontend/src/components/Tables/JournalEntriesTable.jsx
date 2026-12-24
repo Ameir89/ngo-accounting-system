@@ -1,34 +1,31 @@
 // frontend/src/components/Tables/JournalEntriesTable.jsx
-import { CheckCircle, Edit, Eye, Trash2, XCircle } from "lucide-react";
+import { CheckCircle, Edit, Eye, RotateCcw, Trash2, XCircle } from "lucide-react";
+import LoadingSpinner from "../UI/LoadingSpinner";
 import { useLanguage } from "../../contexts/LanguageContext";
 
+/**
+ * Journal entries list. Action callbacks are optional: pass only those the
+ * user is allowed to perform. Drafts can be edited, posted and deleted;
+ * posted entries can only be reversed (and not if they are a reversal).
+ */
 const JournalEntriesTable = ({
   entries = [],
   onView,
   onEdit,
   onDelete,
   onPost,
+  onReverse,
+  busy = false,
   loading = false,
 }) => {
   const { t, formatCurrency, formatDate } = useLanguage();
 
-  const getStatusColor = (isPosted) => {
-    return isPosted ? "badge-success" : "badge-warning";
-  };
-
-  const getStatusIcon = (isPosted) => {
-    return isPosted ? CheckCircle : XCircle;
-  };
-
   if (loading) {
-    return (
-      // <div className="p-8 text-center">
-      //   <div className="spinner mx-auto mb-4"></div>
-      //   <p className="text-gray-500">{t('loading')}</p>
-      // </div>
-      <LoadingSpinner size="md" message={t("loading")} />
-    );
+    return <LoadingSpinner size="md" message={t("loading")} />;
   }
+
+  const isReversal = (entry) =>
+    entry.is_reversal ?? String(entry.reference_number || "").startsWith("REV:");
 
   return (
     <div className="overflow-x-auto">
@@ -41,13 +38,14 @@ const JournalEntriesTable = ({
             <th className="table-header">Reference</th>
             <th className="table-header">Total Amount</th>
             <th className="table-header">{t("status")}</th>
+            <th className="table-header">Created By</th>
             <th className="table-header">{t("actions")}</th>
           </tr>
         </thead>
         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
           {entries.length > 0 ? (
             entries.map((entry) => {
-              const StatusIcon = getStatusIcon(entry.is_posted);
+              const StatusIcon = entry.is_posted ? CheckCircle : XCircle;
               return (
                 <tr
                   key={entry.id}
@@ -74,13 +72,16 @@ const JournalEntriesTable = ({
                   </td>
                   <td className="table-cell">
                     <span
-                      className={`badge ${getStatusColor(
-                        entry.is_posted
-                      )} flex items-center w-fit`}
+                      className={`badge ${
+                        entry.is_posted ? "badge-success" : "badge-warning"
+                      } flex items-center w-fit`}
                     >
                       <StatusIcon className="h-3 w-3 mr-1" />
                       {entry.is_posted ? t("posted") : t("draft")}
                     </span>
+                  </td>
+                  <td className="table-cell text-gray-500 dark:text-gray-400">
+                    {entry.created_by_name || "System"}
                   </td>
                   <td className="table-cell">
                     <div className="flex items-center space-x-2">
@@ -96,11 +97,12 @@ const JournalEntriesTable = ({
 
                       {!entry.is_posted && (
                         <>
-                          {onEdit && (
+                          {onEdit && entry.entry_type === "manual" && (
                             <button
                               onClick={() => onEdit(entry)}
                               className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
                               title="Edit Entry"
+                              disabled={busy}
                             >
                               <Edit className="h-4 w-4" />
                             </button>
@@ -111,6 +113,7 @@ const JournalEntriesTable = ({
                               onClick={() => onPost(entry)}
                               className="text-green-600 hover:text-green-900 dark:text-green-400"
                               title="Post Entry"
+                              disabled={busy}
                             >
                               <CheckCircle className="h-4 w-4" />
                             </button>
@@ -121,11 +124,23 @@ const JournalEntriesTable = ({
                               onClick={() => onDelete(entry)}
                               className="text-red-600 hover:text-red-900 dark:text-red-400"
                               title="Delete Entry"
+                              disabled={busy}
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
                           )}
                         </>
+                      )}
+
+                      {entry.is_posted && onReverse && !isReversal(entry) && (
+                        <button
+                          onClick={() => onReverse(entry)}
+                          className="text-orange-600 hover:text-orange-900 dark:text-orange-400"
+                          title="Reverse Entry"
+                          disabled={busy}
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                        </button>
                       )}
                     </div>
                   </td>
@@ -135,7 +150,7 @@ const JournalEntriesTable = ({
           ) : (
             <tr>
               <td
-                colSpan="7"
+                colSpan="8"
                 className="table-cell text-center text-gray-500 dark:text-gray-400 py-8"
               >
                 {t("No journal entries found")}
