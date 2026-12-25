@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiService } from "../../services/api";
+import { notifyBudgetWarnings } from "../../utils/budgetWarnings";
 import { defaultQueryOptions } from "./core";
 
 // ===== JOURNAL ENTRIES HOOKS =====
-// Backend filters: page, per_page, start_date, end_date, entry_type, is_posted.
+// Backend filters: page, per_page, start_date, end_date, entry_type, is_posted,
+// status (draft|submitted|approved|posted).
 // Response: { entries, total, pages, current_page }.
 export const useJournalEntries = (params = {}) => {
   return useQuery({
@@ -35,6 +37,8 @@ const useJournalMutation = (mutationFn, successMessage, errorLabel) => {
     onSuccess: (response) => {
       queryClient.invalidateQueries({ queryKey: ["journal-entries"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      // Posting a line tagged with a budget line may exceed it (warn mode)
+      notifyBudgetWarnings(response?.data);
       toast.success(response?.data?.message || successMessage);
       return response.data;
     },
@@ -57,6 +61,34 @@ export const useUpdateJournalEntry = () =>
     "Failed to update journal entry"
   );
 
+// Workflow: draft -> submitted -> approved -> posted. Small entries
+// (requires_approval false) can be posted straight from submitted.
+export const useSubmitJournalEntry = () =>
+  useJournalMutation(
+    (id) => apiService.journalEntries.submit(id),
+    "Journal entry submitted for approval",
+    "Failed to submit journal entry"
+  );
+
+// { id, notes? }. The preparer cannot approve their own entry.
+export const useApproveJournalEntry = () =>
+  useJournalMutation(
+    ({ id, notes }) =>
+      apiService.journalEntries.approve(id, notes ? { notes } : {}),
+    "Journal entry approved",
+    "Failed to approve journal entry"
+  );
+
+// { id, reason }: sends a submitted or approved entry back to draft; the
+// reason is stored in review_notes.
+export const useRejectJournalEntry = () =>
+  useJournalMutation(
+    ({ id, reason }) => apiService.journalEntries.reject(id, { reason }),
+    "Journal entry returned to draft",
+    "Failed to reject journal entry"
+  );
+
+// Posting can be refused (409) when the accounting period is closed or locked.
 export const usePostJournalEntry = () =>
   useJournalMutation(
     (id) => apiService.journalEntries.post(id),

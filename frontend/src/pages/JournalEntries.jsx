@@ -1,21 +1,37 @@
 // frontend/src/pages/JournalEntries.jsx
-import { Calendar, Filter, Plus, Search } from "lucide-react";
+// Journal entries with the approval workflow:
+// draft -> submitted -> approved -> posted (reject returns an entry to draft).
+import { AlertTriangle, Calendar, Filter, Plus, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import AttachmentsPanel from "../components/Attachments/AttachmentsPanel";
 import JournalEntryForm from "../components/Forms/JournalEntryForm";
-import JournalEntriesTable from "../components/Tables/JournalEntriesTable";
+import { DimensionTags, useDimensionOptions } from "../components/Forms/LineDimensions";
+import JournalEntriesTable, {
+  JournalStatusBadge,
+} from "../components/Tables/JournalEntriesTable";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 import Modal from "../components/UI/Modal";
 import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
+import { useOrganizationSettings } from "../hooks/useApi/admin";
 import {
+  useApproveJournalEntry,
   useCreateJournalEntry,
   useDeleteJournalEntry,
   useJournalEntries,
   useJournalEntry,
   usePostJournalEntry,
+  useRejectJournalEntry,
   useReverseJournalEntry,
+  useSubmitJournalEntry,
   useUpdateJournalEntry,
 } from "../hooks/useApi/journalEntries";
+import {
+  JOURNAL_STATUSES,
+  STATUS_LABELS,
+  entryActions,
+  entryStatus,
+} from "../utils/journalWorkflow";
 
 const PER_PAGE = 20;
 
@@ -29,21 +45,42 @@ const JournalEntries = () => {
   const [editingId, setEditingId] = useState(null);
   const [detailsId, setDetailsId] = useState(null);
   const [reversing, setReversing] = useState(null);
+  // { mode: 'approve' | 'reject', entry }
+  const [reviewing, setReviewing] = useState(null);
 
   const { t } = useLanguage();
-  const { hasPermission } = useAuth();
-  const canCreate = hasPermission("journal_create");
-  const canUpdate = hasPermission("journal_update");
-  const canDelete = hasPermission("journal_delete");
-  const canPost = hasPermission("journal_post");
+  const { user, hasPermission } = useAuth();
+  const can = {
+    create: hasPermission("journal_create"),
+    update: hasPermission("journal_update"),
+    delete: hasPermission("journal_delete"),
+    approve: hasPermission("journal_approve"),
+    post: hasPermission("journal_post"),
+  };
 
-  // Backend filters: start_date, end_date, is_posted (+ page, per_page)
+  // Segregation of duties: the preparer may not approve or post their own
+  // entry. Only when the policy is known to be off are those actions offered.
+  const canReadSettings = hasPermission("organization_read");
+  const { data: orgSettings } = useOrganizationSettings({
+    enabled: canReadSettings,
+  });
+  const segregationOff =
+    orgSettings?.accounting_policies?.enforce_segregation_of_duties === false;
+
+  const getActions = (entry) =>
+    entryActions(
+      entry,
+      can,
+      !segregationOff && user?.id != null && entry.created_by === user.id
+    );
+
+  // Backend filters: start_date, end_date, status (+ page, per_page)
   const queryParams = {
     page: currentPage,
     per_page: PER_PAGE,
     ...(startDate ? { start_date: startDate } : {}),
     ...(endDate ? { end_date: endDate } : {}),
-    ...(statusFilter ? { is_posted: statusFilter === "posted" } : {}),
+    ...(statusFilter ? { status: statusFilter } : {}),
   };
   const { data: entriesData, isLoading, error, refetch } =
     useJournalEntries(queryParams);
@@ -54,11 +91,17 @@ const JournalEntries = () => {
 
   const createEntryMutation = useCreateJournalEntry();
   const updateEntryMutation = useUpdateJournalEntry();
+  const submitEntryMutation = useSubmitJournalEntry();
+  const approveEntryMutation = useApproveJournalEntry();
+  const rejectEntryMutation = useRejectJournalEntry();
   const postEntryMutation = usePostJournalEntry();
   const deleteEntryMutation = useDeleteJournalEntry();
   const reverseEntryMutation = useReverseJournalEntry();
 
   const busy =
+    submitEntryMutation.isLoading ||
+    approveEntryMutation.isLoading ||
+    rejectEntryMutation.isLoading ||
     postEntryMutation.isLoading ||
     deleteEntryMutation.isLoading ||
     reverseEntryMutation.isLoading;
@@ -79,8 +122,10 @@ const JournalEntries = () => {
 
   const statusOptions = [
     { value: "", label: "All Statuses" },
-    { value: "draft", label: t("draft") },
-    { value: "posted", label: t("posted") },
+    ...JOURNAL_STATUSES.map((status) => ({
+      value: status,
+      label: t(status, STATUS_LABELS[status]),
+    })),
   ];
 
   const closeForm = () => {
@@ -102,34 +147,77 @@ const JournalEntries = () => {
   };
 
   const handleEdit = (entry) => {
+    setDetailsId(null);
     setEditingId(entry.id);
     setShowForm(true);
   };
 
-  const handlePostEntry = async (entry) => {
-    if (
-      !window.confirm(
-        `Post journal entry ${entry.entry_number}? Posted entries cannot be edited or deleted; they can only be reversed.`
-      )
-    ) {
-      return;
-    }
+  // Errors (e.g. 409 for a closed period, 403 for own entries) are toasted by
+  // the api.js interceptor.
+  const runConfirmed = async (message, mutation, variables) => {
+    if (!window.confirm(message)) return false;
     try {
-      await postEntryMutation.mutateAsync(entry.id);
+      await mutation.mutateAsync(variables);
+      return true;
     } catch {
-      // Reported by the api.js interceptor
+      return false;
     }
   };
 
-  const handleDeleteEntry = async (entry) => {
-    if (!window.confirm(`Delete draft journal entry ${entry.entry_number}?`)) {
-      return;
+  const handleAction = async (action, entry) => {
+    switch (action) {
+      case "edit":
+        handleEdit(entry);
+        break;
+      case "submit":
+        await runConfirmed(
+          `Submit journal entry ${entry.entry_number} for approval? It can no longer be edited unless it is rejected.`,
+          submitEntryMutation,
+          entry.id
+        );
+        break;
+      case "approve":
+      case "reject":
+        setReviewing({ mode: action, entry });
+        break;
+      case "post":
+        await runConfirmed(
+          `Post journal entry ${entry.entry_number}? Posted entries cannot be edited or deleted; they can only be reversed.`,
+          postEntryMutation,
+          entry.id
+        );
+        break;
+      case "delete":
+        if (
+          await runConfirmed(
+            `Delete draft journal entry ${entry.entry_number}?`,
+            deleteEntryMutation,
+            entry.id
+          ) &&
+          detailsId === entry.id
+        ) {
+          setDetailsId(null);
+        }
+        break;
+      case "reverse":
+        setReversing(entry);
+        break;
+      default:
+        break;
     }
+  };
+
+  const handleReview = async (text) => {
+    const { mode, entry } = reviewing;
     try {
-      await deleteEntryMutation.mutateAsync(entry.id);
-      if (detailsId === entry.id) setDetailsId(null);
+      if (mode === "approve") {
+        await approveEntryMutation.mutateAsync({ id: entry.id, notes: text });
+      } else {
+        await rejectEntryMutation.mutateAsync({ id: entry.id, reason: text });
+      }
+      setReviewing(null);
     } catch {
-      // Reported by the api.js interceptor
+      // Reported by the api.js interceptor; keep the dialog open
     }
   };
 
@@ -192,10 +280,10 @@ const JournalEntries = () => {
             {t("journalEntries")}
           </h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Manage your organization's journal entries and transactions
+            Prepare, submit, approve and post your organization's journal entries
           </p>
         </div>
-        {canCreate && (
+        {can.create && (
           <div className="mt-4 flex md:mt-0 md:ml-4">
             <button onClick={() => setShowForm(true)} className="btn-primary">
               <Plus className="h-4 w-4 mr-2" />
@@ -281,10 +369,8 @@ const JournalEntries = () => {
         <JournalEntriesTable
           entries={entries}
           onView={(entry) => setDetailsId(entry.id)}
-          onEdit={canUpdate ? handleEdit : undefined}
-          onPost={canPost ? handlePostEntry : undefined}
-          onDelete={canDelete ? handleDeleteEntry : undefined}
-          onReverse={canPost ? setReversing : undefined}
+          getActions={getActions}
+          onAction={handleAction}
           busy={busy}
         />
 
@@ -337,13 +423,18 @@ const JournalEntries = () => {
         {editingId && (isEditingLoading || !editingEntry) ? (
           <LoadingSpinner size="md" message="Loading entry..." />
         ) : (
-          <JournalEntryForm
-            key={editingId || "new"}
-            editData={editingId ? editingEntry : null}
-            onSubmit={handleSubmitEntry}
-            onCancel={closeForm}
-            loading={createEntryMutation.isLoading || updateEntryMutation.isLoading}
-          />
+          <>
+            {editingId && editingEntry?.review_notes && (
+              <ReviewNotesNotice notes={editingEntry.review_notes} />
+            )}
+            <JournalEntryForm
+              key={editingId || "new"}
+              editData={editingId ? editingEntry : null}
+              onSubmit={handleSubmitEntry}
+              onCancel={closeForm}
+              loading={createEntryMutation.isLoading || updateEntryMutation.isLoading}
+            />
+          </>
         )}
       </Modal>
 
@@ -358,15 +449,29 @@ const JournalEntries = () => {
           <EntryDetailsView
             entryId={detailsId}
             onClose={() => setDetailsId(null)}
-            onEdit={
-              canUpdate
-                ? (entry) => {
-                    setDetailsId(null);
-                    handleEdit(entry);
-                  }
-                : undefined
-            }
-            onReverse={canPost ? setReversing : undefined}
+            getActions={getActions}
+            onAction={handleAction}
+            busy={busy}
+          />
+        )}
+      </Modal>
+
+      {/* Approve / Reject Modal */}
+      <Modal
+        isOpen={!!reviewing}
+        onClose={() => setReviewing(null)}
+        title={`${reviewing?.mode === "approve" ? "Approve" : "Reject"} Journal Entry ${
+          reviewing?.entry?.entry_number || ""
+        }`}
+      >
+        {reviewing && (
+          <ReviewEntryForm
+            key={`${reviewing.mode}-${reviewing.entry.id}`}
+            mode={reviewing.mode}
+            entry={reviewing.entry}
+            loading={approveEntryMutation.isLoading || rejectEntryMutation.isLoading}
+            onSubmit={handleReview}
+            onCancel={() => setReviewing(null)}
           />
         )}
       </Modal>
@@ -387,6 +492,80 @@ const JournalEntries = () => {
         )}
       </Modal>
     </div>
+  );
+};
+
+// A draft that was rejected carries the reviewer's reason in review_notes.
+const ReviewNotesNotice = ({ notes }) => (
+  <div className="mb-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300 flex">
+    <AlertTriangle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
+    <div>
+      <p className="font-medium">Returned to draft by the reviewer</p>
+      <p className="whitespace-pre-wrap">{notes}</p>
+    </div>
+  </div>
+);
+
+// Approve (optional notes) or reject (reason required) a submitted entry.
+const ReviewEntryForm = ({ mode, entry, loading, onSubmit, onCancel }) => {
+  const [text, setText] = useState("");
+  const isReject = mode === "reject";
+  const missingReason = isReject && !text.trim();
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (missingReason) return;
+        onSubmit(text.trim());
+      }}
+    >
+      <p className="text-sm text-gray-600 dark:text-gray-400">
+        {isReject ? (
+          <>
+            <strong>{entry.entry_number}</strong> goes back to draft so the
+            preparer can correct it. Your reason is shown to them.
+          </>
+        ) : (
+          <>
+            Approve <strong>{entry.entry_number}</strong> for posting. You
+            cannot approve an entry you prepared.
+          </>
+        )}
+      </p>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          {isReject ? "Reason *" : "Notes (optional)"}
+        </label>
+        <textarea
+          className="form-textarea"
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={isReject ? "What needs to be corrected?" : "Optional approval notes"}
+          required={isReject}
+        />
+      </div>
+      <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700">
+        <button type="button" onClick={onCancel} className="btn-secondary" disabled={loading}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className={isReject ? "btn-danger" : "btn-primary"}
+          disabled={loading || missingReason}
+        >
+          {loading
+            ? isReject
+              ? "Rejecting..."
+              : "Approving..."
+            : isReject
+              ? "Reject Entry"
+              : "Approve Entry"}
+        </button>
+      </div>
+    </form>
   );
 };
 
@@ -411,7 +590,8 @@ const ReverseEntryForm = ({ entry, loading, onSubmit, onCancel }) => {
       <p className="text-sm text-gray-600 dark:text-gray-400">
         A new posted entry will be created with the debits and credits of{" "}
         <strong>{entry.entry_number}</strong> swapped. The original entry stays
-        unchanged in the books.
+        unchanged in the books. The reversal date must fall in an open
+        accounting period.
       </p>
       <div>
         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -459,20 +639,59 @@ const ReverseEntryForm = ({ entry, loading, onSubmit, onCancel }) => {
   );
 };
 
+const DETAIL_ACTIONS = [
+  { key: "edit", label: "Edit Draft", className: "btn-secondary" },
+  { key: "delete", label: "Delete Draft", className: "btn-danger" },
+  { key: "reject", label: "Reject", className: "btn-secondary" },
+  { key: "submit", label: "Submit for Approval", className: "btn-primary" },
+  { key: "approve", label: "Approve", className: "btn-primary" },
+  { key: "post", label: "Post Entry", className: "btn-primary" },
+  { key: "reverse", label: "Reverse Entry", className: "btn-primary" },
+];
+
+const SOURCE_LABELS = {
+  manual: "Manual",
+  import: "Import",
+  reversal: "Reversal",
+  closing: "Year-end closing",
+  revaluation: "FX revaluation",
+  depreciation: "Depreciation",
+};
+
 // Entry Details Component (GET /journal-entries/<id>)
-const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
+const EntryDetailsView = ({ entryId, onClose, getActions, onAction, busy }) => {
   const { formatCurrency, formatDate } = useLanguage();
   const { data: entry, isLoading } = useJournalEntry(entryId);
+  const dimensionOptions = useDimensionOptions();
 
   if (isLoading || !entry) {
     return <LoadingSpinner size="md" message="Loading entry..." />;
   }
 
-  const canReverse =
-    onReverse && entry.is_posted && !entry.is_reversal && !entry.reversed_by;
+  const status = entryStatus(entry);
+  const actions = getActions(entry);
+  const currency = entry.currency_code || undefined;
+  const baseCurrency = entry.base_currency_code;
+  const showBase = !!baseCurrency && !!entry.currency_code && entry.currency_code !== baseCurrency;
+  const money = (amount) => formatCurrency(amount, currency);
+  const baseMoney = (amount) => formatCurrency(amount, baseCurrency);
+  const baseCredit = (entry.lines || []).reduce((sum, line) => sum + (line.base_credit || 0), 0);
+  const formatWhen = (value) =>
+    value ? `${formatDate(value)} ${new Date(value).toLocaleTimeString()}` : "";
+
+  const trail = [
+    ["Prepared", entry.created_by_name, entry.created_at],
+    ["Submitted", entry.submitted_by_name, entry.submitted_at],
+    ["Approved", entry.approved_by_name, entry.approved_at],
+    ["Posted", entry.posted_by_name, entry.posted_at],
+  ];
 
   return (
     <div className="space-y-6">
+      {status === "draft" && entry.review_notes && (
+        <ReviewNotesNotice notes={entry.review_notes} />
+      )}
+
       {/* Entry Header */}
       <div className="border-b border-gray-200 pb-4">
         <div className="grid grid-cols-2 gap-4">
@@ -484,16 +703,13 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
           </div>
           <div>
             <h3 className="text-sm font-medium text-gray-500">Status</h3>
-            <span
-              className={`badge ${
-                entry.is_posted ? "badge-success" : "badge-warning"
-              }`}
-            >
-              {entry.is_posted ? "Posted" : "Draft"}
-            </span>
-            {entry.is_reversal && (
-              <span className="badge badge-info ml-2">Reversal</span>
-            )}
+            <div className="flex items-center flex-wrap gap-2">
+              <JournalStatusBadge entry={entry} />
+              {entry.is_reversal && <span className="badge badge-info">Reversal</span>}
+              {status !== "posted" && entry.requires_approval === false && (
+                <span className="text-xs text-gray-500">No approval needed (below threshold)</span>
+              )}
+            </div>
             {entry.reversed_by && (
               <p className="text-xs text-gray-500 mt-1">
                 Reversed by {entry.reversed_by.entry_number}
@@ -517,12 +733,13 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
             <p className="text-sm text-gray-900 dark:text-white">
               {entry.currency_code}
               {entry.exchange_rate !== 1 ? ` @ ${entry.exchange_rate}` : ""}
+              {showBase ? ` (base ${baseCurrency})` : ""}
             </p>
           </div>
           <div>
-            <h3 className="text-sm font-medium text-gray-500">Created By</h3>
+            <h3 className="text-sm font-medium text-gray-500">Source</h3>
             <p className="text-sm text-gray-900 dark:text-white">
-              {entry.created_by_name}
+              {SOURCE_LABELS[entry.source] || entry.source || "-"}
             </p>
           </div>
         </div>
@@ -530,6 +747,28 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
           <h3 className="text-sm font-medium text-gray-500">Description</h3>
           <p className="text-sm text-gray-900 dark:text-white">{entry.description}</p>
         </div>
+        {status !== "draft" && entry.review_notes && (
+          <div className="mt-4">
+            <h3 className="text-sm font-medium text-gray-500">Review Notes</h3>
+            <p className="text-sm text-gray-900 dark:text-white whitespace-pre-wrap">
+              {entry.review_notes}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Workflow trail */}
+      <div>
+        <h3 className="text-sm font-medium text-gray-500 mb-2">Workflow</h3>
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+          {trail.map(([label, name, when]) => (
+            <div key={label}>
+              <dt className="font-medium text-gray-700 dark:text-gray-300">{label}</dt>
+              <dd className="text-gray-900 dark:text-white">{name || "-"}</dd>
+              {name && when && <dd className="text-xs text-gray-500">{formatWhen(when)}</dd>}
+            </div>
+          ))}
+        </dl>
       </div>
 
       {/* Entry Lines */}
@@ -556,16 +795,28 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
                 <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
                   Credit
                 </th>
+                {showBase && (
+                  <>
+                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                      Debit ({baseCurrency})
+                    </th>
+                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                      Credit ({baseCurrency})
+                    </th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
               {entry.lines?.map((line) => (
                 <tr key={line.id}>
                   <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+                    {line.account_code ? `${line.account_code} - ` : ""}
                     {line.account_name}
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-500">
                     {line.description || "-"}
+                    <DimensionTags line={line} options={dimensionOptions} />
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-500">
                     {[line.project_name, line.cost_center_name]
@@ -573,15 +824,21 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
                       .join(" / ") || "-"}
                   </td>
                   <td className="px-4 py-3 text-sm text-right font-medium text-gray-900 dark:text-white">
-                    {line.debit_amount > 0
-                      ? formatCurrency(line.debit_amount)
-                      : "-"}
+                    {line.debit_amount > 0 ? money(line.debit_amount) : "-"}
                   </td>
                   <td className="px-4 py-3 text-sm text-right font-medium text-gray-900 dark:text-white">
-                    {line.credit_amount > 0
-                      ? formatCurrency(line.credit_amount)
-                      : "-"}
+                    {line.credit_amount > 0 ? money(line.credit_amount) : "-"}
                   </td>
+                  {showBase && (
+                    <>
+                      <td className="px-4 py-3 text-sm text-right text-gray-500">
+                        {line.base_debit > 0 ? baseMoney(line.base_debit) : "-"}
+                      </td>
+                      <td className="px-4 py-3 text-sm text-right text-gray-500">
+                        {line.base_credit > 0 ? baseMoney(line.base_credit) : "-"}
+                      </td>
+                    </>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -594,32 +851,49 @@ const EntryDetailsView = ({ entryId, onClose, onEdit, onReverse }) => {
                   Totals:
                 </td>
                 <td className="px-4 py-3 text-sm font-bold text-right">
-                  {formatCurrency(entry.total_debit)}
+                  {money(entry.total_debit)}
                 </td>
                 <td className="px-4 py-3 text-sm font-bold text-right">
-                  {formatCurrency(entry.total_credit)}
+                  {money(entry.total_credit)}
                 </td>
+                {showBase && (
+                  <>
+                    <td className="px-4 py-3 text-sm font-bold text-right">
+                      {baseMoney(entry.base_total || 0)}
+                    </td>
+                    <td className="px-4 py-3 text-sm font-bold text-right">
+                      {baseMoney(baseCredit)}
+                    </td>
+                  </>
+                )}
               </tr>
             </tfoot>
           </table>
         </div>
       </div>
 
+      {/* Supporting documents (required before posting when the policy says so) */}
+      <AttachmentsPanel
+        entityType="journal_entry"
+        entityId={entry.id}
+        locked={status === "posted"}
+      />
+
       {/* Action Buttons */}
-      <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">
+      <div className="flex justify-end flex-wrap gap-3 pt-4 border-t border-gray-200">
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
-        {!entry.is_posted && onEdit && entry.entry_type === "manual" && (
-          <button className="btn-primary" onClick={() => onEdit(entry)}>
-            Edit Entry
+        {DETAIL_ACTIONS.filter(({ key }) => actions[key]).map(({ key, label, className }) => (
+          <button
+            key={key}
+            className={className}
+            disabled={busy}
+            onClick={() => onAction(key, entry)}
+          >
+            {label}
           </button>
-        )}
-        {canReverse && (
-          <button className="btn-primary" onClick={() => onReverse(entry)}>
-            Reverse Entry
-          </button>
-        )}
+        ))}
       </div>
     </div>
   );

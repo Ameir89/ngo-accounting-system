@@ -39,14 +39,19 @@ const Settings = lazy(() => import("./pages/Settings"));
 const BudgetManagement = lazy(() => import("./pages/BudgetManagement"));
 const AuditTrail = lazy(() => import("./pages/AuditTrail"));
 const UserManagement = lazy(() => import("./pages/UserManagement"));
+const Treasury = lazy(() => import("./pages/Treasury"));
 
 // The app's QueryClient is shared with non-React code (services/queryClient.js)
 
 // Route-level permission guard. The server enforces permissions on every
 // API call; this keeps users from landing on pages they cannot use.
-const RequirePermission = ({ permission, children }) => {
+// anyOf: the page is open with at least one of these permissions.
+const RequirePermission = ({ permission, anyOf, children }) => {
   const { hasPermission } = useAuth();
-  if (permission && !hasPermission(permission)) {
+  const denied =
+    (permission && !hasPermission(permission)) ||
+    (anyOf && !anyOf.some((p) => hasPermission(p)));
+  if (denied) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
@@ -218,6 +223,14 @@ const App = () => {
                                   element={
                                     <RequirePermission permission="supplier_read">
                                       <Suppliers />
+                                    </RequirePermission>
+                                  }
+                                />
+                                <Route
+                                  path="/treasury"
+                                  element={
+                                    <RequirePermission anyOf={["bank_account_read", "voucher_read", "advance_read"]}>
+                                      <Treasury />
                                     </RequirePermission>
                                   }
                                 />

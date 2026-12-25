@@ -43,6 +43,9 @@ from api.data_exchange import data_exchange_bp
 from api.users import users_bp
 from api.organization import organization_bp
 from api.audit import audit_bp
+from api.periods import periods_bp
+from api.treasury import treasury_bp
+from api.attachments import attachments_bp
 
 def create_app(config_name=None, config_overrides=None):
     """Application factory pattern with enhanced security.
@@ -165,6 +168,9 @@ def create_app(config_name=None, config_overrides=None):
     app.register_blueprint(users_bp, url_prefix=api_prefix + '/users')
     app.register_blueprint(organization_bp, url_prefix=api_prefix + '/organization')
     app.register_blueprint(audit_bp, url_prefix=api_prefix + '/audit')
+    app.register_blueprint(periods_bp, url_prefix=api_prefix + '/fiscal-years')
+    app.register_blueprint(treasury_bp, url_prefix=api_prefix + '/treasury')
+    app.register_blueprint(attachments_bp, url_prefix=api_prefix + '/attachments')
 
     
     # Enhanced health check endpoint

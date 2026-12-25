@@ -1,21 +1,43 @@
 # Journal entries API
 # backend/api/journals.py
-from flask import Blueprint, request, jsonify, g, current_app
-from flask_jwt_extended import jwt_required, get_jwt_identity
-from sqlalchemy import extract, and_
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload
+"""Manual journal entries and their approval workflow (G12).
+
+    draft --submit--> submitted --approve--> approved --post--> posted
+      ^                   |                     |
+      +------reject-------+---------------------+
+
+* Only drafts can be edited or deleted.
+* The preparer cannot approve or post their own entry (segregation of
+  duties, on by default in the organization settings).
+* Entries whose base-currency total reaches the approval threshold must be
+  approved before posting; smaller ones can be posted once submitted.
+* Posting checks the accounting period (G10) and base-currency balance (G16)
+  in services.posting_service.
+* Posted entries are never changed: they are reversed.
+"""
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
+
+from flask import Blueprint, request, jsonify, g
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
+
 from models import (
-    db, JournalEntry, JournalEntryLine, JournalEntryType, Account, User,
-    Currency, CostCenter, Project
+    db, JournalEntry, JournalEntryLine, JournalEntryType, Account, Currency, CostCenter, Project
 )
-from utils.decorators import check_permission
 from services.audit_service import log_audit_trail
+from services import attachment_service, budget_control, dimensions as dimension_rules
+from services import posting_service as posting
+from services.posting_service import PostingError
+from utils.decorators import check_permission
 from utils.numbering import save_with_unique_number
 
 journals_bp = Blueprint('journals', __name__)
+
+REVERSAL_PREFIX = 'REV:'
+STATUSES = ('draft', 'submitted', 'approved', 'posted')
+# Entries that follow the review workflow (system entries are posted directly)
+EDITABLE_SOURCES = ('manual', 'import')
 
 
 def _optional_int(value):
@@ -32,92 +54,17 @@ def _amount(value):
     return Decimal(str(value))
 
 
-@journals_bp.route('', methods=['GET'])
-@check_permission('journal_read')
-def get_journal_entries():
-    """Get list of journal entries with pagination and filtering"""
-    page = request.args.get('page', 1, type=int)
-    per_page = request.args.get('per_page', 20, type=int)
-    start_date = request.args.get('start_date')
-    end_date = request.args.get('end_date')
-    entry_type = request.args.get('entry_type')
-    is_posted = request.args.get('is_posted')
-    
-    query = JournalEntry.query.options(joinedload(JournalEntry.lines))
-    
-    if start_date:
-        query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
-    if end_date:
-        query = query.filter(JournalEntry.entry_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
-    if entry_type:
-        query = query.filter(JournalEntry.entry_type == entry_type)
-    if is_posted is not None:
-        posted_bool = is_posted.lower() == 'true'
-        query = query.filter(JournalEntry.is_posted == posted_bool)
-    
-    entries = query.order_by(JournalEntry.entry_date.desc(), JournalEntry.entry_number.desc()).paginate(
-        page=page, per_page=per_page, error_out=False
-    )
-    
-    # Reversal links of the whole page in one query (reference_number = 'REV:<number>')
-    reversal_refs = [f"REV:{entry.entry_number}" for entry in entries.items]
-    reversals = {
-        reversal.reference_number: reversal
-        for reversal in JournalEntry.query.filter(JournalEntry.reference_number.in_(reversal_refs or ['']))
-    }
-
-    entries_data = []
-    for entry in entries.items:
-        lines_data = []
-        for line in entry.lines:
-            lines_data.append({
-                'id': line.id,
-                'account_id': line.account_id,
-                'account_name': line.account.name,
-                'cost_center_id': line.cost_center_id,
-                'cost_center_name': line.cost_center.name if line.cost_center else None,
-                'project_id': line.project_id,
-                'project_name': line.project.name if line.project else None,
-                'description': line.description,
-                'debit_amount': float(line.debit_amount),
-                'credit_amount': float(line.credit_amount),
-                'line_number': line.line_number
-            })
-        
-        entries_data.append({
-            'id': entry.id,
-            'entry_number': entry.entry_number,
-            'entry_date': entry.entry_date.isoformat(),
-            'description': entry.description,
-            'entry_type': entry.entry_type.value,
-            'reference_number': entry.reference_number,
-            'total_debit': float(entry.total_debit),
-            'total_credit': float(entry.total_credit),
-            'currency_code': entry.currency.code,
-            'exchange_rate': float(entry.exchange_rate),
-            'is_posted': entry.is_posted,
-            'created_by_name': f"{entry.created_by_user.first_name} {entry.created_by_user.last_name}",
-            'created_at': entry.created_at.isoformat(),
-            'posted_at': entry.posted_at.isoformat() if entry.posted_at else None,
-            'is_reversal': bool(entry.reference_number and entry.reference_number.startswith('REV:')),
-            'reversed_by': ({'id': reversals[f"REV:{entry.entry_number}"].id,
-                             'entry_number': reversals[f"REV:{entry.entry_number}"].entry_number}
-                            if f"REV:{entry.entry_number}" in reversals else None),
-            'lines': lines_data
-        })
-    
-    return jsonify({
-        'entries': entries_data,
-        'total': entries.total,
-        'pages': entries.pages,
-        'current_page': page
-    })
-
-REVERSAL_PREFIX = 'REV:'
-
-
 def _error(message, status=400):
     return {'message': message}, status
+
+
+def _user_name(user):
+    return f"{user.first_name} {user.last_name}" if user else None
+
+
+def _line_dimension_fields():
+    """Line dimensions besides cost center and project (G14)."""
+    return list(dimension_rules.DIMENSIONS)
 
 
 def _validate_entry_payload(data):
@@ -145,13 +92,13 @@ def _validate_entry_payload(data):
     if reference_number and str(reference_number).startswith(REVERSAL_PREFIX):
         return None, _error(f"reference_number cannot start with '{REVERSAL_PREFIX}' (reserved for reversals)")
 
-    # Currency: default to the base currency, never to a hardcoded id
+    # Currency: default to the base currency of the organization settings
     try:
         currency_id = _optional_int(data.get('currency_id'))
     except (TypeError, ValueError):
         return None, _error('currency_id must be a numeric id')
     if currency_id is None:
-        currency = Currency.query.filter_by(is_base_currency=True).first()
+        currency = posting.base_currency()
         if not currency:
             return None, _error('No base currency configured')
     else:
@@ -159,14 +106,20 @@ def _validate_entry_payload(data):
         if not currency or not currency.is_active:
             return None, _error(f'Currency {currency_id} not found or inactive')
 
-    try:
-        exchange_rate = Decimal(str(data.get('exchange_rate', 1)))
-    except (InvalidOperation, ValueError):
-        return None, _error('Invalid exchange_rate')
-    if currency.is_base_currency:
+    if posting.is_base(currency):
         exchange_rate = Decimal('1')
-    elif exchange_rate <= 0:
-        return None, _error('exchange_rate must be greater than zero')
+    elif data.get('exchange_rate') in (None, ''):
+        exchange_rate = posting.rate_for(currency, entry_date)
+        if exchange_rate is None:
+            return None, _error(f'No exchange rate for {currency.code} on or before {entry_date.isoformat()}; '
+                                'enter one or add it to the exchange rates')
+    else:
+        try:
+            exchange_rate = Decimal(str(data.get('exchange_rate')))
+        except (InvalidOperation, ValueError):
+            return None, _error('Invalid exchange_rate')
+        if exchange_rate <= 0:
+            return None, _error('exchange_rate must be greater than zero')
 
     validated_lines = []
     for index, line_data in enumerate(data['lines'], start=1):
@@ -177,18 +130,29 @@ def _validate_entry_payload(data):
             account_id = _optional_int(line_data.get('account_id'))
             cost_center_id = _optional_int(line_data.get('cost_center_id'))
             project_id = _optional_int(line_data.get('project_id'))
+            dimensions = {name: _optional_int(line_data.get(name)) for name in _line_dimension_fields()}
         except (TypeError, ValueError):
-            return None, _error(f'Line {index}: account, cost center and project must be numeric ids')
+            return None, _error(f'Line {index}: account, cost center, project and other dimensions '
+                                'must be numeric ids')
 
         if account_id is None:
             return None, _error(f'Line {index}: account_id is required')
         account = db.session.get(Account, account_id)
         if not account or not account.is_active:
             return None, _error(f'Line {index}: account {account_id} not found or inactive')
+        if not account.is_postable:
+            return None, _error(f'Line {index}: {account.code} {account.name} is a header account; '
+                                'post to one of its sub-accounts')
         if cost_center_id is not None and not db.session.get(CostCenter, cost_center_id):
             return None, _error(f'Line {index}: cost center {cost_center_id} not found')
         if project_id is not None and not db.session.get(Project, project_id):
             return None, _error(f'Line {index}: project {project_id} not found')
+        try:
+            resolved = dimension_rules.resolve(account, entry_date, project_id=project_id, **dimensions)
+        except dimension_rules.DimensionError as error:
+            return None, _error(f'Line {index}: {error}')
+        project_id = resolved.pop('project_id')
+        dimensions = resolved
 
         try:
             debit = _amount(line_data.get('debit_amount'))
@@ -211,6 +175,7 @@ def _validate_entry_payload(data):
             'debit_amount': debit,
             'credit_amount': credit,
             'line_number': index,
+            **dimensions,
         })
 
     total_debit = sum((line['debit_amount'] for line in validated_lines), Decimal('0'))
@@ -220,6 +185,11 @@ def _validate_entry_payload(data):
         return None, _error('Total debits must equal total credits')
     if total_debit == 0:
         return None, _error('Journal entry cannot have zero amounts')
+
+    try:
+        posting.apply_base_amounts(validated_lines, exchange_rate)
+    except PostingError as error:
+        return None, _error(error.message, error.status)
 
     return {
         'entry_date': entry_date,
@@ -233,29 +203,53 @@ def _validate_entry_payload(data):
     }, None
 
 
-def _serialize_entry(entry, message=None):
-    reversal = _find_reversal(entry)
+def _reversal_map(entries):
+    refs = [f"{REVERSAL_PREFIX}{entry.entry_number}" for entry in entries]
+    if not refs:
+        return {}
+    return {r.reference_number: r for r in JournalEntry.query.filter(JournalEntry.reference_number.in_(refs))}
+
+
+def _serialize_entry(entry, message=None, reversals=None):
+    if reversals is None:
+        reversals = _reversal_map([entry])
+    reversal = reversals.get(f"{REVERSAL_PREFIX}{entry.entry_number}")
+    dimensions = _line_dimension_fields()
+    lines = sorted(entry.lines, key=lambda l: l.line_number)
     body = {
         'id': entry.id,
         'entry_number': entry.entry_number,
         'entry_date': entry.entry_date.isoformat(),
         'description': entry.description,
         'entry_type': entry.entry_type.value,
+        'source': entry.source,
+        'status': entry.status,
         'reference_number': entry.reference_number,
         'total_debit': float(entry.total_debit),
         'total_credit': float(entry.total_credit),
+        'base_total': float(sum((posting.money(l.base_debit) for l in lines), Decimal('0'))),
+        'base_currency_code': posting.base_currency_code(),
         'currency_id': entry.currency_id,
         'currency_code': entry.currency.code,
         'exchange_rate': float(entry.exchange_rate),
         'is_posted': entry.is_posted,
-        'posted_at': entry.posted_at.isoformat() if entry.posted_at else None,
-        'created_by_name': f"{entry.created_by_user.first_name} {entry.created_by_user.last_name}",
+        'requires_approval': posting.requires_approval(entry) if not entry.is_posted else None,
+        'created_by': entry.created_by,
+        'created_by_name': _user_name(entry.created_by_user),
         'created_at': entry.created_at.isoformat(),
+        'submitted_by_name': _user_name(entry.submitter),
+        'submitted_at': entry.submitted_at.isoformat() if entry.submitted_at else None,
+        'approved_by_name': _user_name(entry.approver),
+        'approved_at': entry.approved_at.isoformat() if entry.approved_at else None,
+        'posted_by_name': _user_name(entry.poster),
+        'posted_at': entry.posted_at.isoformat() if entry.posted_at else None,
+        'review_notes': entry.review_notes,
         'is_reversal': bool(entry.reference_number and entry.reference_number.startswith(REVERSAL_PREFIX)),
         'reversed_by': {'id': reversal.id, 'entry_number': reversal.entry_number} if reversal else None,
         'lines': [{
             'id': line.id,
             'account_id': line.account_id,
+            'account_code': line.account.code,
             'account_name': line.account.name,
             'cost_center_id': line.cost_center_id,
             'cost_center_name': line.cost_center.name if line.cost_center else None,
@@ -264,21 +258,15 @@ def _serialize_entry(entry, message=None):
             'description': line.description,
             'debit_amount': float(line.debit_amount),
             'credit_amount': float(line.credit_amount),
+            'base_debit': float(line.base_debit or 0),
+            'base_credit': float(line.base_credit or 0),
             'line_number': line.line_number,
-        } for line in sorted(entry.lines, key=lambda l: l.line_number)],
+            **{name: getattr(line, name) for name in dimensions},
+        } for line in lines],
     }
     if message:
         body['message'] = message
     return body
-
-
-def _find_reversal(entry):
-    """The entry that reverses `entry`, if any.
-
-    The link is stored as reference_number = 'REV:<entry_number>' (no schema
-    change needed; a reversal_of_id column can replace this once migrations exist).
-    """
-    return JournalEntry.query.filter_by(reference_number=f"{REVERSAL_PREFIX}{entry.entry_number}").first()
 
 
 def _entry_audit_values(entry, lines_count=None):
@@ -287,15 +275,65 @@ def _entry_audit_values(entry, lines_count=None):
         'entry_date': entry.entry_date.isoformat(),
         'description': entry.description,
         'total_debit': str(entry.total_debit),
+        'status': entry.status,
         'is_posted': entry.is_posted,
         'lines_count': lines_count if lines_count is not None else len(entry.lines),
     }
 
 
+def _posting_error(error):
+    return jsonify({'message': error.message}), error.status
+
+
+@journals_bp.route('', methods=['GET'])
+@check_permission('journal_read')
+def get_journal_entries():
+    """List journal entries with pagination and filters (dates, type, status, is_posted)."""
+    page = request.args.get('page', 1, type=int)
+    per_page = min(request.args.get('per_page', 20, type=int), 200)
+    start_date = request.args.get('start_date')
+    end_date = request.args.get('end_date')
+    entry_type = request.args.get('entry_type')
+    is_posted = request.args.get('is_posted')
+    status = request.args.get('status')
+
+    query = JournalEntry.query.options(joinedload(JournalEntry.lines))
+    try:
+        if start_date:
+            query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
+        if end_date:
+            query = query.filter(JournalEntry.entry_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
+    except ValueError:
+        return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
+    if entry_type:
+        try:
+            query = query.filter(JournalEntry.entry_type == JournalEntryType(entry_type))
+        except ValueError:
+            return jsonify({'message': f'Unknown entry_type {entry_type}'}), 400
+    if is_posted is not None:
+        query = query.filter(JournalEntry.is_posted == (is_posted.lower() == 'true'))
+    if status:
+        if status not in STATUSES:
+            return jsonify({'message': f"status must be one of {', '.join(STATUSES)}"}), 400
+        query = query.filter(JournalEntry.status == status)
+
+    entries = query.order_by(JournalEntry.entry_date.desc(), JournalEntry.entry_number.desc()).paginate(
+        page=page, per_page=per_page, error_out=False
+    )
+    reversals = _reversal_map(entries.items)
+
+    return jsonify({
+        'entries': [_serialize_entry(entry, reversals=reversals) for entry in entries.items],
+        'total': entries.total,
+        'pages': entries.pages,
+        'current_page': page
+    })
+
+
 @journals_bp.route('', methods=['POST'])
 @check_permission('journal_create')
 def create_journal_entry():
-    """Create a new (draft, unposted) journal entry"""
+    """Create a new draft journal entry"""
     values, error = _validate_entry_payload(request.get_json(silent=True) or {})
     if error:
         return jsonify(error[0]), error[1]
@@ -306,6 +344,8 @@ def create_journal_entry():
             entry_date=values['entry_date'],
             description=values['description'],
             entry_type=JournalEntryType.MANUAL,
+            source='manual',
+            status=posting.STATUS_DRAFT,
             reference_number=values['reference_number'],
             total_debit=values['total_debit'],
             total_credit=values['total_credit'],
@@ -339,15 +379,25 @@ def get_journal_entry(entry_id):
     return jsonify(_serialize_entry(JournalEntry.query.get_or_404(entry_id)))
 
 
+def _require_draft(entry, action):
+    if entry.is_posted:
+        return jsonify({'message': f'Posted journal entries cannot be {action}. Reverse the entry instead.'}), 400
+    if entry.entry_type != JournalEntryType.MANUAL or entry.source not in EDITABLE_SOURCES:
+        return jsonify({'message': f'Automated journal entries cannot be {action}'}), 400
+    if entry.status != posting.STATUS_DRAFT:
+        return jsonify({'message': f'Only draft entries can be {action}; this entry is {entry.status}. '
+                                   'Reject it back to draft first.'}), 409
+    return None
+
+
 @journals_bp.route('/<int:entry_id>', methods=['PUT'])
 @check_permission('journal_update')
 def update_journal_entry(entry_id):
-    """Replace a draft (unposted) entry. Posted entries are immutable: reverse them instead."""
+    """Replace a draft entry."""
     entry = JournalEntry.query.get_or_404(entry_id)
-    if entry.is_posted:
-        return jsonify({'message': 'Posted journal entries cannot be modified. Reverse the entry instead.'}), 400
-    if entry.entry_type != JournalEntryType.MANUAL:
-        return jsonify({'message': 'Automated journal entries cannot be modified'}), 400
+    refused = _require_draft(entry, 'modified')
+    if refused:
+        return refused
 
     values, error = _validate_entry_payload(request.get_json(silent=True) or {})
     if error:
@@ -375,31 +425,91 @@ def update_journal_entry(entry_id):
     return jsonify(_serialize_entry(entry, 'Journal entry updated successfully'))
 
 
+@journals_bp.route('/<int:entry_id>/submit', methods=['POST'])
+@check_permission('journal_create')
+def submit_journal_entry(entry_id):
+    """Send a draft for review."""
+    entry = JournalEntry.query.get_or_404(entry_id)
+    refused = _require_draft(entry, 'submitted')
+    if refused:
+        return refused
+    entry.status = posting.STATUS_SUBMITTED
+    entry.submitted_by = g.current_user.id
+    entry.submitted_at = datetime.utcnow()
+    log_audit_trail('journal_entries', entry.id, 'SUBMIT', old_values={'status': 'draft'},
+                    new_values={'status': entry.status}, commit=False)
+    db.session.commit()
+    return jsonify(_serialize_entry(entry, 'Journal entry submitted for review'))
+
+
+@journals_bp.route('/<int:entry_id>/approve', methods=['POST'])
+@check_permission('journal_approve')
+def approve_journal_entry(entry_id):
+    entry = JournalEntry.query.get_or_404(entry_id)
+    if entry.status != posting.STATUS_SUBMITTED:
+        return jsonify({'message': f'Only submitted entries can be approved; this entry is {entry.status}'}), 409
+    try:
+        posting.check_reviewer(entry, g.current_user, 'approve')
+    except PostingError as error:
+        return _posting_error(error)
+    data = request.get_json(silent=True) or {}
+    entry.status = posting.STATUS_APPROVED
+    entry.approved_by = g.current_user.id
+    entry.approved_at = datetime.utcnow()
+    if data.get('notes'):
+        entry.review_notes = data['notes']
+    log_audit_trail('journal_entries', entry.id, 'APPROVE', old_values={'status': 'submitted'},
+                    new_values={'status': entry.status}, commit=False)
+    db.session.commit()
+    return jsonify(_serialize_entry(entry, 'Journal entry approved'))
+
+
+@journals_bp.route('/<int:entry_id>/reject', methods=['POST'])
+@check_permission('journal_approve')
+def reject_journal_entry(entry_id):
+    """Return a submitted or approved entry to draft with the reviewer's reason."""
+    entry = JournalEntry.query.get_or_404(entry_id)
+    if entry.status not in (posting.STATUS_SUBMITTED, posting.STATUS_APPROVED):
+        return jsonify({'message': f'Only submitted or approved entries can be rejected; this entry is {entry.status}'}), 409
+    reason = ((request.get_json(silent=True) or {}).get('reason') or '').strip()
+    if not reason:
+        return jsonify({'message': 'A reason is required to reject an entry'}), 400
+    try:
+        posting.check_reviewer(entry, g.current_user, 'review')
+    except PostingError as error:
+        return _posting_error(error)
+    old_status = entry.status
+    entry.status = posting.STATUS_DRAFT
+    entry.review_notes = reason
+    entry.approved_by = None
+    entry.approved_at = None
+    log_audit_trail('journal_entries', entry.id, 'REJECT', old_values={'status': old_status},
+                    new_values={'status': entry.status, 'reason': reason}, commit=False)
+    db.session.commit()
+    return jsonify(_serialize_entry(entry, 'Journal entry returned to draft'))
+
+
 @journals_bp.route('/<int:entry_id>/post', methods=['POST'])
 @check_permission('journal_post')
 def post_journal_entry(entry_id):
-    """Post a journal entry to make it final"""
+    """Post a submitted (or, above the threshold, approved) entry."""
     entry = JournalEntry.query.get_or_404(entry_id)
-
-    if entry.is_posted:
-        return jsonify({'message': 'Journal entry already posted'}), 400
-
-    # Defence in depth: never post an unbalanced entry (e.g. imported or edited in the DB)
-    lines_debit = sum((line.debit_amount or 0 for line in entry.lines), Decimal('0'))
-    lines_credit = sum((line.credit_amount or 0 for line in entry.lines), Decimal('0'))
-    if len(entry.lines) < 2 or lines_debit != lines_credit or lines_debit == 0:
-        return jsonify({'message': 'Cannot post: entry lines are not balanced'}), 400
-
-    entry.is_posted = True
-    entry.posted_at = datetime.utcnow()
-
-    log_audit_trail('journal_entries', entry.id, 'POST',
-                    old_values={'is_posted': False},
-                    new_values={'is_posted': True, 'posted_at': entry.posted_at.isoformat()},
-                    commit=False)
+    try:
+        attachment_service.require('journal_entry', entry.id, posting.entry_base_total(entry))
+        warnings = budget_control.check_spending(_budget_items(entry))
+        posting.post_entry(entry, g.current_user)
+    except PostingError as error:
+        db.session.rollback()
+        return _posting_error(error)
     db.session.commit()
+    return jsonify({'message': 'Journal entry posted successfully', 'entry': _serialize_entry(entry),
+                    'budget_warnings': warnings})
 
-    return jsonify({'message': 'Journal entry posted successfully'})
+
+def _budget_items(entry):
+    """(budget_line_id, base amount) of the lines tagged with a budget line."""
+    return [(line.budget_line_id, posting.money(line.base_debit) - posting.money(line.base_credit))
+            for line in entry.lines if line.budget_line_id is not None]
 
 
 @journals_bp.route('/<int:entry_id>/reverse', methods=['POST'])
@@ -407,7 +517,8 @@ def post_journal_entry(entry_id):
 def reverse_journal_entry(entry_id):
     """Reverse a posted entry with a new posted entry that swaps debits and credits.
 
-    The original entry stays untouched, so the audit trail shows both.
+    The original entry stays untouched, so the audit trail shows both. The
+    reversal date must be in an open period.
     """
     entry = JournalEntry.query.get_or_404(entry_id)
     data = request.get_json(silent=True) or {}
@@ -416,7 +527,9 @@ def reverse_journal_entry(entry_id):
         return jsonify({'message': 'Only posted entries can be reversed. Edit or delete the draft instead.'}), 400
     if entry.reference_number and entry.reference_number.startswith(REVERSAL_PREFIX):
         return jsonify({'message': 'A reversal entry cannot itself be reversed'}), 400
-    existing = _find_reversal(entry)
+    if entry.source == 'closing':
+        return jsonify({'message': 'A year-end closing entry cannot be reversed here'}), 400
+    existing = _reversal_map([entry]).get(f"{REVERSAL_PREFIX}{entry.entry_number}")
     if existing:
         return jsonify({'message': f'Entry already reversed by {existing.entry_number}'}), 400
 
@@ -432,47 +545,34 @@ def reverse_journal_entry(entry_id):
     if not reason:
         return jsonify({'message': 'A reason is required to reverse an entry'}), 400
 
-    def build(number):
-        now = datetime.utcnow()
-        reversal = JournalEntry(
-            entry_number=number,
-            entry_date=reversal_date,
-            description=f"Reversal of {entry.entry_number}: {reason}",
-            entry_type=JournalEntryType.MANUAL,
-            reference_number=f"{REVERSAL_PREFIX}{entry.entry_number}",
-            total_debit=entry.total_credit,
-            total_credit=entry.total_debit,
-            currency_id=entry.currency_id,
-            exchange_rate=entry.exchange_rate,
-            created_by=g.current_user.id,
-            is_posted=True,
-            posted_at=now,
-        )
-        db.session.add(reversal)
-        db.session.flush()
-        for line in sorted(entry.lines, key=lambda l: l.line_number):
-            db.session.add(JournalEntryLine(
-                journal_entry_id=reversal.id,
-                account_id=line.account_id,
-                cost_center_id=line.cost_center_id,
-                project_id=line.project_id,
-                description=f"Reversal: {line.description}" if line.description else 'Reversal',
-                debit_amount=line.credit_amount,
-                credit_amount=line.debit_amount,
-                line_number=line.line_number,
-            ))
-        db.session.flush()
-        log_audit_trail('journal_entries', entry.id, 'REVERSED',
-                        new_values={'reversal_entry_number': number, 'reason': reason,
-                                    'reversal_date': reversal_date.isoformat()}, commit=False)
-        log_audit_trail('journal_entries', reversal.id, 'INSERT',
-                        new_values=_entry_audit_values(reversal, len(entry.lines)), commit=False)
-        return reversal
+    lines = [{
+        'account_id': line.account_id,
+        'cost_center_id': line.cost_center_id,
+        'project_id': line.project_id,
+        'description': f"Reversal: {line.description}" if line.description else 'Reversal',
+        'debit_amount': line.credit_amount,
+        'credit_amount': line.debit_amount,
+        # Same base amounts as the original, so the reversal cancels it exactly
+        'base_debit': line.base_credit,
+        'base_credit': line.base_debit,
+        **{name: getattr(line, name) for name in _line_dimension_fields()},
+    } for line in sorted(entry.lines, key=lambda l: l.line_number)]
 
     try:
-        reversal = save_with_unique_number(
-            build, JournalEntry.entry_number, f"JE{reversal_date.strftime('%Y%m')}", 4)
+        reversal = posting.create_system_entry(
+            reversal_date, f"Reversal of {entry.entry_number}: {reason}", lines, g.current_user,
+            source='reversal', reference_number=f"{REVERSAL_PREFIX}{entry.entry_number}",
+            currency=entry.currency, exchange_rate=entry.exchange_rate, commit=False)
+    except PostingError as error:
+        db.session.rollback()
+        return _posting_error(error)
+    log_audit_trail('journal_entries', entry.id, 'REVERSED',
+                    new_values={'reversal_entry_number': reversal.entry_number, 'reason': reason,
+                                'reversal_date': reversal_date.isoformat()}, commit=False)
+    try:
+        db.session.commit()
     except IntegrityError:
+        db.session.rollback()
         return jsonify({'message': 'Could not create reversal entry. Please retry.'}), 409
 
     return jsonify(_serialize_entry(reversal, f'Journal entry {entry.entry_number} reversed successfully')), 201
@@ -490,14 +590,13 @@ def unpost_journal_entry(entry_id):
 @journals_bp.route('/<int:entry_id>', methods=['DELETE'])
 @check_permission('journal_delete')
 def delete_journal_entry(entry_id):
-    """Delete a journal entry (only if not posted)"""
+    """Delete a draft entry"""
     entry = JournalEntry.query.get_or_404(entry_id)
+    refused = _require_draft(entry, 'deleted')
+    if refused:
+        return refused
 
-    if entry.is_posted:
-        return jsonify({'message': 'Cannot delete posted journal entry'}), 400
-
-    old_values = _entry_audit_values(entry)
-    log_audit_trail('journal_entries', entry_id, 'DELETE', old_values=old_values, commit=False)
+    log_audit_trail('journal_entries', entry_id, 'DELETE', old_values=_entry_audit_values(entry), commit=False)
     db.session.delete(entry)  # lines are removed by the delete-orphan cascade
     db.session.commit()
 

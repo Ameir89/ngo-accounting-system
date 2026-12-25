@@ -61,13 +61,14 @@ export const useDeleteSupplier = () =>
   );
 
 // ===== GRANTS HOOKS =====
-export const useGrants = (params = {}) => {
+export const useGrants = (params = {}, options = {}) => {
   return useQuery({
     queryKey: ["grants", "list", params],
     queryFn: () => apiService.grants.getAll(params),
     select: (data) => data.data,
     keepPreviousData: true,
     ...defaultQueryOptions,
+    ...options,
   });
 };
 
@@ -201,12 +202,13 @@ export const useCurrencies = (params = {}, options = {}) => {
 };
 
 // ===== COST CENTERS HOOKS =====
-export const useCostCenters = (params = {}) => {
+export const useCostCenters = (params = {}, options = {}) => {
   return useQuery({
     queryKey: ["cost-centers", params],
     queryFn: () => apiService.costCenters.getAll(params),
     select: (data) => data.data,
     staleTime: 10 * 60 * 1000,
+    ...options,
   });
 };
 

@@ -12,6 +12,7 @@ import {
   FileText,
   HelpCircle,
   Home,
+  Landmark,
   Layers,
   Search,
   Settings,
@@ -99,6 +100,14 @@ const NavigationItem = memo(({ item, sectionColor, onItemClick }) => {
 
 NavigationItem.displayName = "NavigationItem";
 
+// An item needs its permission, or any of anyPermission when given.
+const isAllowed = (item, hasPermission) => {
+  if (item.permission && !hasPermission(item.permission)) return false;
+  if (item.anyPermission && !item.anyPermission.some((p) => hasPermission(p)))
+    return false;
+  return true;
+};
+
 // Memoized Navigation Section
 const NavigationSection = memo(
   ({ section, expandedSections, toggleSection, onItemClick }) => {
@@ -109,9 +118,7 @@ const NavigationSection = memo(
     // permissions anyway; this only keeps the menu honest.
     const visibleItems = useMemo(
       () =>
-        (section.items || []).filter(
-          (item) => !item.permission || hasPermission(item.permission)
-        ),
+        (section.items || []).filter((item) => isAllowed(item, hasPermission)),
       [section.items, hasPermission]
     );
 
@@ -429,6 +436,14 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             badge: "Hot",
           },
           {
+            name: t("Treasury"),
+            href: "/treasury",
+            icon: Landmark,
+            anyPermission: ["bank_account_read", "voucher_read", "advance_read"],
+            description: "Bank accounts, vouchers, reconciliation, advances",
+            badge: null,
+          },
+          {
             name: t("suppliers"),
             href: "/suppliers",
             icon: Users,
@@ -521,7 +536,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
       navigationSections.forEach((section) => {
         section.items.forEach((item) => {
           const query = searchQuery.toLowerCase();
-          const allowed = !item.permission || hasPermission(item.permission);
+          const allowed = isAllowed(item, hasPermission);
           if (
             allowed &&
             (item.name.toLowerCase().includes(query) ||

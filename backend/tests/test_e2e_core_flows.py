@@ -41,8 +41,16 @@ def test_journal_lifecycle_from_draft_to_reversal(client, login):
     _ok(client.put(f"{API}/journal-entries/{entry['id']}", headers=accountant, json={
         'entry_date': IN_PERIOD, 'description': 'Field trip (corrected)', 'lines': lines}))
 
-    # Financial manager posts; the entry is then immutable
-    _ok(client.post(f"{API}/journal-entries/{entry['id']}/post", headers=manager))
+    # The clerk submits; a submitted entry is frozen until it is reviewed
+    _ok(client.post(f"{API}/journal-entries/{entry['id']}/submit", headers=clerk))
+    assert client.put(f"{API}/journal-entries/{entry['id']}", headers=accountant, json={
+        'entry_date': IN_PERIOD, 'description': 'x', 'lines': lines}).status_code == 409
+    assert client.post(f"{API}/journal-entries/{entry['id']}/approve", headers=clerk).status_code == 403
+
+    # Financial manager approves and posts; the entry is then immutable
+    _ok(client.post(f"{API}/journal-entries/{entry['id']}/approve", headers=manager))
+    posted = _ok(client.post(f"{API}/journal-entries/{entry['id']}/post", headers=manager))['entry']
+    assert posted['status'] == 'posted' and posted['posted_by_name'] == 'Manager Test'
     assert client.put(f"{API}/journal-entries/{entry['id']}", headers=manager, json={
         'entry_date': IN_PERIOD, 'description': 'x', 'lines': lines}).status_code in (400, 409)
 
@@ -61,7 +69,7 @@ def test_journal_lifecycle_from_draft_to_reversal(client, login):
     logs = _ok(client.get(f'{API}/audit/logs?per_page=100', headers=auditor))
     assert logs  # endpoint works for the auditor
     actions = {log.action for log in AuditLog.query.filter_by(table_name='journal_entries')}
-    assert {'INSERT', 'UPDATE', 'POST'} <= actions
+    assert {'INSERT', 'UPDATE', 'SUBMIT', 'APPROVE', 'POST'} <= actions
 
 
 def test_budget_to_actuals_flow(client, login):
@@ -84,12 +92,14 @@ def test_budget_to_actuals_flow(client, login):
         'title': 'Water grant', 'donor_id': donor['id'], 'project_id': project['id'], 'amount': 5000,
         'currency_id': 1, **PERIOD}), 201)
 
-    # Spending: the accountant prepares, the manager posts
+    # Spending: the accountant prepares, the manager approves and posts
     entry = _ok(client.post(f'{API}/journal-entries', headers=accountant, json={
         'entry_date': IN_PERIOD, 'description': 'Pipes', 'lines': [
             {'account_id': expense, 'debit_amount': 1250, 'credit_amount': 0, 'project_id': project['id']},
             {'account_id': bank, 'debit_amount': 0, 'credit_amount': 1250, 'project_id': project['id']},
         ]}), 201)
+    _ok(client.post(f"{API}/journal-entries/{entry['id']}/submit", headers=accountant))
+    _ok(client.post(f"{API}/journal-entries/{entry['id']}/approve", headers=manager))
     _ok(client.post(f"{API}/journal-entries/{entry['id']}/post", headers=manager))
 
     # The same actual everywhere

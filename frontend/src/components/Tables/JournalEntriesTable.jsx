@@ -1,20 +1,54 @@
 // frontend/src/components/Tables/JournalEntriesTable.jsx
-import { CheckCircle, Edit, Eye, RotateCcw, Trash2, XCircle } from "lucide-react";
+import {
+  CheckCircle,
+  Edit,
+  Eye,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import LoadingSpinner from "../UI/LoadingSpinner";
 import { useLanguage } from "../../contexts/LanguageContext";
+import {
+  STATUS_BADGES,
+  STATUS_LABELS,
+  entryStatus,
+} from "../../utils/journalWorkflow";
+
+export const JournalStatusBadge = ({ entry }) => {
+  const { t } = useLanguage();
+  const status = entryStatus(entry);
+  return (
+    <span className={`badge ${STATUS_BADGES[status] || "badge-gray"} w-fit`}>
+      {t(status, STATUS_LABELS[status] || status)}
+    </span>
+  );
+};
+
+// Icon buttons per workflow action, in display order.
+const ACTION_BUTTONS = [
+  { key: "edit", title: "Edit Draft", icon: Edit, color: "text-indigo-600 hover:text-indigo-900 dark:text-indigo-400" },
+  { key: "submit", title: "Submit for Approval", icon: Send, color: "text-blue-600 hover:text-blue-900 dark:text-blue-400" },
+  { key: "approve", title: "Approve", icon: ShieldCheck, color: "text-teal-600 hover:text-teal-900 dark:text-teal-400" },
+  { key: "post", title: "Post Entry", icon: CheckCircle, color: "text-green-600 hover:text-green-900 dark:text-green-400" },
+  { key: "reject", title: "Reject (back to draft)", icon: Undo2, color: "text-yellow-600 hover:text-yellow-900 dark:text-yellow-400" },
+  { key: "delete", title: "Delete Draft", icon: Trash2, color: "text-red-600 hover:text-red-900 dark:text-red-400" },
+  { key: "reverse", title: "Reverse Entry", icon: RotateCcw, color: "text-orange-600 hover:text-orange-900 dark:text-orange-400" },
+];
 
 /**
- * Journal entries list. Action callbacks are optional: pass only those the
- * user is allowed to perform. Drafts can be edited, posted and deleted;
- * posted entries can only be reversed (and not if they are a reversal).
+ * Journal entries list.
+ * getActions(entry) returns the workflow actions the user may perform
+ * ({ edit, delete, submit, approve, reject, post, reverse } booleans);
+ * onAction(actionKey, entry) runs one.
  */
 const JournalEntriesTable = ({
   entries = [],
   onView,
-  onEdit,
-  onDelete,
-  onPost,
-  onReverse,
+  getActions = () => ({}),
+  onAction,
   busy = false,
   loading = false,
 }) => {
@@ -23,9 +57,6 @@ const JournalEntriesTable = ({
   if (loading) {
     return <LoadingSpinner size="md" message={t("loading")} />;
   }
-
-  const isReversal = (entry) =>
-    entry.is_reversal ?? String(entry.reference_number || "").startsWith("REV:");
 
   return (
     <div className="overflow-x-auto">
@@ -45,7 +76,7 @@ const JournalEntriesTable = ({
         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
           {entries.length > 0 ? (
             entries.map((entry) => {
-              const StatusIcon = entry.is_posted ? CheckCircle : XCircle;
+              const actions = onAction ? getActions(entry) : {};
               return (
                 <tr
                   key={entry.id}
@@ -63,22 +94,23 @@ const JournalEntriesTable = ({
                         {entry.description}
                       </span>
                     </div>
+                    {entryStatus(entry) === "draft" && entry.review_notes && (
+                      <div
+                        className="max-w-xs truncate text-xs text-red-600 dark:text-red-400"
+                        title={entry.review_notes}
+                      >
+                        Returned: {entry.review_notes}
+                      </div>
+                    )}
                   </td>
                   <td className="table-cell text-gray-500 dark:text-gray-400">
                     {entry.reference_number || "-"}
                   </td>
                   <td className="table-cell font-medium text-gray-900 dark:text-white">
-                    {formatCurrency(entry.total_debit)}
+                    {formatCurrency(entry.total_debit, entry.currency_code || undefined)}
                   </td>
                   <td className="table-cell">
-                    <span
-                      className={`badge ${
-                        entry.is_posted ? "badge-success" : "badge-warning"
-                      } flex items-center w-fit`}
-                    >
-                      <StatusIcon className="h-3 w-3 mr-1" />
-                      {entry.is_posted ? t("posted") : t("draft")}
-                    </span>
+                    <JournalStatusBadge entry={entry} />
                   </td>
                   <td className="table-cell text-gray-500 dark:text-gray-400">
                     {entry.created_by_name || "System"}
@@ -94,53 +126,18 @@ const JournalEntriesTable = ({
                           <Eye className="h-4 w-4" />
                         </button>
                       )}
-
-                      {!entry.is_posted && (
-                        <>
-                          {onEdit && entry.entry_type === "manual" && (
-                            <button
-                              onClick={() => onEdit(entry)}
-                              className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
-                              title="Edit Entry"
-                              disabled={busy}
-                            >
-                              <Edit className="h-4 w-4" />
-                            </button>
-                          )}
-
-                          {onPost && (
-                            <button
-                              onClick={() => onPost(entry)}
-                              className="text-green-600 hover:text-green-900 dark:text-green-400"
-                              title="Post Entry"
-                              disabled={busy}
-                            >
-                              <CheckCircle className="h-4 w-4" />
-                            </button>
-                          )}
-
-                          {onDelete && (
-                            <button
-                              onClick={() => onDelete(entry)}
-                              className="text-red-600 hover:text-red-900 dark:text-red-400"
-                              title="Delete Entry"
-                              disabled={busy}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </>
-                      )}
-
-                      {entry.is_posted && onReverse && !isReversal(entry) && (
-                        <button
-                          onClick={() => onReverse(entry)}
-                          className="text-orange-600 hover:text-orange-900 dark:text-orange-400"
-                          title="Reverse Entry"
-                          disabled={busy}
-                        >
-                          <RotateCcw className="h-4 w-4" />
-                        </button>
+                      {ACTION_BUTTONS.filter(({ key }) => actions[key]).map(
+                        ({ key, title, icon: Icon, color }) => (
+                          <button
+                            key={key}
+                            onClick={() => onAction(key, entry)}
+                            className={color}
+                            title={title}
+                            disabled={busy}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </button>
+                        )
                       )}
                     </div>
                   </td>

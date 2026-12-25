@@ -13,6 +13,8 @@ from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import project_actual, budget_actual
 from utils.query_params import parse_bool
+from utils import account_rules
+from services.posting_service import base_currency_code
 
 reports_bp = Blueprint('reports', __name__)
 validator = RequestValidator()
@@ -65,8 +67,8 @@ def build_trial_balance(as_of_date):
     # join would still let lines of unposted or future entries through.
     posted_lines = db.session.query(
         JournalEntryLine.account_id.label('account_id'),
-        func.sum(JournalEntryLine.debit_amount).label('total_debit'),
-        func.sum(JournalEntryLine.credit_amount).label('total_credit')
+        func.sum(JournalEntryLine.base_debit).label('total_debit'),
+        func.sum(JournalEntryLine.base_credit).label('total_credit')
     ).join(
         JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
     ).filter(
@@ -165,7 +167,7 @@ def build_trial_balance(as_of_date):
             'report_name': 'Trial Balance',
             'as_of_date': as_of_date.isoformat(),
             'generated_at': datetime.utcnow().isoformat(),
-            'currency': 'USD'  # Should be dynamic based on base currency
+            'currency': base_currency_code()
         },
         'summary': {
             'total_debit': float(total_debit),
@@ -186,6 +188,108 @@ def build_trial_balance(as_of_date):
     }
     return response_data
 
+def _account_sums(*filters):
+    """{account_id: SUM(base_debit - base_credit)} over posted lines matching filters."""
+    rows = db.session.query(
+        JournalEntryLine.account_id,
+        func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit).label('balance')
+    ).join(
+        JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
+    ).filter(
+        JournalEntry.is_posted == True, *filters
+    ).group_by(JournalEntryLine.account_id).all()
+    return {row.account_id: Decimal(str(row.balance or 0)) for row in rows}
+
+
+def _accounts_by_id(ids):
+    if not ids:
+        return {}
+    return {a.id: a for a in Account.query.filter(Account.id.in_(list(ids))).all()}
+
+
+def _line_item(account, amount):
+    return {
+        'account_id': account.id,
+        'account_code': account.code,
+        'account_name': account.name,
+        'account_name_ar': account.name_ar,
+        'level': account.level,
+        'classification': account_rules.statement_classification(account),
+        'is_contra': bool(account.is_contra),
+        'balance': float(amount),
+    }
+
+
+def build_balance_sheet(as_of_date):
+    """Statement of financial position as of a date (G03).
+
+    * Balances are signed in the direction of their section: a contra asset
+      (accumulated depreciation) is negative and reduces total assets; an
+      overdrawn bank account is a negative asset. Nothing is made positive
+      with abs().
+    * Revenue and expense not yet closed to net assets (the current year, or
+      any year before its year-end close) appear as "Change in net assets",
+      so assets = liabilities + net assets always holds for balanced books.
+    * Sections come from the account classification (utils.account_rules),
+      not from account names.
+    """
+    sums = _account_sums(JournalEntry.entry_date <= as_of_date)
+    accounts = _accounts_by_id(sums.keys())
+
+    data = {
+        'assets': {'current_assets': [], 'non_current_assets': [], 'total_assets': Decimal('0')},
+        'liabilities': {'current_liabilities': [], 'non_current_liabilities': [],
+                        'total_liabilities': Decimal('0')},
+        'equity': {'equity_items': [], 'unrestricted': Decimal('0'), 'restricted': Decimal('0'),
+                   'change_in_net_assets': Decimal('0'), 'total_equity': Decimal('0')},
+    }
+    for account_id, debit_minus_credit in sorted(sums.items(), key=lambda kv: accounts[kv[0]].code):
+        account = accounts[account_id]
+        if account.account_type in (AccountType.REVENUE, AccountType.EXPENSE):
+            data['equity']['change_in_net_assets'] -= debit_minus_credit
+            continue
+        if debit_minus_credit == 0:
+            continue
+        amount = account_rules.signed_balance(account, debit_minus_credit)
+        classification = account_rules.statement_classification(account)
+        item = _line_item(account, amount)
+        if classification == 'current_asset':
+            data['assets']['current_assets'].append(item)
+            data['assets']['total_assets'] += amount
+        elif classification == 'non_current_asset':
+            data['assets']['non_current_assets'].append(item)
+            data['assets']['total_assets'] += amount
+        elif classification == 'current_liability':
+            data['liabilities']['current_liabilities'].append(item)
+            data['liabilities']['total_liabilities'] += amount
+        elif classification == 'non_current_liability':
+            data['liabilities']['non_current_liabilities'].append(item)
+            data['liabilities']['total_liabilities'] += amount
+        else:
+            data['equity']['equity_items'].append(item)
+            key = 'restricted' if classification == 'net_assets_restricted' else 'unrestricted'
+            data['equity'][key] += amount
+            data['equity']['total_equity'] += amount
+
+    change = data['equity']['change_in_net_assets']
+    if change != 0:
+        data['equity']['equity_items'].append({
+            'account_id': None, 'account_code': None,
+            'account_name': 'Change in net assets (not yet closed)',
+            'account_name_ar': 'التغير في صافي الأصول (غير مقفل)',
+            'level': 1, 'classification': 'net_assets_unrestricted', 'is_contra': False,
+            'balance': float(change),
+        })
+        data['equity']['unrestricted'] += change
+        data['equity']['total_equity'] += change
+
+    for section, keys in (('assets', ['total_assets']), ('liabilities', ['total_liabilities']),
+                          ('equity', ['unrestricted', 'restricted', 'change_in_net_assets', 'total_equity'])):
+        for key in keys:
+            data[section][key] = float(data[section][key])
+    return data
+
+
 @reports_bp.route('/balance-sheet', methods=['GET'])
 @check_permission('reports_read')
 @validator.validate_query_params(
@@ -196,130 +300,24 @@ def balance_sheet():
     """Generate balance sheet (statement of financial position)"""
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
     comparative = parse_bool(request.args.get('comparative', False))
-    
+
     try:
         as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
-    
-    def get_balances_as_of(target_date):
-        # Get account balances as of a specific date
-        query = db.session.query(
-            Account.id,
-            Account.code,
-            Account.name,
-            Account.name_ar,
-            Account.account_type,
-            Account.level,
-            Account.parent_id,
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount).label('balance')
-        ).join(
-            JournalEntryLine, Account.id == JournalEntryLine.account_id
-        ).join(
-            JournalEntry, and_(
-                JournalEntryLine.journal_entry_id == JournalEntry.id,
-                JournalEntry.entry_date <= target_date,
-                JournalEntry.is_posted == True
-            )
-        ).filter(
-            Account.is_active == True,
-            Account.account_type.in_([AccountType.ASSET, AccountType.LIABILITY, AccountType.EQUITY])
-        ).group_by(
-            Account.id, Account.code, Account.name, Account.name_ar, 
-            Account.account_type, Account.level, Account.parent_id
-        ).all()
-        
-        return query
-    
-    # Get current period balances
-    current_balances = get_balances_as_of(as_of_date)
-    
-    # Get comparative period balances if requested
-    comparative_balances = None
-    if comparative:
-        comparative_date = as_of_date - timedelta(days=365)  # Previous year
-        comparative_balances = get_balances_as_of(comparative_date)
-    
-    def organize_balance_sheet_data(balances, period_name="current"):
-        balance_sheet_data = {
-            'assets': {
-                'current_assets': [],
-                'non_current_assets': [],
-                'total_assets': Decimal('0')
-            },
-            'liabilities': {
-                'current_liabilities': [],
-                'non_current_liabilities': [],
-                'total_liabilities': Decimal('0')
-            },
-            'equity': {
-                'equity_items': [],
-                'total_equity': Decimal('0')
-            }
-        }
-        
-        for result in balances:
-            balance = Decimal(str(result.balance or 0))
-            
-            # Skip zero balances
-            if balance == 0:
-                continue
-            
-            account_info = {
-                'account_id': result.id,
-                'account_code': result.code,
-                'account_name': result.name,
-                'account_name_ar': result.name_ar,
-                'level': result.level,
-                'balance': float(abs(balance))  # Always show positive amounts
-            }
-            
-            if result.account_type == AccountType.ASSET:
-                # Classify as current or non-current based on account name patterns
-                account_name_lower = result.name.lower()
-                if any(keyword in account_name_lower for keyword in ['current', 'cash', 'receivable', 'inventory', 'prepaid']):
-                    balance_sheet_data['assets']['current_assets'].append(account_info)
-                else:
-                    balance_sheet_data['assets']['non_current_assets'].append(account_info)
-                balance_sheet_data['assets']['total_assets'] += abs(balance)
-                
-            elif result.account_type == AccountType.LIABILITY:
-                # Classify as current or non-current
-                account_name_lower = result.name.lower()
-                if any(keyword in account_name_lower for keyword in ['current', 'payable', 'accrued', 'short-term']):
-                    balance_sheet_data['liabilities']['current_liabilities'].append(account_info)
-                else:
-                    balance_sheet_data['liabilities']['non_current_liabilities'].append(account_info)
-                balance_sheet_data['liabilities']['total_liabilities'] += abs(balance)
-                
-            elif result.account_type == AccountType.EQUITY:
-                balance_sheet_data['equity']['equity_items'].append(account_info)
-                balance_sheet_data['equity']['total_equity'] += abs(balance)
-        
-        # Convert totals to float
-        balance_sheet_data['assets']['total_assets'] = float(balance_sheet_data['assets']['total_assets'])
-        balance_sheet_data['liabilities']['total_liabilities'] = float(balance_sheet_data['liabilities']['total_liabilities'])
-        balance_sheet_data['equity']['total_equity'] = float(balance_sheet_data['equity']['total_equity'])
-        
-        return balance_sheet_data
-    
-    # Organize current period data
-    current_data = organize_balance_sheet_data(current_balances, "current")
-    
-    # Calculate key ratios
+
+    current_data = build_balance_sheet(as_of_date)
     total_assets = current_data['assets']['total_assets']
     total_liabilities = current_data['liabilities']['total_liabilities']
     total_equity = current_data['equity']['total_equity']
-    
-    # Check if balance sheet balances
-    balance_check = abs(total_assets - (total_liabilities + total_equity)) < 0.01
-    
+    difference = round(total_assets - (total_liabilities + total_equity), 2)
+
     response_data = {
         'report_info': {
             'report_name': 'Balance Sheet',
             'as_of_date': as_of_date.isoformat(),
             'generated_at': datetime.utcnow().isoformat(),
-            'currency': 'USD',
+            'currency': base_currency_code(),
             'is_comparative': comparative
         },
         'current_period': current_data,
@@ -329,24 +327,94 @@ def balance_sheet():
             'total_equity': total_equity,
             'debt_to_equity_ratio': (total_liabilities / total_equity) if total_equity != 0 else None,
             'equity_ratio': (total_equity / total_assets) if total_assets != 0 else None,
-            'balance_check': balance_check
+            'difference': difference,
+            'balance_check': abs(difference) < 0.005
         }
     }
-    
-    # Add comparative data if requested
-    if comparative and comparative_balances:
-        comparative_data = organize_balance_sheet_data(comparative_balances, "comparative")
+
+    if comparative:
+        try:
+            comparative_date = as_of_date.replace(year=as_of_date.year - 1)
+        except ValueError:  # 29 February
+            comparative_date = as_of_date - timedelta(days=365)
+        comparative_data = build_balance_sheet(comparative_date)
         response_data['comparative_period'] = comparative_data
         response_data['comparative_date'] = comparative_date.isoformat()
-        
-        # Calculate changes
         response_data['changes'] = {
             'assets_change': total_assets - comparative_data['assets']['total_assets'],
             'liabilities_change': total_liabilities - comparative_data['liabilities']['total_liabilities'],
             'equity_change': total_equity - comparative_data['equity']['total_equity']
         }
-    
+
     return jsonify(response_data)
+
+
+REVENUE_CATEGORIES = (
+    ('grants', ('grant',)),
+    ('donations', ('donation', 'contribution')),
+    ('service_revenue', ('service', 'program')),
+)
+
+
+def build_income_statement(period_start, period_end):
+    """Statement of activities for a period (G03).
+
+    Year-end closing entries are excluded: they move the result to net assets
+    and would otherwise zero the year. Expenses are grouped by the functional
+    class of their account (program / management & general / fundraising).
+    """
+    sums = _account_sums(JournalEntry.entry_date >= period_start,
+                         JournalEntry.entry_date <= period_end,
+                         JournalEntry.source != 'closing')
+    accounts = _accounts_by_id(sums.keys())
+
+    revenues, expenses = [], []
+    total_revenue = total_expenses = Decimal('0')
+    revenue_by_category = {'grants': Decimal('0'), 'donations': Decimal('0'),
+                           'service_revenue': Decimal('0'), 'other': Decimal('0')}
+    by_function = {'program_services': Decimal('0'), 'management_general': Decimal('0'),
+                   'fundraising': Decimal('0')}
+    function_key = {'program': 'program_services', 'management_general': 'management_general',
+                    'fundraising': 'fundraising'}
+
+    for account_id, debit_minus_credit in sorted(sums.items(), key=lambda kv: accounts[kv[0]].code):
+        account = accounts[account_id]
+        if debit_minus_credit == 0:
+            continue
+        if account.account_type == AccountType.REVENUE:
+            amount = -debit_minus_credit
+            total_revenue += amount
+            name = (account.name or '').lower()
+            category = next((key for key, words in REVENUE_CATEGORIES if any(w in name for w in words)), 'other')
+            revenue_by_category[category] += amount
+            item = _line_item(account, amount)
+            item['amount'] = item.pop('balance')
+            item['category'] = category
+            revenues.append(item)
+        elif account.account_type == AccountType.EXPENSE:
+            amount = debit_minus_credit
+            total_expenses += amount
+            functional = account_rules.functional_class(account)
+            by_function[function_key[functional]] += amount
+            item = _line_item(account, amount)
+            item['amount'] = item.pop('balance')
+            item['functional_class'] = functional
+            expenses.append(item)
+
+    return {
+        'revenues': {
+            'by_account': revenues,
+            'by_category': {k: float(v) for k, v in revenue_by_category.items()},
+            'total_revenue': float(total_revenue)
+        },
+        'expenses': {
+            'by_account': expenses,
+            'by_function': {k: float(v) for k, v in by_function.items()},
+            'total_expenses': float(total_expenses)
+        },
+        'net_income': float(total_revenue - total_expenses)
+    }
+
 
 @reports_bp.route('/income-statement', methods=['GET'])
 @check_permission('reports_read')
@@ -360,194 +428,66 @@ def income_statement():
     start_date_str = request.args.get('start_date')
     end_date_str = request.args.get('end_date')
     comparative = parse_bool(request.args.get('comparative', False))
-    
+
     try:
         start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
         end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
-    
+
     if end_date <= start_date:
         return jsonify({'message': 'End date must be after start date'}), 400
-    
-    def get_income_statement_data(period_start, period_end):
-        # Get revenue accounts
-        revenue_query = db.session.query(
-            Account.id,
-            Account.code,
-            Account.name,
-            Account.name_ar,
-            Account.level,
-            func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount).label('amount')
-        ).join(JournalEntryLine).join(JournalEntry).filter(
-            and_(
-                Account.account_type == AccountType.REVENUE,
-                Account.is_active == True,
-                JournalEntry.entry_date.between(period_start, period_end),
-                JournalEntry.is_posted == True
-            )
-        ).group_by(
-            Account.id, Account.code, Account.name, Account.name_ar, Account.level
-        ).having(
-            func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount) != 0
-        ).all()
-        
-        # Get expense accounts
-        expense_query = db.session.query(
-            Account.id,
-            Account.code,
-            Account.name,
-            Account.name_ar,
-            Account.level,
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount).label('amount')
-        ).join(JournalEntryLine).join(JournalEntry).filter(
-            and_(
-                Account.account_type == AccountType.EXPENSE,
-                Account.is_active == True,
-                JournalEntry.entry_date.between(period_start, period_end),
-                JournalEntry.is_posted == True
-            )
-        ).group_by(
-            Account.id, Account.code, Account.name, Account.name_ar, Account.level
-        ).having(
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount) != 0
-        ).all()
-        
-        return revenue_query, expense_query
-    
-    # Get current period data
-    current_revenue, current_expenses = get_income_statement_data(start_date, end_date)
-    
-    # Process revenues
-    revenues = []
-    total_revenue = Decimal('0')
-    revenue_by_category = {
-        'grants': Decimal('0'),
-        'donations': Decimal('0'),
-        'service_revenue': Decimal('0'),
-        'other': Decimal('0')
-    }
-    
-    for rev in current_revenue:
-        amount = Decimal(str(rev.amount or 0))
-        total_revenue += amount
-        
-        # Categorize revenue
-        account_name_lower = rev.name.lower()
-        if 'grant' in account_name_lower:
-            revenue_by_category['grants'] += amount
-        elif 'donation' in account_name_lower or 'contribution' in account_name_lower:
-            revenue_by_category['donations'] += amount
-        elif 'service' in account_name_lower or 'program' in account_name_lower:
-            revenue_by_category['service_revenue'] += amount
-        else:
-            revenue_by_category['other'] += amount
-        
-        revenues.append({
-            'account_id': rev.id,
-            'account_code': rev.code,
-            'account_name': rev.name,
-            'account_name_ar': rev.name_ar,
-            'level': rev.level,
-            'amount': float(amount)
-        })
-    
-    # Process expenses by functional classification (important for NGOs)
-    expenses = []
-    total_expenses = Decimal('0')
-    functional_expenses = {
-        'program_services': Decimal('0'),
-        'management_general': Decimal('0'),
-        'fundraising': Decimal('0')
-    }
-    
-    for exp in current_expenses:
-        amount = Decimal(str(exp.amount or 0))
-        total_expenses += amount
-        
-        # Functional classification
-        account_name_lower = exp.name.lower()
-        if any(keyword in account_name_lower for keyword in ['program', 'service', 'education', 'health', 'community']):
-            functional_expenses['program_services'] += amount
-        elif any(keyword in account_name_lower for keyword in ['fundraising', 'development', 'donor']):
-            functional_expenses['fundraising'] += amount
-        else:
-            functional_expenses['management_general'] += amount
-        
-        expenses.append({
-            'account_id': exp.id,
-            'account_code': exp.code,
-            'account_name': exp.name,
-            'account_name_ar': exp.name_ar,
-            'level': exp.level,
-            'amount': float(amount)
-        })
-    
-    # Calculate net income
-    net_income = total_revenue - total_expenses
-    
-    # Calculate important NGO ratios
-    program_expense_ratio = (functional_expenses['program_services'] / total_expenses * 100) if total_expenses > 0 else 0
-    fundraising_ratio = (functional_expenses['fundraising'] / total_expenses * 100) if total_expenses > 0 else 0
-    admin_ratio = (functional_expenses['management_general'] / total_expenses * 100) if total_expenses > 0 else 0
-    
-    current_period_data = {
-        'revenues': {
-            'by_account': revenues,
-            'by_category': {k: float(v) for k, v in revenue_by_category.items()},
-            'total_revenue': float(total_revenue)
-        },
-        'expenses': {
-            'by_account': expenses,
-            'by_function': {k: float(v) for k, v in functional_expenses.items()},
-            'total_expenses': float(total_expenses)
-        },
-        'net_income': float(net_income)
-    }
-    
+
+    current = build_income_statement(start_date, end_date)
+    total_revenue = current['revenues']['total_revenue']
+    total_expenses = current['expenses']['total_expenses']
+    net_income = current['net_income']
+    by_function = current['expenses']['by_function']
+
+    def ratio(part):
+        return (part / total_expenses * 100) if total_expenses > 0 else 0
+
     response_data = {
         'report_info': {
             'report_name': 'Statement of Activities',
             'period': f"{start_date.isoformat()} to {end_date.isoformat()}",
             'generated_at': datetime.utcnow().isoformat(),
-            'currency': 'USD'
+            'currency': base_currency_code()
         },
-        'current_period': current_period_data,
+        'current_period': current,
         'financial_ratios': {
-            'program_expense_ratio': float(program_expense_ratio),
-            'fundraising_ratio': float(fundraising_ratio),
-            'admin_ratio': float(admin_ratio),
-            'revenue_efficiency': (float(net_income) / float(total_revenue) * 100) if total_revenue > 0 else 0
+            'program_expense_ratio': ratio(by_function['program_services']),
+            'fundraising_ratio': ratio(by_function['fundraising']),
+            'admin_ratio': ratio(by_function['management_general']),
+            'revenue_efficiency': (net_income / total_revenue * 100) if total_revenue > 0 else 0
         }
     }
-    
-    # Add comparative period if requested
+
     if comparative:
-        # Previous year same period
-        comparative_start = start_date.replace(year=start_date.year - 1)
-        comparative_end = end_date.replace(year=end_date.year - 1)
-        
-        comp_revenue, comp_expenses = get_income_statement_data(comparative_start, comparative_end)
-        
-        comp_total_revenue = sum(Decimal(str(rev.amount or 0)) for rev in comp_revenue)
-        comp_total_expenses = sum(Decimal(str(exp.amount or 0)) for exp in comp_expenses)
-        comp_net_income = comp_total_revenue - comp_total_expenses
-        
+        def last_year(day):
+            try:
+                return day.replace(year=day.year - 1)
+            except ValueError:  # 29 February
+                return day.replace(year=day.year - 1, day=28)
+        comparative_start, comparative_end = last_year(start_date), last_year(end_date)
+        previous = build_income_statement(comparative_start, comparative_end)
+        comp_revenue = previous['revenues']['total_revenue']
+        comp_expenses = previous['expenses']['total_expenses']
+        comp_net = previous['net_income']
         response_data['comparative_period'] = {
             'period': f"{comparative_start.isoformat()} to {comparative_end.isoformat()}",
-            'total_revenue': float(comp_total_revenue),
-            'total_expenses': float(comp_total_expenses),
-            'net_income': float(comp_net_income)
+            'total_revenue': comp_revenue,
+            'total_expenses': comp_expenses,
+            'net_income': comp_net
         }
-        
-        # Calculate growth rates
         response_data['growth_analysis'] = {
-            'revenue_growth': ((float(total_revenue) - float(comp_total_revenue)) / float(comp_total_revenue) * 100) if comp_total_revenue > 0 else None,
-            'expense_growth': ((float(total_expenses) - float(comp_total_expenses)) / float(comp_total_expenses) * 100) if comp_total_expenses > 0 else None,
-            'net_income_change': float(net_income) - float(comp_net_income)
+            'revenue_growth': ((total_revenue - comp_revenue) / comp_revenue * 100) if comp_revenue > 0 else None,
+            'expense_growth': ((total_expenses - comp_expenses) / comp_expenses * 100) if comp_expenses > 0 else None,
+            'net_income_change': net_income - comp_net
         }
-    
+
     return jsonify(response_data)
+
 
 @reports_bp.route('/cash-flow', methods=['GET'])
 @check_permission('reports_read')
@@ -585,7 +525,7 @@ def cash_flow_statement():
     
     # Calculate opening cash balance
     opening_balance = db.session.query(
-        func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+        func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
     ).join(JournalEntry).filter(
         and_(
             JournalEntryLine.account_id.in_(cash_account_ids),
@@ -596,8 +536,8 @@ def cash_flow_statement():
     
     # Get all cash movements during the period
     cash_movements = db.session.query(
-        JournalEntryLine.debit_amount,
-        JournalEntryLine.credit_amount,
+        JournalEntryLine.base_debit,
+        JournalEntryLine.base_credit,
         JournalEntry.entry_date,
         JournalEntry.description,
         Account.name.label('other_account_name'),
@@ -629,7 +569,7 @@ def cash_flow_statement():
     
     for movement in cash_movements:
         # Determine cash effect (opposite of the other account)
-        cash_effect = movement.credit_amount - movement.debit_amount
+        cash_effect = movement.base_credit - movement.base_debit
         
         activity_item = {
             'description': movement.other_account_name,
@@ -661,7 +601,7 @@ def cash_flow_statement():
     
     # Verify closing balance
     actual_closing_balance = db.session.query(
-        func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+        func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
     ).join(JournalEntry).filter(
         and_(
             JournalEntryLine.account_id.in_(cash_account_ids),
@@ -675,7 +615,7 @@ def cash_flow_statement():
             'report_name': 'Statement of Cash Flows',
             'period': f"{start_date.isoformat()} to {end_date.isoformat()}",
             'generated_at': datetime.utcnow().isoformat(),
-            'currency': 'USD'
+            'currency': base_currency_code()
         },
         'cash_flow_summary': {
             'opening_cash_balance': float(opening_balance),
@@ -864,7 +804,7 @@ def aging_analysis():
         aging_data = []
         for account in receivables_accounts:
             balance = db.session.query(
-                func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+                func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
             ).join(JournalEntry).filter(
                 and_(
                     JournalEntryLine.account_id == account.id,

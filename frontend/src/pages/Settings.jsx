@@ -2,7 +2,9 @@
 // and system tools, all against the real API.
 
 import {
+  AlertTriangle,
   Building2,
+  CalendarRange,
   Database,
   Download,
   Globe,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import AccountingPeriodsSettings from '../components/Settings/AccountingPeriodsSettings';
 import ErrorMessage from '../components/UI/ErrorMessage';
 import LoadingSpinner from '../components/UI/LoadingSpinner';
 import { useAuth } from '../contexts/AuthContext';
@@ -263,6 +266,51 @@ const organizationFormFromSettings = (data) => ({
   default_language: data?.system_settings?.default_language || 'en',
   date_format: data?.system_settings?.date_format || 'DD/MM/YYYY',
   time_zone: data?.system_settings?.time_zone || 'UTC',
+  ...policyFormFromSettings(data?.accounting_policies),
+});
+
+// accounting_policies is read nested and written flat with the other fields.
+const POLICY_ACCOUNT_FIELDS = [
+  ['closing_account_code', 'Closing (net assets) account', 'An equity account; the year-end close posts the surplus or deficit here.'],
+  ['fx_gain_account_code', 'FX gain account', 'A revenue account for unrealised exchange gains.'],
+  ['fx_loss_account_code', 'FX loss account', 'An expense account for unrealised exchange losses.'],
+  ['ap_account_code', 'Accounts payable account', 'A liability account; approved supplier invoices are credited here.'],
+  ['advance_account_code', 'Staff advances account', 'An asset account; issued staff advances are debited here.'],
+];
+
+const BUDGET_CONTROL_MODES = [
+  ['off', 'Off - do not check spending against budgets'],
+  ['warn', 'Warn - allow overspending with a warning'],
+  ['block', 'Block - refuse spending beyond a budget line'],
+];
+
+const ATTACHMENT_TYPES = [
+  ['journal_entry', 'Journal entries'],
+  ['supplier_invoice', 'Supplier invoices'],
+  ['voucher', 'Vouchers'],
+  ['advance', 'Staff advances'],
+  ['purchase_order', 'Purchase orders'],
+];
+
+const policyFormFromSettings = (policies) => ({
+  journal_approval_threshold:
+    policies?.journal_approval_threshold !== undefined && policies?.journal_approval_threshold !== null
+      ? String(policies.journal_approval_threshold)
+      : '',
+  enforce_segregation_of_duties: policies ? !!policies.enforce_segregation_of_duties : true,
+  closing_account_code: policies?.closing_account_code || '',
+  fx_gain_account_code: policies?.fx_gain_account_code || '',
+  fx_loss_account_code: policies?.fx_loss_account_code || '',
+  ap_account_code: policies?.ap_account_code || '',
+  advance_account_code: policies?.advance_account_code || '',
+  budget_control_mode: policies?.budget_control_mode || 'warn',
+  attachment_required_types: Array.isArray(policies?.attachment_required_types)
+    ? policies.attachment_required_types
+    : String(policies?.attachment_required_types || '').split(',').filter(Boolean),
+  attachment_required_threshold:
+    policies?.attachment_required_threshold !== undefined && policies?.attachment_required_threshold !== null
+      ? String(policies.attachment_required_threshold)
+      : '',
 });
 
 const OrganizationSettings = () => {
@@ -290,8 +338,37 @@ const OrganizationSettings = () => {
       toast.error(t('Fiscal year end must be after fiscal year start'));
       return;
     }
-    const { base_currency_id, fiscal_year_start, fiscal_year_end, ...rest } = form;
-    const payload = { ...rest };
+    const threshold = form.journal_approval_threshold.trim();
+    if (threshold && (Number.isNaN(Number(threshold)) || Number(threshold) < 0)) {
+      toast.error(t('The approval threshold must be a number of 0 or more'));
+      return;
+    }
+    const attachmentThreshold = String(form.attachment_required_threshold).trim();
+    if (attachmentThreshold && (Number.isNaN(Number(attachmentThreshold)) || Number(attachmentThreshold) < 0)) {
+      toast.error(t('The attachment threshold must be a number of 0 or more'));
+      return;
+    }
+    const {
+      base_currency_id, fiscal_year_start, fiscal_year_end,
+      journal_approval_threshold, enforce_segregation_of_duties,
+      closing_account_code, fx_gain_account_code, fx_loss_account_code,
+      ap_account_code, advance_account_code,
+      budget_control_mode, attachment_required_types, attachment_required_threshold,
+      ...rest
+    } = form;
+    const payload = {
+      ...rest,
+      enforce_segregation_of_duties,
+      budget_control_mode,
+      attachment_required_types,
+    };
+    if (attachmentThreshold) payload.attachment_required_threshold = Number(attachmentThreshold);
+    if (threshold) payload.journal_approval_threshold = Number(threshold);
+    // The server rejects an empty account code, so only send filled-in ones.
+    POLICY_ACCOUNT_FIELDS.forEach(([field]) => {
+      const code = form[field].trim();
+      if (code) payload[field] = code;
+    });
     if (base_currency_id) payload.base_currency_id = Number(base_currency_id);
     // The server ignores empty fiscal dates, so only send set ones.
     if (fiscal_year_start) payload.fiscal_year_start = fiscal_year_start;
@@ -320,7 +397,7 @@ const OrganizationSettings = () => {
       <div>
         <h3 className="text-lg font-medium text-gray-900 dark:text-white">{t('Organization')}</h3>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          {canUpdate ? t('Organization details, base currency and fiscal year.') : t('You can view these settings; changing them needs the organization_update permission.')}
+          {canUpdate ? t('Organization details, base currency, fiscal year and accounting policies.') : t('You can view these settings; changing them needs the organization_update permission.')}
           {settingsQuery.data?.metadata?.updated_at && ` ${t('Last updated')}: ${formatDate(settingsQuery.data.metadata.updated_at)}`}
         </p>
       </div>
@@ -369,6 +446,95 @@ const OrganizationSettings = () => {
             <Field label={t('Fiscal Year End')}>
               <input type="date" value={form.fiscal_year_end} onChange={set('fiscal_year_end')} className="form-input mt-1" />
             </Field>
+          </div>
+        </div>
+
+        <div>
+          <h4 className="text-md font-medium text-gray-900 dark:text-white mb-4">{t('Accounting Policies')}</h4>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <Field
+              label={t('Journal approval threshold')}
+              hint={t('Entries with a base-currency total above this amount must be approved before posting. 0 means every entry needs approval.')}
+            >
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.journal_approval_threshold}
+                onChange={set('journal_approval_threshold')}
+                className="form-input mt-1"
+              />
+            </Field>
+            {POLICY_ACCOUNT_FIELDS.map(([field, label, hint]) => (
+              <Field key={field} label={t(label)} hint={t(hint)}>
+                <input type="text" value={form[field]} onChange={set(field)} className="form-input mt-1" placeholder={t('Account code')} />
+              </Field>
+            ))}
+            <Field
+              label={t('Budget control')}
+              hint={t('How spending tagged with a budget line is checked against what is still available.')}
+            >
+              <select value={form.budget_control_mode} onChange={set('budget_control_mode')} className="form-select mt-1">
+                {BUDGET_CONTROL_MODES.map(([value, label]) => (
+                  <option key={value} value={value}>{t(label)}</option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              label={t('Attachment threshold')}
+              hint={t('Documents of the selected types with a base-currency amount of at least this need a supporting document before approval. 0 = always.')}
+            >
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.attachment_required_threshold}
+                onChange={set('attachment_required_threshold')}
+                className="form-input mt-1"
+              />
+            </Field>
+            <div>
+              <span className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                {t('Supporting document required for')}
+              </span>
+              <div className="mt-1 space-y-1">
+                {ATTACHMENT_TYPES.map(([value, label]) => (
+                  <label key={value} className="flex items-center text-sm text-gray-700 dark:text-gray-300">
+                    <input
+                      type="checkbox"
+                      className="form-checkbox mr-2"
+                      checked={form.attachment_required_types.includes(value)}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          attachment_required_types: e.target.checked
+                            ? [...prev.attachment_required_types, value]
+                            : prev.attachment_required_types.filter((type) => type !== value),
+                        }))
+                      }
+                    />
+                    {t(label)}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="md:col-span-3">
+              <label className="flex items-center text-sm text-gray-700 dark:text-gray-300">
+                <input
+                  type="checkbox"
+                  className="form-checkbox mr-2"
+                  checked={form.enforce_segregation_of_duties}
+                  onChange={(e) => setForm((prev) => ({ ...prev, enforce_segregation_of_duties: e.target.checked }))}
+                />
+                {t('Enforce segregation of duties (the preparer of an entry cannot approve or post it)')}
+              </label>
+              {!form.enforce_segregation_of_duties && (
+                <p className="mt-2 text-sm text-yellow-700 dark:text-yellow-400 flex items-start">
+                  <AlertTriangle className="h-4 w-4 mr-1 mt-0.5 flex-shrink-0" />
+                  {t('Segregation of duties is off: one person can prepare, approve and post the same entry. Auditors and donors usually expect this control to be on.')}
+                </p>
+              )}
+            </div>
           </div>
         </div>
 
@@ -572,6 +738,7 @@ const TAB_COMPONENTS = {
   security: SecuritySettings,
   preferences: PreferencesSettings,
   organization: OrganizationSettings,
+  periods: AccountingPeriodsSettings,
   system: SystemSettings,
 };
 
@@ -585,6 +752,7 @@ const Settings = () => {
     { id: 'security', name: t('Security'), icon: Shield },
     { id: 'preferences', name: t('Preferences'), icon: Globe },
     hasPermission('organization_read') && { id: 'organization', name: t('Organization'), icon: Building2 },
+    (hasPermission('period_read') || hasPermission('fx_revaluation')) && { id: 'periods', name: t('Accounting Periods'), icon: CalendarRange },
     (hasPermission('system_admin') || hasPermission('reports_read')) && { id: 'system', name: t('System'), icon: Database },
   ].filter(Boolean);
 

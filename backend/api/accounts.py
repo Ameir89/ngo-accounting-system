@@ -7,8 +7,47 @@ from sqlalchemy import or_
 from models import db, Account, AccountType, User
 from utils.decorators import check_permission
 from services.audit_service import log_audit_trail
+from utils import account_rules
+from utils.query_params import parse_bool
 
 accounts_bp = Blueprint('accounts', __name__)
+
+CLASSIFICATION_FIELDS = ('normal_balance', 'is_contra', 'statement_classification', 'functional_class',
+                         'is_postable')
+_TYPE_SECTION = {AccountType.ASSET: 'assets', AccountType.LIABILITY: 'liabilities',
+                 AccountType.EQUITY: 'net_assets'}
+
+
+def _classification_values(data, account_type):
+    """Validated G03 classification fields present in `data` -> (values, error)."""
+    values = {}
+    if 'normal_balance' in data:
+        value = data['normal_balance'] or None
+        if value not in (None, account_rules.DEBIT, account_rules.CREDIT):
+            return None, "normal_balance must be 'debit', 'credit' or empty"
+        values['normal_balance'] = value
+    for flag in ('is_contra', 'is_postable'):
+        if flag in data:
+            values[flag] = parse_bool(data[flag])
+    if 'statement_classification' in data:
+        value = data['statement_classification'] or None
+        if value is not None:
+            if value not in account_rules.CLASSIFICATIONS:
+                return None, f"statement_classification must be one of {', '.join(account_rules.CLASSIFICATIONS)}"
+            expected = _TYPE_SECTION.get(account_type)
+            fits = (account_rules.SECTION.get(value) == expected) if expected else (value == account_type.value)
+            if not fits:
+                return None, f'statement_classification {value} does not fit a {account_type.value} account'
+        values['statement_classification'] = value
+    if 'functional_class' in data:
+        value = data['functional_class'] or None
+        if value is not None:
+            if account_type != AccountType.EXPENSE:
+                return None, 'functional_class applies to expense accounts only'
+            if value not in account_rules.FUNCTIONAL_CLASSES:
+                return None, f"functional_class must be one of {', '.join(account_rules.FUNCTIONAL_CLASSES)}"
+        values['functional_class'] = value
+    return values, None
 
 def _serialize_account(account):
     return {
@@ -23,7 +62,16 @@ def _serialize_account(account):
         'is_active': account.is_active,
         'children_count': len(account.children),
         'description': account.description,
-        'created_at': account.created_at.isoformat() if account.created_at else None
+        'created_at': account.created_at.isoformat() if account.created_at else None,
+        # G03: stored values and the effective ones (inherited / derived)
+        'is_contra': bool(account.is_contra),
+        'is_postable': bool(account.is_postable),
+        'normal_balance': account.normal_balance,
+        'statement_classification': account.statement_classification,
+        'functional_class': account.functional_class,
+        'effective_normal_balance': account_rules.normal_balance(account),
+        'effective_classification': account_rules.statement_classification(account),
+        'effective_functional_class': account_rules.functional_class(account),
     }
 
 
@@ -105,6 +153,10 @@ def create_account():
         else:
             return jsonify({'message': 'Parent account not found'}), 400
     
+    classification, error = _classification_values(data, account_type)
+    if error:
+        return jsonify({'message': error}), 400
+
     account = Account(
         code=data['code'],
         name=data['name'],
@@ -112,7 +164,8 @@ def create_account():
         account_type=account_type,
         parent_id=data.get('parent_id'),
         level=level,
-        description=data.get('description')
+        description=data.get('description'),
+        **classification
     )
     
     db.session.add(account)
@@ -124,14 +177,9 @@ def create_account():
         'account_type': account.account_type.value
     })
     
-    return jsonify({
-        'id': account.id,
-        'code': account.code,
-        'name': account.name,
-        'account_type': account.account_type.value,
-        'level': account.level,
-        'message': 'Account created successfully'
-    }), 201
+    body = _serialize_account(account)
+    body['message'] = 'Account created successfully'
+    return jsonify(body), 201
 
 @accounts_bp.route('/<int:account_id>', methods=['PUT'])
 @check_permission('account_update')
@@ -142,10 +190,16 @@ def update_account(account_id):
         'name': account.name,
         'name_ar': account.name_ar,
         'description': account.description,
-        'is_active': account.is_active
+        'is_active': account.is_active,
+        **{field: getattr(account, field) for field in CLASSIFICATION_FIELDS},
     }
     
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
+    classification, error = _classification_values(data, account.account_type)
+    if error:
+        return jsonify({'message': error}), 400
+    for field, value in classification.items():
+        setattr(account, field, value)
     
     # Update fields
     if 'name' in data:
@@ -163,17 +217,15 @@ def update_account(account_id):
         'name': account.name,
         'name_ar': account.name_ar,
         'description': account.description,
-        'is_active': account.is_active
+        'is_active': account.is_active,
+        **{field: getattr(account, field) for field in CLASSIFICATION_FIELDS},
     }
     
     log_audit_trail('accounts', account.id, 'UPDATE', old_values=old_values, new_values=new_values)
     
-    return jsonify({
-        'id': account.id,
-        'code': account.code,
-        'name': account.name,
-        'message': 'Account updated successfully'
-    })
+    body = _serialize_account(account)
+    body['message'] = 'Account updated successfully'
+    return jsonify(body)
 
 @accounts_bp.route('/<int:account_id>', methods=['DELETE'])
 @check_permission('account_delete')

@@ -54,8 +54,18 @@ const AccountsTable = ({
                 </td>
                 <td className="table-cell">
                   <div>
-                    <div className="text-sm font-medium text-gray-900 dark:text-white">
-                      {account.name}
+                    <div className="text-sm font-medium text-gray-900 dark:text-white flex items-center flex-wrap gap-1">
+                      <span>{account.name}</span>
+                      {account.is_contra && (
+                        <span className="badge badge-warning" title="Contra account: its balance offsets its section">
+                          Contra
+                        </span>
+                      )}
+                      {account.is_postable === false && (
+                        <span className="badge badge-gray" title="Header account: groups others and takes no postings">
+                          Header
+                        </span>
+                      )}
                     </div>
                     {account.name_ar && (
                       <div className="text-sm text-gray-500 dark:text-gray-400" dir="rtl">

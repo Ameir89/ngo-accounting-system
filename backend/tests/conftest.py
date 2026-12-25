@@ -78,8 +78,8 @@ def seed_reference_data():
 
 
 @pytest.fixture
-def app():
-    app = make_app()
+def app(tmp_path):
+    app = make_app(UPLOAD_FOLDER=str(tmp_path / 'uploads'))
     with app.app_context():
         db.create_all()
         seed_reference_data()
@@ -123,7 +123,34 @@ def entry_payload(lines, entry_date=None, **extra):
 
 
 @pytest.fixture
-def create_entry(client, login):
+def review_and_post(client, login):
+    """review_and_post(entry, creator_headers): submit, approve and post an entry
+    the way the maker-checker workflow requires (G12). The reviewer is the
+    manager, or the admin when the manager prepared the entry."""
+    reviewers = {}
+
+    def _reviewer(entry):
+        manager = User.query.filter_by(username='manager').first()
+        name = 'admin' if entry['created_by'] == manager.id else 'manager'
+        if name not in reviewers:
+            reviewers[name] = login(name)
+        return reviewers[name]
+
+    def _run(entry, creator_headers):
+        url = f"/api/v1/journal-entries/{entry['id']}"
+        submitted = client.post(f"{url}/submit", headers=creator_headers)
+        assert submitted.status_code == 200, submitted.get_json()
+        reviewer = _reviewer(entry)
+        approved = client.post(f"{url}/approve", headers=reviewer)
+        assert approved.status_code == 200, approved.get_json()
+        posted = client.post(f"{url}/post", headers=reviewer)
+        assert posted.status_code == 200, posted.get_json()
+        return posted.get_json()['entry']
+    return _run
+
+
+@pytest.fixture
+def create_entry(client, login, review_and_post):
     """create_entry(lines=None, entry_date=None, post=False, headers=None) -> response JSON."""
     def _create(lines=None, entry_date=None, post=False, headers=None, **extra):
         headers = headers or login('admin')
@@ -132,7 +159,6 @@ def create_entry(client, login):
         assert response.status_code == 201, response.get_json()
         body = response.get_json()
         if post:
-            posted = client.post(f"/api/v1/journal-entries/{body['id']}/post", headers=headers)
-            assert posted.status_code == 200, posted.get_json()
+            review_and_post(body, headers)
         return body
     return _create

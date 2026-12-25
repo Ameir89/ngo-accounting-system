@@ -123,11 +123,14 @@ def test_update_rejects_posted_and_invalid(client, login, create_entry):
 # ---------------------------------------------------------------- post / reverse / unpost / delete
 
 def test_post_rejects_unbalanced_stored_entry(client, login, create_entry):
-    created = create_entry()
+    admin, manager = login(), login('manager')
+    created = create_entry(headers=admin)
+    assert client.post(f"{URL}/{created['id']}/submit", headers=admin).status_code == 200
+    assert client.post(f"{URL}/{created['id']}/approve", headers=manager).status_code == 200
     line = JournalEntryLine.query.filter_by(journal_entry_id=created['id'], line_number=1).one()
     line.debit_amount = 999  # corrupted outside the API
     db.session.commit()
-    response = client.post(f"{URL}/{created['id']}/post", headers=login())
+    response = client.post(f"{URL}/{created['id']}/post", headers=manager)
     assert response.status_code == 400 and 'not balanced' in response.get_json()['message']
 
 
@@ -189,8 +192,11 @@ def test_delete_only_drafts(client, login, create_entry):
 def test_accountant_can_prepare_but_not_post(client, login, create_entry):
     accountant = login('accountant')
     created = create_entry(headers=accountant)
+    assert client.post(f"{URL}/{created['id']}/submit", headers=accountant).status_code == 200
     assert client.post(f"{URL}/{created['id']}/post", headers=accountant).status_code == 403
-    assert client.post(f"{URL}/{created['id']}/post", headers=login('manager')).status_code == 200
+    manager = login('manager')
+    assert client.post(f"{URL}/{created['id']}/approve", headers=manager).status_code == 200
+    assert client.post(f"{URL}/{created['id']}/post", headers=manager).status_code == 200
 
 
 def test_auditor_is_read_only(client, login, create_entry):

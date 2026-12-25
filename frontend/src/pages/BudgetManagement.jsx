@@ -12,6 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
+import BudgetControl from "../components/Budgets/BudgetControl";
 import BudgetChart from "../components/Charts/BudgetChart";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
@@ -1489,6 +1490,7 @@ const BudgetDetails = ({ budgetId, actions, onClose }) => {
           <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">Workflow</h4>
           <dl className="space-y-2 text-sm">
             <DetailRow label="Project" value={budget.project_name || "No project"} />
+            <DetailRow label="Version" value={budget.version ?? 1} />
             <DetailRow label="Created by" value={budget.created_by || "-"} />
             <DetailRow
               label="Submitted"
@@ -1583,6 +1585,13 @@ const BudgetDetails = ({ budgetId, actions, onClose }) => {
           </div>
         )}
       </div>
+
+      {/* Availability, transfers and revisions of an approved budget */}
+      {budget.status === "approved" && (
+        <div className="pt-4 border-t border-gray-200">
+          <BudgetControl budget={budget} />
+        </div>
+      )}
 
       {/* Action Buttons */}
       <div className="flex items-center justify-between pt-4 border-t border-gray-200">

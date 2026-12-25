@@ -108,7 +108,7 @@ def get_financial_summary():
     # Calculate account balances by type
     account_balances = db.session.query(
         Account.account_type,
-        func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount).label('balance')
+        func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit).label('balance')
     ).join(JournalEntryLine).join(JournalEntry).filter(
         JournalEntry.entry_date <= as_of_date,
         JournalEntry.is_posted == True
@@ -127,11 +127,12 @@ def get_financial_summary():
     current_month_start = as_of_date.replace(day=1)
     
     current_revenue = db.session.query(
-        func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount)
+        func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit)
     ).join(JournalEntry).join(Account).filter(
         Account.account_type == AccountType.REVENUE,
         JournalEntry.entry_date.between(current_month_start, as_of_date),
-        JournalEntry.is_posted == True
+        JournalEntry.is_posted == True,
+        JournalEntry.source != 'closing'
     ).scalar() or 0
     
     current_expenses = actual_expenses(start_date=current_month_start, end_date=as_of_date)
@@ -165,11 +166,14 @@ def get_revenue_trend_chart():
     monthly_revenue = db.session.query(
         extract('year', JournalEntry.entry_date).label('year'),
         extract('month', JournalEntry.entry_date).label('month'),
-        func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount).label('revenue')
-    ).join(Account).filter(
+        func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit).label('revenue')
+    ).select_from(JournalEntryLine).join(
+        JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
+    ).join(Account, JournalEntryLine.account_id == Account.id).filter(
         Account.account_type == AccountType.REVENUE,
         JournalEntry.entry_date.between(start_date, end_date),
-        JournalEntry.is_posted == True
+        JournalEntry.is_posted == True,
+        JournalEntry.source != 'closing'
     ).group_by(
         extract('year', JournalEntry.entry_date),
         extract('month', JournalEntry.entry_date)

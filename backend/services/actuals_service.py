@@ -1,8 +1,8 @@
 # backend/services/actuals_service.py
 """The one definition of "actual expenditure" (G15).
 
-    actual = SUM((debit - credit) * entry exchange rate)
-             over lines of POSTED journal entries
+    actual = SUM(base_debit - base_credit)
+             over lines of POSTED journal entries (year-end closing excluded)
              on EXPENSE accounts
              dated within the period (inclusive)
 
@@ -10,21 +10,21 @@
   against a budget until it is expensed.
 * Credits reduce the actual: refunds, reclassifications and reversal entries
   cancel the original expense.
-* Amounts are converted to the base currency with the entry's exchange rate
-  (1 for base-currency entries).
+* Amounts are the base-currency amounts stored on each line (G16).
 
 Projects, budgets, grants, reports and analytics all use these functions, so
 the same scope and period give the same number everywhere.
 
-Known limitation until line-level grant tagging exists (G14): a grant's actual
-is the actual of its project within the grant period, so two grants on one
-project see the same spending.
+Grants and budget lines (G14): lines tagged with grant_id / budget_line_id
+belong to that grant / budget line. Untagged lines fall back to the older
+rule (a grant's project within the grant period while the project has a
+single grant; a budget line's account, cost center and project).
 """
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 
-from models import db, Account, AccountType, JournalEntry, JournalEntryLine
+from models import db, Account, AccountType, Grant, JournalEntry, JournalEntryLine
 
 CENT = Decimal('0.01')
 
@@ -38,34 +38,62 @@ def to_money(value):
 
 def base_amount_expression():
     """Signed line amount (debit positive) in base currency."""
-    return (JournalEntryLine.debit_amount - JournalEntryLine.credit_amount) * \
-        func.coalesce(JournalEntry.exchange_rate, 1)
+    return JournalEntryLine.base_debit - JournalEntryLine.base_credit
 
 
 def _filtered(query, project_id=None, project_ids=None, cost_center_id=None, account_id=None,
-              account_ids=None, start_date=None, end_date=None):
+              account_ids=None, start_date=None, end_date=None, grant=None, budget_line_ids=None,
+              grant_id=None):
+    """Apply the actual-expenditure definition and a scope to `query`.
+
+    grant: lines tagged with the grant (G14); untagged lines of the grant's
+        project count too while the project has no other grant, so books kept
+        before line tagging still report.
+    budget_line_ids: lines tagged with one of these budget lines, plus untagged
+        lines that match the other filters (project/account/cost center).
+    """
     query = query.select_from(JournalEntryLine).join(
         JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
     ).join(
         Account, JournalEntryLine.account_id == Account.id
     ).filter(
         JournalEntry.is_posted.is_(True),
+        # The year-end closing entry moves expenses to net assets; it is not spending
+        JournalEntry.source != 'closing',
         Account.account_type == AccountType.EXPENSE,
     )
-    if project_id is not None:
-        query = query.filter(JournalEntryLine.project_id == project_id)
-    if project_ids is not None:
-        query = query.filter(JournalEntryLine.project_id.in_(list(project_ids) or [-1]))
-    if cost_center_id is not None:
-        query = query.filter(JournalEntryLine.cost_center_id == cost_center_id)
-    if account_id is not None:
-        query = query.filter(JournalEntryLine.account_id == account_id)
-    if account_ids is not None:
-        query = query.filter(JournalEntryLine.account_id.in_(list(account_ids) or [-1]))
     if start_date is not None:
         query = query.filter(JournalEntry.entry_date >= start_date)
     if end_date is not None:
         query = query.filter(JournalEntry.entry_date <= end_date)
+    if grant_id is not None:
+        query = query.filter(JournalEntryLine.grant_id == grant_id)
+
+    scope = []
+    if project_id is not None:
+        scope.append(JournalEntryLine.project_id == project_id)
+    if project_ids is not None:
+        scope.append(JournalEntryLine.project_id.in_(list(project_ids) or [-1]))
+    if cost_center_id is not None:
+        scope.append(JournalEntryLine.cost_center_id == cost_center_id)
+    if account_id is not None:
+        scope.append(JournalEntryLine.account_id == account_id)
+    if account_ids is not None:
+        scope.append(JournalEntryLine.account_id.in_(list(account_ids) or [-1]))
+
+    if grant is not None:
+        clauses = [JournalEntryLine.grant_id == grant.id]
+        if grant.project_id and Grant.query.filter_by(project_id=grant.project_id).count() == 1:
+            clauses.append(and_(JournalEntryLine.grant_id.is_(None),
+                                JournalEntryLine.project_id == grant.project_id))
+        query = query.filter(or_(*clauses))
+        if scope:
+            query = query.filter(*scope)
+    elif budget_line_ids is not None:
+        untagged = and_(JournalEntryLine.budget_line_id.is_(None), *scope) if scope else             JournalEntryLine.budget_line_id.is_(None)
+        query = query.filter(or_(JournalEntryLine.budget_line_id.in_(list(budget_line_ids) or [-1]), untagged))
+    elif scope:
+        query = query.filter(*scope)
     return query
 
 
@@ -121,21 +149,20 @@ class _Row:
 # Scopes used across the modules
 
 def grant_scope(grant):
-    """Filters for a grant's actual, or None if it cannot have one (no project)."""
-    if not grant.project_id:
-        return None
-    return {'project_id': grant.project_id, 'start_date': grant.start_date, 'end_date': grant.end_date}
+    """Filters for a grant's actual: its tagged lines within the grant period."""
+    return {'grant': grant, 'start_date': grant.start_date, 'end_date': grant.end_date}
 
 
 def grant_actual(grant):
-    scope = grant_scope(grant)
-    return actual_expenses(**scope) if scope else to_money(0)
+    return actual_expenses(**grant_scope(grant))
 
 
 def budget_scope(budget, line=None):
-    """Filters for a budget (or one of its lines): its period, its project if it
-    has one, and for a line its account and cost center."""
-    scope = {'start_date': budget.start_date, 'end_date': budget.end_date}
+    """Filters for a budget (or one of its lines): its period, lines tagged with
+    its budget line(s), and untagged lines of its project (for a line: also of
+    its account and cost center)."""
+    scope = {'start_date': budget.start_date, 'end_date': budget.end_date,
+             'budget_line_ids': [line.id] if line is not None else [l.id for l in budget.lines]}
     if budget.project_id:
         scope['project_id'] = budget.project_id
     if line is not None:

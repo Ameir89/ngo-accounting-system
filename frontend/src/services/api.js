@@ -634,6 +634,11 @@ export const apiService = {
     create: (data) => api.post("/journal-entries", data),
     update: (id, data) => api.put(`/journal-entries/${id}`, data),
     delete: (id) => api.delete(`/journal-entries/${id}`),
+    // Workflow: draft -> submitted -> approved -> posted (reject returns it to draft)
+    submit: (id) => api.post(`/journal-entries/${id}/submit`),
+    approve: (id, data = {}) =>
+      api.post(`/journal-entries/${id}/approve`, data),
+    reject: (id, data) => api.post(`/journal-entries/${id}/reject`, data),
     post: (id) => api.post(`/journal-entries/${id}/post`),
     // Posted entries are corrected by a reversing entry ({reason, reversal_date?})
     reverse: (id, data) => api.post(`/journal-entries/${id}/reverse`, data),
@@ -655,6 +660,83 @@ export const apiService = {
     create: (data) => api.post("/suppliers", data),
     update: (id, data) => api.put(`/suppliers/${id}`, data),
     delete: (id) => api.delete(`/suppliers/${id}`),
+    // Purchase orders (lines: description, quantity, unit_price, account_id?, budget_line_id?)
+    getPurchaseOrders: (supplierId) =>
+      api.get(`/suppliers/${supplierId}/purchase-orders`),
+    getPurchaseOrder: (id) => api.get(`/suppliers/purchase-orders/${id}`),
+    createPurchaseOrder: (data) => api.post("/suppliers/purchase-orders", data),
+    // { status } - approving returns budget_warnings; 403 for the preparer
+    updatePurchaseOrderStatus: (id, data) =>
+      api.put(`/suppliers/purchase-orders/${id}/status`, data),
+    // Supplier invoices: draft -> (approve) pending -> partial -> paid
+    getInvoices: (supplierId) => api.get(`/suppliers/${supplierId}/invoices`),
+    getInvoice: (id) => api.get(`/suppliers/invoices/${id}`),
+    createInvoice: (data) => api.post("/suppliers/invoices", data),
+    approveInvoice: (id) => api.post(`/suppliers/invoices/${id}/approve`),
+    cancelInvoice: (id) => api.post(`/suppliers/invoices/${id}/cancel`),
+    getInvoicePayments: (id) => api.get(`/suppliers/invoices/${id}/payments`),
+    // { payment_date, amount, bank_account_id, exchange_rate?, payment_method?, reference_number?, notes? }
+    recordPayment: (id, data) =>
+      api.post(`/suppliers/invoices/${id}/payments`, data),
+    // Accounts payable ledger vs open invoices: { as_of_date? }
+    getApReconciliation: (params = {}) =>
+      api.get("/suppliers/reconciliation/ap", { params }),
+  },
+
+  // Supporting documents (entity_type: journal_entry, supplier_invoice,
+  // voucher, advance, purchase_order, bank_statement)
+  attachments: {
+    getAll: (params) => api.get("/attachments", { params }),
+    // FormData: entity_type, entity_id, file, description?
+    upload: (formData) =>
+      api.post("/attachments", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      }),
+    download: (id) =>
+      api.get(`/attachments/${id}/download`, { responseType: "blob" }),
+    delete: (id) => api.delete(`/attachments/${id}`),
+  },
+
+  // Treasury: bank accounts, vouchers, statements/reconciliation, advances
+  treasury: {
+    getBankAccounts: () => api.get("/treasury/bank-accounts"),
+    createBankAccount: (data) => api.post("/treasury/bank-accounts", data),
+    updateBankAccount: (id, data) =>
+      api.put(`/treasury/bank-accounts/${id}`, data),
+    getVouchers: (params = {}) => api.get("/treasury/vouchers", { params }),
+    getVoucher: (id) => api.get(`/treasury/vouchers/${id}`),
+    createVoucher: (data) => api.post("/treasury/vouchers", data),
+    approveVoucher: (id) => api.post(`/treasury/vouchers/${id}/approve`),
+    cancelVoucher: (id) => api.post(`/treasury/vouchers/${id}/cancel`),
+    getStatements: (bankId) =>
+      api.get(`/treasury/bank-accounts/${bankId}/statements`),
+    // JSON { statement_date, opening_balance, closing_balance, lines } or
+    // FormData with a CSV file and the same fields
+    importStatement: (bankId, data) =>
+      api.post(
+        `/treasury/bank-accounts/${bankId}/statements`,
+        data,
+        data instanceof FormData
+          ? { headers: { "Content-Type": "multipart/form-data" } }
+          : undefined
+      ),
+    getStatement: (id) => api.get(`/treasury/statements/${id}`),
+    autoMatch: (id) => api.post(`/treasury/statements/${id}/auto-match`),
+    matchLine: (lineId, data) =>
+      api.post(`/treasury/statement-lines/${lineId}/match`, data),
+    unmatchLine: (lineId) =>
+      api.post(`/treasury/statement-lines/${lineId}/unmatch`),
+    getReconciliation: (bankId, params = {}) =>
+      api.get(`/treasury/bank-accounts/${bankId}/reconciliation`, { params }),
+    getAdvances: (params = {}) => api.get("/treasury/advances", { params }),
+    getAdvance: (id) => api.get(`/treasury/advances/${id}`),
+    createAdvance: (data) => api.post("/treasury/advances", data),
+    approveAdvance: (id, data = {}) =>
+      api.post(`/treasury/advances/${id}/approve`, data),
+    settleAdvance: (id, data) =>
+      api.post(`/treasury/advances/${id}/settle`, data),
+    refundAdvance: (id, data) =>
+      api.post(`/treasury/advances/${id}/refund`, data),
   },
 
   grants: {
@@ -693,6 +775,11 @@ export const apiService = {
     create: (data) => api.post("/projects", data),
     update: (id, data) => api.put(`/projects/${id}`, data),
     delete: (id) => api.delete(`/projects/${id}`),
+    // Project activities (line dimension): { code, name } / { name?, is_active? }
+    getActivities: (id) => api.get(`/projects/${id}/activities`),
+    createActivity: (id, data) => api.post(`/projects/${id}/activities`, data),
+    updateActivity: (activityId, data) =>
+      api.put(`/projects/activities/${activityId}`, data),
   },
 
   budgets: {
@@ -708,6 +795,17 @@ export const apiService = {
     submit: (id) => api.post(`/budgets/${id}/submit`),
     approve: (id, data = {}) => api.post(`/budgets/${id}/approve`, data),
     reject: (id, data) => api.post(`/budgets/${id}/reject`, data),
+    // Budget control on approved budgets
+    getAvailability: (id) => api.get(`/budgets/${id}/availability`),
+    // { from_line_id, to_line_id, amount, reason }
+    createTransfer: (id, data) => api.post(`/budgets/${id}/transfers`, data),
+    getRevisions: (id) => api.get(`/budgets/${id}/revisions`),
+    // { reason, lines: [{ line_id, budgeted_amount } | { account_id, cost_center_id?, budgeted_amount }] }
+    proposeRevision: (id, data) => api.post(`/budgets/${id}/revisions`, data),
+    approveRevision: (revisionId, data = {}) =>
+      api.post(`/budgets/revisions/${revisionId}/approve`, data),
+    rejectRevision: (revisionId, data) =>
+      api.post(`/budgets/revisions/${revisionId}/reject`, data),
   },
 
   reports: {
@@ -735,6 +833,23 @@ export const apiService = {
 
   currencies: {
     getAll: (params = {}) => api.get("/currencies", { params }),
+    // FX revaluation of foreign balances: { as_of_date, rates?, dry_run? }
+    revalue: (data) => api.post("/currencies/revaluation", data),
+  },
+
+  // Fiscal years and accounting periods (monthly periods per year)
+  fiscalYears: {
+    getAll: () => api.get("/fiscal-years"),
+    getById: (id) => api.get(`/fiscal-years/${id}`),
+    create: (data) => api.post("/fiscal-years", data),
+    getClosingPreview: (id) => api.get(`/fiscal-years/${id}/closing-preview`),
+    close: (id) => api.post(`/fiscal-years/${id}/close`),
+    closePeriod: (periodId) =>
+      api.post(`/fiscal-years/periods/${periodId}/close`),
+    reopenPeriod: (periodId) =>
+      api.post(`/fiscal-years/periods/${periodId}/reopen`),
+    lockPeriod: (periodId) =>
+      api.post(`/fiscal-years/periods/${periodId}/lock`),
   },
 
   users: {

@@ -7,7 +7,7 @@ from io import StringIO, BytesIO
 from datetime import datetime
 from decimal import Decimal
 from models import (
-    AccountType, db, Account, JournalEntry, JournalEntryLine, Supplier, 
+    AccountType, db, Account, JournalEntry, JournalEntryLine, JournalEntryType, Supplier,
     Grant, Project, CostCenter, User
 )
 from services.audit_service import log_audit_trail
@@ -109,91 +109,78 @@ class DataExchangeService:
             return {'success': False, 'error': str(e)}
     
     @staticmethod
-    def import_journal_entries(file_content, file_type='csv'):
-        """Import journal entries from file"""
+    def import_journal_entries(file_content, file_type='csv', user=None):
+        """Import journal entries as DRAFTS (source='import').
+
+        Each entry is checked with the same rules as the API (balanced,
+        postable accounts, currency/rate) and then follows the normal review
+        workflow; nothing is posted by an import. All or nothing: any error
+        rolls the whole file back.
+        """
+        from api.journals import _validate_entry_payload
+        from utils.numbering import next_number
+
         try:
+            if isinstance(file_content, bytes) and file_type == 'csv':
+                file_content = file_content.decode('utf-8-sig')
             if file_type == 'csv':
                 df = pd.read_csv(StringIO(file_content))
-            elif file_type == 'excel':
+            else:
                 df = pd.read_excel(BytesIO(file_content))
-            
-            # Validate required columns
+
             required_columns = ['entry_date', 'description', 'account_code', 'debit_amount', 'credit_amount']
             missing_columns = [col for col in required_columns if col not in df.columns]
             if missing_columns:
                 return {'success': False, 'error': f'Missing columns: {missing_columns}'}
-            
-            # Group by entry (assuming entry_number or entry_id groups lines)
-            if 'entry_number' in df.columns:
-                grouped = df.groupby('entry_number')
-            else:
-                # If no entry number, group by date and description
-                grouped = df.groupby(['entry_date', 'description'])
-            
-            imported_entries = 0
-            errors = []
-            
+            df = df.fillna({'debit_amount': 0, 'credit_amount': 0})
+
+            grouped = df.groupby('entry_number' if 'entry_number' in df.columns else ['entry_date', 'description'],
+                                 sort=False)
+            imported, errors = [], []
             for group_key, group_df in grouped:
-                try:
-                    # Validate entry balance
-                    total_debit = group_df['debit_amount'].sum()
-                    total_credit = group_df['credit_amount'].sum()
-                    
-                    if abs(total_debit - total_credit) > 0.01:
-                        errors.append(f"Entry {group_key}: Unbalanced entry (Debit: {total_debit}, Credit: {total_credit})")
+                first_row = group_df.iloc[0]
+                lines = []
+                for _, row in group_df.iterrows():
+                    account = Account.query.filter_by(code=str(row['account_code']).strip()).first()
+                    if not account:
+                        errors.append(f"Entry {group_key}: account code {row['account_code']} not found")
                         continue
-                    
-                    # Create journal entry
-                    first_row = group_df.iloc[0]
-                    entry = JournalEntry(
-                        entry_number=DataExchangeService._generate_entry_number(),
-                        entry_date=pd.to_datetime(first_row['entry_date']).date(),
-                        description=first_row['description'],
-                        entry_type='manual',
-                        total_debit=Decimal(str(total_debit)),
-                        total_credit=Decimal(str(total_credit)),
-                        currency_id=1,  # Default currency
-                        created_by=1   # System import user
-                    )
-                    
-                    db.session.add(entry)
-                    db.session.flush()
-                    
-                    # Create journal entry lines
-                    for _, line_row in group_df.iterrows():
-                        account = Account.query.filter_by(code=line_row['account_code']).first()
-                        if not account:
-                            errors.append(f"Entry {group_key}: Account code {line_row['account_code']} not found")
-                            continue
-                        
-                        line = JournalEntryLine(
-                            journal_entry_id=entry.id,
-                            account_id=account.id,
-                            description=line_row.get('line_description', ''),
-                            debit_amount=Decimal(str(line_row['debit_amount'] or 0)),
-                            credit_amount=Decimal(str(line_row['credit_amount'] or 0)),
-                            line_number=1
-                        )
-                        
-                        db.session.add(line)
-                    
-                    imported_entries += 1
-                    
-                except Exception as e:
-                    errors.append(f"Entry {group_key}: {str(e)}")
-            
-            if not errors:
-                db.session.commit()
-            else:
+                    lines.append({'account_id': account.id,
+                                  'description': row.get('line_description') if 'line_description' in df.columns else None,
+                                  'debit_amount': str(row['debit_amount'] or 0),
+                                  'credit_amount': str(row['credit_amount'] or 0)})
+                payload = {'entry_date': pd.to_datetime(first_row['entry_date']).date().isoformat(),
+                           'description': str(first_row['description']), 'lines': lines}
+                if 'reference_number' in df.columns and not pd.isna(first_row['reference_number']):
+                    payload['reference_number'] = str(first_row['reference_number'])
+                values, error = _validate_entry_payload(payload)
+                if error:
+                    errors.append(f"Entry {group_key}: {error[0]['message']}")
+                    continue
+                number = next_number(JournalEntry.entry_number, f"JE{values['entry_date'].strftime('%Y%m')}", 4)
+                entry = JournalEntry(
+                    entry_number=number, entry_date=values['entry_date'], description=values['description'],
+                    entry_type=JournalEntryType.MANUAL, source='import', status='draft',
+                    reference_number=values['reference_number'],
+                    total_debit=values['total_debit'], total_credit=values['total_credit'],
+                    currency_id=values['currency'].id, exchange_rate=values['exchange_rate'],
+                    created_by=user.id)
+                db.session.add(entry)
+                db.session.flush()
+                for line in values['lines']:
+                    entry.lines.append(JournalEntryLine(**line))
+                db.session.flush()
+                imported.append(number)
+
+            if errors:
                 db.session.rollback()
                 return {'success': False, 'errors': errors}
-            
-            return {
-                'success': True,
-                'imported_entries': imported_entries,
-                'total_processed': len(grouped)
-            }
-            
+            log_audit_trail('journal_entries', 0, 'IMPORT', new_values={'entries': imported},
+                            user_id=user.id, commit=False)
+            db.session.commit()
+            return {'success': True, 'imported_entries': len(imported), 'total_processed': len(grouped),
+                    'entry_numbers': imported}
+
         except Exception as e:
             db.session.rollback()
             return {'success': False, 'error': str(e)}

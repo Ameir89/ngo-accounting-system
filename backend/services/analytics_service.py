@@ -77,7 +77,7 @@ class AdvancedAnalyticsService:
         for account in cash_accounts:
             # Calculate account balance
             balance_query = db.session.query(
-                func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+                func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
             ).join(JournalEntry).filter(
                 and_(
                     JournalEntryLine.account_id == account.id,
@@ -105,7 +105,7 @@ class AdvancedAnalyticsService:
             month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
             
             month_balance = db.session.query(
-                func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+                func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
             ).join(JournalEntry).filter(
                 and_(
                     JournalEntryLine.account_id.in_([acc.id for acc in cash_accounts]),
@@ -133,10 +133,11 @@ class AdvancedAnalyticsService:
             Account.id,
             Account.name,
             Account.code,
-            func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount).label('amount')
+            func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit).label('amount')
         ).join(JournalEntryLine).join(JournalEntry).filter(
             and_(
                 Account.account_type == AccountType.REVENUE,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
@@ -160,10 +161,11 @@ class AdvancedAnalyticsService:
         monthly_revenue = db.session.query(
             extract('year', JournalEntry.entry_date).label('year'),
             extract('month', JournalEntry.entry_date).label('month'),
-            func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount).label('amount')
+            func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit).label('amount')
         ).join(Account).filter(
             and_(
                 Account.account_type == AccountType.REVENUE,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
@@ -193,10 +195,11 @@ class AdvancedAnalyticsService:
             Account.id,
             Account.name,
             Account.code,
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount).label('amount')
+            func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit).label('amount')
         ).join(JournalEntryLine).join(JournalEntry).filter(
             and_(
                 Account.account_type == AccountType.EXPENSE,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
@@ -316,20 +319,22 @@ class AdvancedAnalyticsService:
         """Calculate key performance indicators"""
         # Get total revenue and expenses for the period
         total_revenue = db.session.query(
-            func.sum(JournalEntryLine.credit_amount - JournalEntryLine.debit_amount)
+            func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit)
         ).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == AccountType.REVENUE,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
         ).scalar() or Decimal('0')
         
         total_expenses = db.session.query(
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+            func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
         ).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == AccountType.EXPENSE,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
@@ -340,7 +345,7 @@ class AdvancedAnalyticsService:
         
         # Get total assets
         total_assets = db.session.query(
-            func.sum(JournalEntryLine.debit_amount - JournalEntryLine.credit_amount)
+            func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
         ).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == AccountType.ASSET,
@@ -372,13 +377,14 @@ class AdvancedAnalyticsService:
         
         current_amount = db.session.query(
             func.sum(
-                JournalEntryLine.credit_amount - JournalEntryLine.debit_amount 
+                JournalEntryLine.base_credit - JournalEntryLine.base_debit 
                 if metric_type == 'revenue' 
-                else JournalEntryLine.debit_amount - JournalEntryLine.credit_amount
+                else JournalEntryLine.base_debit - JournalEntryLine.base_credit
             )
         ).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == account_type,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(start_date, end_date),
                 JournalEntry.is_posted == True
             )
@@ -386,13 +392,14 @@ class AdvancedAnalyticsService:
         
         previous_amount = db.session.query(
             func.sum(
-                JournalEntryLine.credit_amount - JournalEntryLine.debit_amount 
+                JournalEntryLine.base_credit - JournalEntryLine.base_debit 
                 if metric_type == 'revenue' 
-                else JournalEntryLine.debit_amount - JournalEntryLine.credit_amount
+                else JournalEntryLine.base_debit - JournalEntryLine.base_credit
             )
         ).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == account_type,
+                JournalEntry.source != 'closing',
                 JournalEntry.entry_date.between(previous_start, previous_end),
                 JournalEntry.is_posted == True
             )

@@ -1,7 +1,10 @@
 // frontend/src/pages/ChartOfAccounts.jsx
 import { Plus, Search } from "lucide-react";
 import { useState } from "react";
-import AccountForm from "../components/Forms/AccountForm";
+import AccountForm, {
+  CLASSIFICATION_LABELS,
+  FUNCTIONAL_CLASSES,
+} from "../components/Forms/AccountForm";
 import AccountsTable from "../components/Tables/AccountsTable";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
@@ -302,6 +305,42 @@ const ChartOfAccounts = () => {
                 {viewingAccount.created_at ? formatDate(viewingAccount.created_at) : "-"}
               </dd>
             </div>
+            <div>
+              <dt className="font-medium text-gray-500">Statement classification</dt>
+              <dd className="text-gray-900 dark:text-white">
+                {CLASSIFICATION_LABELS[viewingAccount.effective_classification] ||
+                  viewingAccount.effective_classification ||
+                  "-"}
+                {!viewingAccount.statement_classification &&
+                  viewingAccount.effective_classification && (
+                    <span className="text-xs text-gray-500"> (inherited / default)</span>
+                  )}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-medium text-gray-500">Normal balance</dt>
+              <dd className="text-gray-900 dark:text-white capitalize">
+                {viewingAccount.effective_normal_balance || "-"}
+                {viewingAccount.is_contra && (
+                  <span className="badge badge-warning ml-2">Contra</span>
+                )}
+                {viewingAccount.is_postable === false && (
+                  <span className="badge badge-gray ml-2">Header</span>
+                )}
+              </dd>
+            </div>
+            {viewingAccount.account_type === "expense" && (
+              <div>
+                <dt className="font-medium text-gray-500">Functional class</dt>
+                <dd className="text-gray-900 dark:text-white">
+                  {(FUNCTIONAL_CLASSES.find(
+                    ([value]) => value === viewingAccount.effective_functional_class
+                  ) || [])[1] ||
+                    viewingAccount.effective_functional_class ||
+                    "-"}
+                </dd>
+              </div>
+            )}
             <div className="col-span-2">
               <dt className="font-medium text-gray-500">{t("description")}</dt>
               <dd className="text-gray-900 dark:text-white">{viewingAccount.description || "-"}</dd>

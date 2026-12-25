@@ -11,6 +11,9 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import SupplierForm from "../components/Forms/SupplierForm";
+import ApReconciliationPanel from "../components/Suppliers/ApReconciliationPanel";
+import PurchaseOrders from "../components/Suppliers/PurchaseOrders";
+import SupplierInvoices from "../components/Suppliers/SupplierInvoices";
 import Modal from "../components/UI/Modal";
 import { useLanguage } from "../contexts/LanguageContext";
 import { useAuth } from "../contexts/AuthContext";
@@ -29,12 +32,14 @@ const Suppliers = () => {
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState(null);
+  const [showApReconciliation, setShowApReconciliation] = useState(false);
 
   const { t, formatCurrency, formatDate } = useLanguage();
   const { hasPermission } = useAuth();
   const canCreate = hasPermission("supplier_create");
   const canUpdate = hasPermission("supplier_update");
   const canDelete = hasPermission("supplier_delete");
+  const canReconcileAp = hasPermission("reports_read");
 
   const params = { page: currentPage, per_page: 20 };
   if (searchTerm) params.search = searchTerm;
@@ -134,8 +139,17 @@ const Suppliers = () => {
             Manage your organization's suppliers and vendors
           </p>
         </div>
-        {canCreate && (
-          <div className="mt-4 flex md:mt-0 md:ml-4">
+        {(canCreate || canReconcileAp) && (
+          <div className="mt-4 flex gap-3 md:mt-0 md:ml-4">
+            {canReconcileAp && (
+              <button
+                onClick={() => setShowApReconciliation((v) => !v)}
+                className="btn-secondary"
+              >
+                {showApReconciliation ? "Hide AP Reconciliation" : "AP Reconciliation"}
+              </button>
+            )}
+            {canCreate && (
             <button
               onClick={() => {
                 setEditingSupplier(null);
@@ -146,9 +160,24 @@ const Suppliers = () => {
               <Plus className="h-4 w-4 mr-2" />
               {t("Add Supplier")}
             </button>
+            )}
           </div>
         )}
       </div>
+
+      {/* Accounts payable: ledger vs open invoices */}
+      {canReconcileAp && showApReconciliation && (
+        <div className="card">
+          <div className="card-header">
+            <h3 className="text-base font-medium text-gray-900 dark:text-white">
+              Accounts Payable Reconciliation
+            </h3>
+          </div>
+          <div className="card-body">
+            <ApReconciliationPanel />
+          </div>
+        </div>
+      )}
 
       {/* Filters */}
       <div className="card">
@@ -412,10 +441,11 @@ const Suppliers = () => {
         isOpen={showDetails}
         onClose={() => setShowDetails(false)}
         title={`Supplier Details - ${selectedSupplier?.name || ""}`}
-        size="lg"
+        size="2xl"
       >
         {selectedSupplier && (
           <SupplierDetailsView
+            key={selectedSupplier.id}
             supplier={selectedSupplier}
             onClose={() => setShowDetails(false)}
             onEdit={
@@ -435,7 +465,44 @@ const Suppliers = () => {
 
 // Supplier Details Component (fields from GET /suppliers: contact_info,
 // business_info and statistics are nested)
+const DETAIL_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "invoices", label: "Invoices" },
+  { id: "orders", label: "Purchase Orders" },
+];
+
 const SupplierDetailsView = ({ supplier, onClose, onEdit }) => {
+  const [tab, setTab] = useState("overview");
+
+  return (
+    <div className="space-y-6">
+      <div className="border-b border-gray-200 dark:border-gray-700">
+        <nav className="-mb-px flex space-x-6">
+          {DETAIL_TABS.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setTab(item.id)}
+              className={`py-2 px-1 border-b-2 text-sm font-medium ${
+                tab === item.id
+                  ? "border-indigo-500 text-indigo-600 dark:text-indigo-400"
+                  : "border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+      {tab === "overview" && (
+        <SupplierOverview supplier={supplier} onClose={onClose} onEdit={onEdit} />
+      )}
+      {tab === "invoices" && <SupplierInvoices supplier={supplier} />}
+      {tab === "orders" && <PurchaseOrders supplier={supplier} />}
+    </div>
+  );
+};
+
+const SupplierOverview = ({ supplier, onClose, onEdit }) => {
   const { formatCurrency, formatDate } = useLanguage();
   const contact = supplier.contact_info || {};
   const business = supplier.business_info || {};
