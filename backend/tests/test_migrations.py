@@ -100,3 +100,46 @@ def test_upgrade_is_idempotent(setup_app):
     assert _revision() == _head()
     assert database_setup.migrate_database() == []
     assert _revision() == _head()
+
+
+def test_0003_backfills_existing_books(setup_app):
+    """Posted history keeps its meaning after the Phase 3 upgrade (G03/G12/G16)."""
+    upgrade(directory=database_setup.MIGRATIONS_DIR, revision='0002')
+    with db.engine.begin() as c:
+        c.execute(text("INSERT INTO currencies (id, code, name, is_base_currency, is_active) "
+                       "VALUES (1, 'USD', 'US Dollar', true, true), (2, 'EUR', 'Euro', false, true)"))
+        c.execute(text("INSERT INTO roles (id, name, permissions) VALUES (1, 'Administrator', '[\"*\"]')"))
+        c.execute(text("INSERT INTO users (id, username, email, password, first_name, last_name, role_id) "
+                       "VALUES (1, 'admin', 'a@x.org', 'x', 'A', 'B', 1)"))
+        # No explicit account ids: the migration inserts accounts and needs the sequence intact
+        c.execute(text("INSERT INTO accounts (code, name, account_type, level) VALUES "
+                       "('1111', 'Bank', 'ASSET', 0), ('1220', 'Accumulated Depreciation', 'ASSET', 0), "
+                       "('5500', 'Depreciation Expense', 'EXPENSE', 0)"))
+        ids = dict(c.execute(text("SELECT code, id FROM accounts")).all())
+        bank, accumulated, expense = ids['1111'], ids['1220'], ids['5500']
+        c.execute(text(
+            "INSERT INTO journal_entries (id, entry_number, entry_date, description, entry_type, reference_number, "
+            "total_debit, total_credit, currency_id, exchange_rate, is_posted, created_by) VALUES "
+            "(1, 'JE1', '2026-01-31', 'eur entry', 'MANUAL', NULL, 10.01, 10.01, 2, 1.333333, true, 1), "
+            "(2, 'JE2', '2026-02-01', 'reversal', 'MANUAL', 'REV:JE1', 10.01, 10.01, 2, 1.333333, true, 1), "
+            "(3, 'JE3', '2026-02-02', 'draft', 'MANUAL', NULL, 5, 5, 1, 1, false, 1)"))
+        c.execute(text(
+            "INSERT INTO journal_entry_lines (journal_entry_id, account_id, debit_amount, credit_amount, line_number) "
+            f"VALUES (1, {expense}, 10.01, 0, 1), (1, {accumulated}, 0, 10.01, 2), "
+            f"(2, {accumulated}, 10.01, 0, 1), (2, {expense}, 0, 10.01, 2), "
+            f"(3, {expense}, 5, 0, 1), (3, {bank}, 0, 5, 2)"))
+
+    upgrade(directory=database_setup.MIGRATIONS_DIR)
+
+    with db.engine.connect() as c:
+        statuses = dict(c.execute(text("SELECT entry_number, status FROM journal_entries")).all())
+        assert statuses == {'JE1': 'posted', 'JE2': 'posted', 'JE3': 'draft'}
+        sources = dict(c.execute(text("SELECT entry_number, source FROM journal_entries")).all())
+        assert sources['JE2'] == 'reversal' and sources['JE1'] == 'manual'
+        base = c.execute(text("SELECT base_debit, base_credit FROM journal_entry_lines "
+                              "WHERE journal_entry_id = 1 ORDER BY line_number")).all()
+        assert [(float(d), float(cr)) for d, cr in base] == [(13.35, 0.0), (0.0, 13.35)]
+        assert c.execute(text("SELECT is_contra FROM accounts WHERE code = '1220'")).scalar() in (True, 1)
+        assert c.execute(text("SELECT is_contra FROM accounts WHERE code = '1111'")).scalar() in (False, 0)
+        assert set(c.execute(text("SELECT code FROM accounts")).scalars()) >= {'4400', '5600'}
+    assert database_setup.schema_drift() == []

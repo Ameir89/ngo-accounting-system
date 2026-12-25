@@ -21,6 +21,18 @@ MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migra
 # The revision that matches the schema db.create_all() produced before migrations
 # existed (plus new tables, which adoption creates).
 BASELINE_REVISION = '0001'
+# Tables created by the baseline revision. Tables added later come from their own revision.
+BASELINE_TABLES = {
+    'accounts', 'cost_centers', 'currencies', 'donors', 'fixed_assets', 'ip_lockouts', 'login_attempts',
+    'roles', 'suppliers', 'exchange_rates', 'organization_settings', 'projects', 'purchase_orders',
+    'supplier_invoices', 'users', 'audit_logs', 'budgets', 'grants', 'journal_entries',
+    'password_reset_tokens', 'payments', 'purchase_order_lines', 'token_blocklist', 'user_sessions',
+    'user_token_revocations', 'budget_lines', 'depreciation_entries', 'journal_entry_lines',
+}
+# Baseline tables that later revisions alter: they cannot be recreated from the
+# current models during adoption (the later revision would add columns twice).
+ALTERED_AFTER_BASELINE = {'accounts', 'budgets', 'journal_entries', 'journal_entry_lines',
+                          'organization_settings'}
 
 
 def create_app(database_url=None):
@@ -56,13 +68,18 @@ def migrate_database():
     """Bring the schema to the latest Alembic revision.
 
     A database built with db.create_all() before migrations existed has tables
-    but no alembic_version: its missing (new) tables are created, it is stamped
-    with the baseline revision, and later revisions are applied. Existing tables
+    but no alembic_version: its missing baseline tables are created, it is
+    stamped with the baseline revision, and later revisions are applied. Existing tables
     and data are not modified.
     """
     existing = set(inspect(db.engine).get_table_names())
     if existing and 'alembic_version' not in existing:
-        missing = [table for table in db.metadata.sorted_tables if table.name not in existing]
+        missing = [table for table in db.metadata.sorted_tables
+                   if table.name in BASELINE_TABLES and table.name not in existing]
+        blocked = sorted(t.name for t in missing if t.name in ALTERED_AFTER_BASELINE)
+        if blocked:
+            raise RuntimeError(f"Cannot adopt this database: core table(s) {', '.join(blocked)} are missing. "
+                               "Restore them from a backup or start from an empty database.")
         print(f"Adopting existing database: creating {len(missing)} missing table(s) "
               f"and stamping revision {BASELINE_REVISION}...")
         db.metadata.create_all(db.engine, tables=missing)
@@ -204,13 +221,14 @@ def create_chart_of_accounts():
         {'code': '1120', 'name': 'Accounts Receivable', 'name_ar': 'الذمم المدينة', 'account_type': AccountType.ASSET, 'parent_code': '1100', 'level': 2},
         {'code': '1121', 'name': 'Grants Receivable', 'name_ar': 'المنح المستحقة', 'account_type': AccountType.ASSET, 'parent_code': '1120', 'level': 3},
         {'code': '1122', 'name': 'Donations Receivable', 'name_ar': 'التبرعات المستحقة', 'account_type': AccountType.ASSET, 'parent_code': '1120', 'level': 3},
+        {'code': '1130', 'name': 'Staff Advances', 'name_ar': 'سلف الموظفين', 'account_type': AccountType.ASSET, 'parent_code': '1100', 'level': 2},
         
         # Fixed Assets
         {'code': '1200', 'name': 'Fixed Assets', 'name_ar': 'الأصول الثابتة', 'account_type': AccountType.ASSET, 'parent_code': '1000', 'level': 1},
         {'code': '1210', 'name': 'Property and Equipment', 'name_ar': 'الممتلكات والمعدات', 'account_type': AccountType.ASSET, 'parent_code': '1200', 'level': 2},
         {'code': '1211', 'name': 'Office Equipment', 'name_ar': 'معدات المكتب', 'account_type': AccountType.ASSET, 'parent_code': '1210', 'level': 3},
         {'code': '1212', 'name': 'Vehicles', 'name_ar': 'المركبات', 'account_type': AccountType.ASSET, 'parent_code': '1210', 'level': 3},
-        {'code': '1220', 'name': 'Accumulated Depreciation', 'name_ar': 'مجمع الاستهلاك', 'account_type': AccountType.ASSET, 'parent_code': '1200', 'level': 2},
+        {'code': '1220', 'name': 'Accumulated Depreciation', 'name_ar': 'مجمع الاستهلاك', 'account_type': AccountType.ASSET, 'parent_code': '1200', 'level': 2, 'is_contra': True},
         
         # Liabilities
         {'code': '2000', 'name': 'LIABILITIES', 'name_ar': 'الالتزامات', 'account_type': AccountType.LIABILITY, 'level': 0},
@@ -228,15 +246,16 @@ def create_chart_of_accounts():
         {'code': '4100', 'name': 'Grant Revenue', 'name_ar': 'إيرادات المنح', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
         {'code': '4200', 'name': 'Donation Revenue', 'name_ar': 'إيرادات التبرعات', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
         {'code': '4300', 'name': 'Service Revenue', 'name_ar': 'إيرادات الخدمات', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
+        {'code': '4400', 'name': 'Foreign Exchange Gain', 'name_ar': 'أرباح فروق العملة', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
         
         # Expenses
         {'code': '5000', 'name': 'EXPENSES', 'name_ar': 'المصروفات', 'account_type': AccountType.EXPENSE, 'level': 0},
-        {'code': '5100', 'name': 'Program Services', 'name_ar': 'خدمات البرامج', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1},
+        {'code': '5100', 'name': 'Program Services', 'name_ar': 'خدمات البرامج', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1, 'functional_class': 'program'},
         {'code': '5110', 'name': 'Education Programs', 'name_ar': 'برامج التعليم', 'account_type': AccountType.EXPENSE, 'parent_code': '5100', 'level': 2},
         {'code': '5120', 'name': 'Health Programs', 'name_ar': 'برامج الصحة', 'account_type': AccountType.EXPENSE, 'parent_code': '5100', 'level': 2},
         {'code': '5200', 'name': 'Supporting Services', 'name_ar': 'الخدمات الداعمة', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1},
-        {'code': '5210', 'name': 'Management and General', 'name_ar': 'الإدارة والعموم', 'account_type': AccountType.EXPENSE, 'parent_code': '5200', 'level': 2},
-        {'code': '5220', 'name': 'Fundraising', 'name_ar': 'جمع التبرعات', 'account_type': AccountType.EXPENSE, 'parent_code': '5200', 'level': 2},
+        {'code': '5210', 'name': 'Management and General', 'name_ar': 'الإدارة والعموم', 'account_type': AccountType.EXPENSE, 'parent_code': '5200', 'level': 2, 'functional_class': 'management_general'},
+        {'code': '5220', 'name': 'Fundraising', 'name_ar': 'جمع التبرعات', 'account_type': AccountType.EXPENSE, 'parent_code': '5200', 'level': 2, 'functional_class': 'fundraising'},
         {'code': '5300', 'name': 'Personnel Costs', 'name_ar': 'تكاليف الموظفين', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1},
         {'code': '5310', 'name': 'Salaries and Wages', 'name_ar': 'الرواتب والأجور', 'account_type': AccountType.EXPENSE, 'parent_code': '5300', 'level': 2},
         {'code': '5320', 'name': 'Employee Benefits', 'name_ar': 'مزايا الموظفين', 'account_type': AccountType.EXPENSE, 'parent_code': '5300', 'level': 2},
@@ -245,8 +264,12 @@ def create_chart_of_accounts():
         {'code': '5420', 'name': 'Utilities', 'name_ar': 'المرافق', 'account_type': AccountType.EXPENSE, 'parent_code': '5400', 'level': 2},
         {'code': '5430', 'name': 'Communications', 'name_ar': 'الاتصالات', 'account_type': AccountType.EXPENSE, 'parent_code': '5400', 'level': 2},
         {'code': '5500', 'name': 'Depreciation Expense', 'name_ar': 'مصروف الاستهلاك', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1},
+        {'code': '5600', 'name': 'Foreign Exchange Loss', 'name_ar': 'خسائر فروق العملة', 'account_type': AccountType.EXPENSE, 'parent_code': '5000', 'level': 1},
     ]
     
+    # Header accounts (those that have sub-accounts) take no postings
+    parent_codes = {a['parent_code'] for a in accounts_data if 'parent_code' in a}
+
     # Create accounts with proper parent relationships
     created_accounts = {}
     
@@ -254,7 +277,8 @@ def create_chart_of_accounts():
         if not Account.query.filter_by(code=account_data['code']).first():
             parent_id = None
             if 'parent_code' in account_data:
-                parent_account = created_accounts.get(account_data['parent_code'])
+                parent_account = (created_accounts.get(account_data['parent_code'])
+                                  or Account.query.filter_by(code=account_data['parent_code']).first())
                 if parent_account:
                     parent_id = parent_account.id
             
@@ -264,7 +288,10 @@ def create_chart_of_accounts():
                 name_ar=account_data['name_ar'],
                 account_type=account_data['account_type'],
                 parent_id=parent_id,
-                level=account_data['level']
+                level=account_data['level'],
+                is_contra=account_data.get('is_contra', False),
+                functional_class=account_data.get('functional_class'),
+                is_postable=account_data['code'] not in parent_codes,
             )
             db.session.add(account)
             db.session.flush()  # Get the ID

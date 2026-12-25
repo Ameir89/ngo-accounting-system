@@ -1,6 +1,6 @@
 // frontend/src/pages/Reports.jsx
 import { Calendar, Download, Eye, FileSpreadsheet, FileText } from 'lucide-react';
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import Modal from '../components/UI/Modal';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -12,6 +12,17 @@ import {
 } from '../hooks/useApi/reportsAndDashboard';
 
 const today = () => new Date().toISOString().split('T')[0];
+
+// The base currency of the report being shown (report_info.currency).
+const ReportCurrencyContext = createContext(undefined);
+
+// Amount formatter for report views: signed (negatives keep their minus sign)
+// and in the report's base currency.
+const useReportMoney = () => {
+  const formatCurrency = useReportMoney();
+  const currency = useContext(ReportCurrencyContext);
+  return (amount) => formatCurrency(amount, currency);
+};
 const startOfYear = () => `${new Date().getFullYear()}-01-01`;
 
 // Each report declares the inputs its backend endpoint accepts (backend/api/reports.py)
@@ -388,15 +399,18 @@ const Empty = ({ children = 'No data for the selected options.' }) => (
 const pct = (value) => (typeof value === 'number' ? `${value.toFixed(1)}%` : '-');
 
 const LineItems = ({ title, items, amountKey = 'balance' }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   if (!items?.length) return null;
   return (
     <div className="space-y-1">
       <h4 className="font-medium">{title}</h4>
       {items.map(item => (
-        <div key={item.account_id} className="flex justify-between pl-4">
-          <span>{item.account_code} - {item.account_name}</span>
-          <span>{formatCurrency(item[amountKey])}</span>
+        <div
+          key={item.account_id ?? item.account_name}
+          className={`flex justify-between pl-4 ${item.account_code ? '' : 'italic text-gray-600 dark:text-gray-400'}`}
+        >
+          <span>{item.account_code ? `${item.account_code} - ${item.account_name}` : item.account_name}</span>
+          <span className={item[amountKey] < 0 ? 'text-red-600' : ''}>{formatCurrency(item[amountKey] || 0)}</span>
         </div>
       ))}
     </div>
@@ -404,7 +418,7 @@ const LineItems = ({ title, items, amountKey = 'balance' }) => {
 };
 
 const TotalRow = ({ label, amount }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   return (
     <div className="border-t pt-2 font-semibold flex justify-between">
       <span>{label}</span>
@@ -414,7 +428,7 @@ const TotalRow = ({ label, amount }) => {
 };
 
 const TrialBalanceView = ({ data }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   const accounts = data.all_accounts || [];
   const summary = data.summary || {};
   if (!accounts.length) return <Empty>No posted balances as of this date.</Empty>;
@@ -461,6 +475,7 @@ const TrialBalanceView = ({ data }) => {
 };
 
 const BalanceSheetView = ({ data }) => {
+  const formatCurrency = useReportMoney();
   const current = data.current_period || {};
   const assets = current.assets || {};
   const liabilities = current.liabilities || {};
@@ -488,17 +503,24 @@ const BalanceSheetView = ({ data }) => {
           />
         </div>
       </div>
+      <p className="mt-3 text-xs text-gray-500">
+        Balances are signed: contra accounts and overdrawn balances show as negative amounts.
+      </p>
       {summary.balance_check === false && (
-        <p className="mt-3 text-sm text-red-600">
-          Assets do not equal liabilities plus equity (unclosed revenue and expenses are not included).
-        </p>
+        <div className="mt-3 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+          <p className="font-semibold">The balance sheet does not balance.</p>
+          <p>
+            Total assets differ from total liabilities plus net assets by{' '}
+            {formatCurrency(summary.difference || 0)}. Check for unposted or one-sided entries and review the trial balance.
+          </p>
+        </div>
       )}
     </>
   );
 };
 
 const IncomeStatementView = ({ data }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   const current = data.current_period || {};
   const revenues = current.revenues || {};
   const expenses = current.expenses || {};
@@ -531,7 +553,8 @@ const IncomeStatementView = ({ data }) => {
 };
 
 const CashFlowView = ({ data }) => {
-  const { formatCurrency, formatDate } = useLanguage();
+  const formatCurrency = useReportMoney();
+  const { formatDate } = useLanguage();
   const summary = data.cash_flow_summary || {};
   const section = (title, rows, total) => (
     <div className="space-y-1">
@@ -563,7 +586,7 @@ const CashFlowView = ({ data }) => {
 };
 
 const GrantUtilizationView = ({ data }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   const grants = data.grants || [];
   const summary = data.summary || {};
   if (!grants.length) return <Empty>No active grants.</Empty>;
@@ -607,7 +630,7 @@ const GrantUtilizationView = ({ data }) => {
 };
 
 const ProjectSummaryView = ({ data }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   const projects = data.projects || [];
   if (!projects.length) return <Empty>No active projects.</Empty>;
   return (
@@ -643,7 +666,7 @@ const ProjectSummaryView = ({ data }) => {
 };
 
 const BudgetComparisonView = ({ data }) => {
-  const { formatCurrency } = useLanguage();
+  const formatCurrency = useReportMoney();
   const comparisons = data.comparisons || [];
   if (!comparisons.length) return <Empty>No active budgets.</Empty>;
   return (
@@ -731,7 +754,9 @@ const ReportPreview = ({ report, exports, exporting, onExport, formatDate }) => 
           {period && <p className="text-gray-600 dark:text-gray-400">{period}</p>}
           {info.currency && <p className="text-xs text-gray-500">Currency: {info.currency}</p>}
         </div>
-        {View ? <View data={data} /> : <Empty />}
+        <ReportCurrencyContext.Provider value={info.currency || undefined}>
+          {View ? <View data={data} /> : <Empty />}
+        </ReportCurrencyContext.Provider>
       </div>
 
       {/* Export Options */}

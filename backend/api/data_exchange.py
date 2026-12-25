@@ -1,5 +1,5 @@
 # backend/api/data_exchange.py - Data Import/Export API
-from flask import current_app, Blueprint, request, jsonify, send_file
+from flask import current_app, Blueprint, request, jsonify, send_file, g
 from flask_jwt_extended import jwt_required
 from werkzeug.utils import secure_filename
 import os
@@ -81,7 +81,7 @@ def import_journal_entries():
         file_type = 'excel' if filename.endswith(('.xlsx', '.xls')) else 'csv'
         
         # Import journal entries
-        result = DataExchangeService.import_journal_entries(file_content, file_type)
+        result = DataExchangeService.import_journal_entries(file_content, file_type, user=g.current_user)
         
         if result['success']:
             return jsonify({

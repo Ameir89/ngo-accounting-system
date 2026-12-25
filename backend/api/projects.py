@@ -324,3 +324,53 @@ def get_project_expenses(project_id):
             'end_date': end_date
         }
     })
+
+
+# ---------------------------------------------------------------- activities (G14)
+
+def _serialize_activity(activity):
+    return {'id': activity.id, 'project_id': activity.project_id, 'code': activity.code, 'name': activity.name,
+            'is_active': activity.is_active}
+
+
+@projects_bp.route('/<int:project_id>/activities', methods=['GET'])
+@check_permission('project_read')
+def list_project_activities(project_id):
+    from models import ProjectActivity
+    Project.query.get_or_404(project_id)
+    activities = ProjectActivity.query.filter_by(project_id=project_id).order_by(ProjectActivity.code).all()
+    return jsonify({'activities': [_serialize_activity(a) for a in activities]})
+
+
+@projects_bp.route('/<int:project_id>/activities', methods=['POST'])
+@check_permission('project_update')
+def create_project_activity(project_id):
+    from models import ProjectActivity
+    Project.query.get_or_404(project_id)
+    data = request.get_json(silent=True) or {}
+    code, name = str(data.get('code') or '').strip(), str(data.get('name') or '').strip()
+    if not code or not name:
+        return jsonify({'message': 'code and name are required'}), 400
+    if ProjectActivity.query.filter_by(project_id=project_id, code=code).first():
+        return jsonify({'message': f'Activity {code} already exists in this project'}), 409
+    activity = ProjectActivity(project_id=project_id, code=code[:20], name=name[:200])
+    db.session.add(activity)
+    db.session.flush()
+    log_audit_trail('project_activities', activity.id, 'INSERT', new_values=_serialize_activity(activity),
+                    commit=False)
+    db.session.commit()
+    return jsonify(_serialize_activity(activity)), 201
+
+
+@projects_bp.route('/activities/<int:activity_id>', methods=['PUT'])
+@check_permission('project_update')
+def update_project_activity(activity_id):
+    from models import ProjectActivity
+    activity = ProjectActivity.query.get_or_404(activity_id)
+    data = request.get_json(silent=True) or {}
+    if 'name' in data and str(data['name']).strip():
+        activity.name = str(data['name']).strip()[:200]
+    if 'is_active' in data:
+        activity.is_active = parse_bool(data['is_active'])
+    db.session.commit()
+    return jsonify(_serialize_activity(activity))

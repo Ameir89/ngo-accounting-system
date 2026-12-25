@@ -15,15 +15,21 @@ privilege:
 - Data Entry Clerk   enters journal drafts only.
 - Auditor            read-only access to everything, including the audit log.
 
-Note: holding both journal_create and journal_post (Financial Manager) still
-lets one person create and post the same entry. Enforcing maker != checker
-is planned for Phase 3 (G12).
+Holding both journal_create and journal_post (Financial Manager) does not let
+one person prepare and post the same entry: the posting service refuses it
+while segregation of duties is on in the organization settings (G12).
 """
 import json
 
 PERMISSION_GROUPS = {
     'account': ['account_read', 'account_create', 'account_update', 'account_delete'],
-    'journal': ['journal_read', 'journal_create', 'journal_update', 'journal_delete', 'journal_post'],
+    'journal': ['journal_read', 'journal_create', 'journal_update', 'journal_delete', 'journal_approve',
+                'journal_post'],
+    'period': ['period_read', 'period_manage', 'year_end_close'],
+    'fx': ['fx_revaluation'],
+    'treasury': ['bank_account_read', 'bank_account_manage', 'bank_reconcile', 'voucher_read', 'voucher_create',
+                 'voucher_approve', 'advance_read', 'advance_create', 'advance_approve'],
+    'attachment': ['attachment_read', 'attachment_upload', 'attachment_delete'],
     'cost_center': ['cost_center_read', 'cost_center_create', 'cost_center_update', 'cost_center_delete'],
     'project': ['project_read', 'project_create', 'project_update', 'project_delete'],
     'budget': ['budget_read', 'budget_create', 'budget_update', 'budget_delete', 'budget_approve'],
@@ -31,7 +37,7 @@ PERMISSION_GROUPS = {
     'grant': ['grant_read', 'grant_create', 'grant_update', 'grant_delete'],
     'currency': ['currency_read', 'currency_create', 'currency_update'],
     'supplier': ['supplier_read', 'supplier_create', 'supplier_update', 'supplier_delete',
-                 'supplier_invoice_create'],
+                 'supplier_invoice_create', 'supplier_invoice_approve'],
     'purchase_order': ['purchase_order_read', 'purchase_order_create', 'purchase_order_update'],
     'payment': ['payment_read', 'payment_create'],
     'asset': ['asset_read', 'asset_create', 'asset_update', 'asset_delete'],
@@ -49,7 +55,11 @@ READ_PERMISSIONS = sorted(p for p in ALL_PERMISSIONS if p.endswith('_read'))
 
 _FINANCE_WRITE = [
     'account_create', 'account_update', 'account_delete',
-    'journal_create', 'journal_update', 'journal_delete', 'journal_post',
+    'journal_create', 'journal_update', 'journal_delete', 'journal_approve', 'journal_post',
+    'period_manage', 'year_end_close', 'fx_revaluation',
+    'bank_account_manage', 'bank_reconcile', 'voucher_create', 'voucher_approve',
+    'advance_create', 'advance_approve', 'attachment_upload', 'attachment_delete',
+    'supplier_invoice_approve',
     'cost_center_create', 'cost_center_update', 'cost_center_delete',
     'project_create', 'project_update', 'project_delete',
     'budget_create', 'budget_update', 'budget_delete', 'budget_approve',
@@ -79,9 +89,11 @@ DEFAULT_ROLES = [
         'description': 'Prepares accounting transactions (cannot post)',
         'permissions': sorted({
             'account_read', 'journal_read', 'journal_create', 'journal_update', 'journal_delete',
-            'cost_center_read', 'project_read', 'budget_read', 'donor_read', 'grant_read',
+            'period_read', 'cost_center_read', 'project_read', 'budget_read', 'donor_read', 'grant_read',
             'currency_read', 'supplier_read', 'supplier_invoice_create', 'purchase_order_read',
             'payment_read', 'asset_read', 'reports_read', 'dashboard_read',
+            'bank_account_read', 'voucher_read', 'voucher_create', 'advance_read', 'advance_create',
+            'attachment_read', 'attachment_upload',
         }),
     },
     {
@@ -90,6 +102,7 @@ DEFAULT_ROLES = [
         'permissions': sorted({
             'account_read', 'journal_read', 'journal_create', 'journal_update',
             'cost_center_read', 'project_read', 'currency_read', 'dashboard_read',
+            'attachment_read', 'attachment_upload',
         }),
     },
     {

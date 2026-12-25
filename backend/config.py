@@ -34,6 +34,12 @@ class Config:
     MAIL_USE_TLS = True
     MAIL_USE_SSL = False
 
+    # Attachments (G26): stored under UPLOAD_FOLDER/attachments. Keep this
+    # folder on a persistent volume and include it in backups.
+    UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
+    MAX_ATTACHMENT_BYTES = int(os.environ.get('MAX_ATTACHMENT_BYTES') or 10 * 1024 * 1024)
+    MAX_CONTENT_LENGTH = MAX_ATTACHMENT_BYTES + 1024 * 1024
+
     # Rate limiting (Flask-Limiter). Use Redis when running several workers.
     RATELIMIT_STORAGE_URI = (
         os.environ.get('RATELIMIT_STORAGE_URI') or os.environ.get('REDIS_URL') or 'memory://'

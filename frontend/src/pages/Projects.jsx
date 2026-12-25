@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
+import ProjectActivities from "../components/Projects/ProjectActivities";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 import Modal from "../components/UI/Modal";
@@ -842,6 +843,9 @@ const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
           )}
         </div>
       </div>
+
+      {/* Activities (line dimension) */}
+      <ProjectActivities projectId={project.id} canUpdate={can.update} />
 
       {/* Expenses by account */}
       <div>

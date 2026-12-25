@@ -1,20 +1,34 @@
 // frontend/src/components/Forms/JournalEntryForm.jsx - Optimized Version
-import { AlertCircle, CheckCircle, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { useAccounts } from "../../hooks/useApi/accounts";
 import { useCurrencies } from "../../hooks/useApi/other";
 import { numberUtils } from "../../services/utils";
+import LineDimensions, {
+  dimensionPayload,
+  dimensionsFromLine,
+  emptyDimensions,
+  hasDimensions,
+  useDimensionOptions,
+} from "./LineDimensions";
 
 const emptyLine = () => ({
   account_id: "",
   description: "",
   debit_amount: "",
   credit_amount: "",
-  cost_center_id: "",
-  project_id: "",
+  // project, cost center, grant, activity, budget line (optional)
+  ...emptyDimensions(),
 });
 
 // API line (numbers, extra read-only fields) -> form line (strings)
@@ -24,11 +38,8 @@ const toFormLine = (line) => ({
   debit_amount: line.debit_amount > 0 ? Number(line.debit_amount).toFixed(2) : "",
   credit_amount:
     line.credit_amount > 0 ? Number(line.credit_amount).toFixed(2) : "",
-  cost_center_id: line.cost_center_id ? String(line.cost_center_id) : "",
-  project_id: line.project_id ? String(line.project_id) : "",
+  ...dimensionsFromLine(line),
 });
-
-const optionalId = (value) => (value ? Number(value) : null);
 
 // Validation rules
 const validationRules = {
@@ -227,6 +238,19 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
     { is_active: true, per_page: 100 },
     { enabled: hasPermission("currency_read") }
   );
+  const dimensionOptions = useDimensionOptions();
+  // Lines whose dimension selectors are shown (lines with values always are)
+  const [openDimensions, setOpenDimensions] = useState(() => new Set());
+  const toggleDimensions = useCallback(
+    (fieldId) =>
+      setOpenDimensions((prev) => {
+        const next = new Set(prev);
+        if (next.has(fieldId)) next.delete(fieldId);
+        else next.add(fieldId);
+        return next;
+      }),
+    []
+  );
   const [balanceError, setBalanceError] = useState(false);
   const [lineError, setLineError] = useState("");
 
@@ -359,8 +383,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
           debit_amount: debit,
           credit_amount: credit,
           description: line.description || null,
-          cost_center_id: optionalId(line.cost_center_id),
-          project_id: optionalId(line.project_id),
+          ...dimensionPayload(line),
         });
       }
 
@@ -410,6 +433,36 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
     () => (accountsData?.accounts || []).filter((account) => account.is_active),
     [accountsData]
   );
+
+  // Optional project / cost center / grant / activity / budget line of a line
+  const renderDimensions = (field, index) => {
+    const line = watchedLines?.[index] || {};
+    const expanded = openDimensions.has(field.id) || hasDimensions(line);
+    return (
+      <div className="space-y-2">
+        <button
+          type="button"
+          className="text-xs text-indigo-600 dark:text-indigo-400 flex items-center"
+          onClick={() => toggleDimensions(field.id)}
+        >
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 mr-1" />
+          ) : (
+            <ChevronRight className="h-3 w-3 mr-1" />
+          )}
+          Project, cost center, grant, activity and budget line
+        </button>
+        {expanded && (
+          <LineDimensions
+            value={line}
+            options={dimensionOptions}
+            disabled={loading || isSubmitting}
+            onChange={(name, value) => setValue(`lines.${index}.${name}`, value)}
+          />
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -564,10 +617,8 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
               </thead>
               <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                 {fields.map((field, index) => (
-                  <tr
-                    key={field.id}
-                    className="hover:bg-gray-50 dark:hover:bg-gray-700/50"
-                  >
+                  <Fragment key={field.id}>
+                  <tr className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
                     <td className="px-4 py-3">
                       <AccountSelector
                         value={watchedLines[index]?.account_id || ""}
@@ -628,6 +679,12 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
                       )}
                     </td>
                   </tr>
+                  <tr>
+                    <td colSpan="5" className="px-4 pb-3 pt-0">
+                      {renderDimensions(field, index)}
+                    </td>
+                  </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -694,6 +751,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
                     disabled={loading || isSubmitting}
                   />
                 </div>
+                {renderDimensions(field, index)}
               </div>
             ))}
           </div>

@@ -4,7 +4,7 @@ from flask_jwt_extended import jwt_required
 from datetime import datetime, date, timedelta
 from decimal import Decimal
 from sqlalchemy import text
-from models import db, OrganizationSettings, Currency
+from models import db, OrganizationSettings, Currency, JournalEntry, Account, AccountType
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
@@ -21,6 +21,73 @@ MAX_LOGO_SIZE = 2 * 1024 * 1024  # 2MB
 def allowed_logo_file(filename):
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_LOGO_EXTENSIONS
+
+POLICY_ACCOUNT_FIELDS = {
+    'closing_account_code': (AccountType.EQUITY,),
+    'fx_gain_account_code': (AccountType.REVENUE,),
+    'fx_loss_account_code': (AccountType.EXPENSE,),
+    'ap_account_code': (AccountType.LIABILITY,),
+    'advance_account_code': (AccountType.ASSET,),
+}
+ATTACHMENT_TYPES = ('journal_entry', 'supplier_invoice', 'voucher', 'advance', 'purchase_order')
+
+
+def _policies(settings):
+    return {
+        'journal_approval_threshold': float(settings.journal_approval_threshold or 0),
+        'enforce_segregation_of_duties': bool(settings.enforce_segregation_of_duties),
+        'closing_account_code': settings.closing_account_code,
+        'fx_gain_account_code': settings.fx_gain_account_code,
+        'fx_loss_account_code': settings.fx_loss_account_code,
+        'ap_account_code': settings.ap_account_code,
+        'advance_account_code': settings.advance_account_code,
+        'budget_control_mode': settings.budget_control_mode,
+        'attachment_required_types': [t for t in (settings.attachment_required_types or '').split(',') if t],
+        'attachment_required_threshold': float(settings.attachment_required_threshold or 0),
+    }
+
+
+def _apply_policies(settings, data):
+    """Accounting policy fields (Phase 3). Returns an error message or None."""
+    from utils.query_params import parse_bool
+    if 'journal_approval_threshold' in data:
+        try:
+            threshold = Decimal(str(data['journal_approval_threshold']))
+        except Exception:
+            return 'journal_approval_threshold must be a number'
+        if threshold < 0:
+            return 'journal_approval_threshold cannot be negative'
+        settings.journal_approval_threshold = threshold
+    if 'enforce_segregation_of_duties' in data:
+        settings.enforce_segregation_of_duties = parse_bool(data['enforce_segregation_of_duties'])
+    if 'budget_control_mode' in data:
+        if data['budget_control_mode'] not in ('off', 'warn', 'block'):
+            return "budget_control_mode must be 'off', 'warn' or 'block'"
+        settings.budget_control_mode = data['budget_control_mode']
+    if 'attachment_required_types' in data:
+        types = data['attachment_required_types']
+        types = types.split(',') if isinstance(types, str) else (types or [])
+        types = [t.strip() for t in types if t and t.strip()]
+        unknown = [t for t in types if t not in ATTACHMENT_TYPES]
+        if unknown:
+            return f"attachment_required_types: unknown type(s) {', '.join(unknown)}"
+        settings.attachment_required_types = ','.join(types)
+    if 'attachment_required_threshold' in data:
+        try:
+            threshold = Decimal(str(data['attachment_required_threshold']))
+        except Exception:
+            return 'attachment_required_threshold must be a number'
+        if threshold < 0:
+            return 'attachment_required_threshold cannot be negative'
+        settings.attachment_required_threshold = threshold
+    for field, types in POLICY_ACCOUNT_FIELDS.items():
+        if field in data:
+            account = Account.query.filter_by(code=str(data[field] or '')).first()
+            if account is None or account.account_type not in types:
+                return f'{field}: account {data[field]} not found or of the wrong type'
+            setattr(settings, field, account.code)
+    return None
+
 
 @organization_bp.route('/settings', methods=['GET'])
 @check_permission('organization_read')
@@ -68,6 +135,7 @@ def get_organization_settings():
             'fiscal_year_start': settings.fiscal_year_start.isoformat() if settings.fiscal_year_start else None,
             'fiscal_year_end': settings.fiscal_year_end.isoformat() if settings.fiscal_year_end else None
         },
+        'accounting_policies': _policies(settings),
         'system_settings': {
             'default_language': settings.default_language,
             'date_format': settings.date_format,
@@ -167,6 +235,11 @@ def update_organization_settings():
         if not currency or not currency.is_active:
             return jsonify({'message': 'Invalid base currency'}), 400
         
+        # Base amounts of posted lines are in the current base currency (G16):
+        # changing it afterwards would silently relabel every amount.
+        if currency.id != settings.base_currency_id and JournalEntry.query.filter_by(is_posted=True).first():
+            return jsonify({'message': 'The base currency cannot change once entries are posted'}), 409
+
         # Update the old base currency flag
         old_base_currency = Currency.query.filter_by(is_base_currency=True).first()
         if old_base_currency and old_base_currency.id != currency.id:
@@ -218,6 +291,11 @@ def update_organization_settings():
                 'valid_timezones': valid_timezones
             }), 400
         settings.time_zone = data['time_zone']
+
+    policy_error = _apply_policies(settings, data)
+    if policy_error:
+        db.session.rollback()
+        return jsonify({'message': policy_error}), 400
     
     try:
         settings.updated_at = datetime.utcnow()

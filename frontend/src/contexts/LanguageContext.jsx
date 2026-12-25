@@ -219,12 +219,19 @@ export const LanguageProvider = ({ children }) => {
     return new Intl.NumberFormat('en-US').format(number);
   };
 
+  // Negative amounts keep their minus sign. An empty currency falls back to
+  // USD; a code Intl does not know is shown after the number.
   const formatCurrency = (amount, currency = 'USD') => {
     const locale = language === 'ar' ? 'ar-SA' : 'en-US';
-    return new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: currency,
-    }).format(amount);
+    const code = currency || 'USD';
+    try {
+      return new Intl.NumberFormat(locale, {
+        style: 'currency',
+        currency: code,
+      }).format(amount);
+    } catch {
+      return `${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)} ${code}`;
+    }
   };
 
   const formatDate = (date) => {

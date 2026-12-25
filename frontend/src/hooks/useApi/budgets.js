@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiService } from "../../services/api";
 import { defaultQueryOptions } from "./core";
@@ -107,4 +107,108 @@ export const useBudgetVarianceAnalysis = (budgetId) => {
     enabled: !!budgetId,
     staleTime: 2 * 60 * 1000,
   });
+};
+
+// ===== BUDGET CONTROL (approved budgets) =====
+// GET /budgets/<id>/availability ->
+//   { version, status, control_mode, lines: [{ budget_line_id?, id, account_code,
+//     account_name, budgeted, actual, committed, available }], totals }
+export const useBudgetAvailability = (budgetId, options = {}) =>
+  useQuery({
+    queryKey: ["budgets", budgetId, "availability"],
+    queryFn: () => apiService.budgets.getAvailability(budgetId),
+    select: (data) => data.data,
+    enabled: !!budgetId,
+    ...defaultQueryOptions,
+    staleTime: 30 * 1000,
+    ...options,
+  });
+
+// GET /budgets/<id>/revisions -> { revisions, transfers }
+export const useBudgetRevisions = (budgetId, options = {}) =>
+  useQuery({
+    queryKey: ["budgets", budgetId, "revisions"],
+    queryFn: () => apiService.budgets.getRevisions(budgetId),
+    select: (data) => data.data,
+    enabled: !!budgetId,
+    ...defaultQueryOptions,
+    staleTime: 30 * 1000,
+    ...options,
+  });
+
+// { id, from_line_id, to_line_id, amount, reason } (409 when the source line
+// has no free budget)
+export const useBudgetTransfer = () =>
+  useBudgetMutation(
+    ({ id, ...data }) => apiService.budgets.createTransfer(id, data),
+    "Budget transferred between lines",
+    "Budget transfer failed:"
+  );
+
+// { id, reason, lines }
+export const useProposeBudgetRevision = () =>
+  useBudgetMutation(
+    ({ id, ...data }) => apiService.budgets.proposeRevision(id, data),
+    "Budget revision submitted for review",
+    "Propose revision failed:"
+  );
+
+// { revisionId, notes? } - 403 for the proposer
+export const useApproveBudgetRevision = () =>
+  useBudgetMutation(
+    ({ revisionId, notes }) =>
+      apiService.budgets.approveRevision(revisionId, notes ? { notes } : {}),
+    "Budget revision approved",
+    "Approve revision failed:"
+  );
+
+// { revisionId, reason }
+export const useRejectBudgetRevision = () =>
+  useBudgetMutation(
+    ({ revisionId, reason }) =>
+      apiService.budgets.rejectRevision(revisionId, { reason }),
+    "Budget revision rejected",
+    "Reject revision failed:"
+  );
+
+// Lines of APPROVED budgets, for the budget-line selector of document lines
+// (journal, invoice, voucher, settlement). Each line carries its budget's
+// name, project and period so the selector can filter and label it.
+export const useApprovedBudgetLines = (options = {}) => {
+  const enabled = options.enabled !== false;
+  const budgetsQuery = useQuery({
+    queryKey: ["budgets", { status: "approved", per_page: 100 }],
+    queryFn: () => apiService.budgets.getAll({ status: "approved", per_page: 100 }),
+    select: (data) => data.data?.budgets || [],
+    enabled,
+    ...defaultQueryOptions,
+  });
+  const budgets = budgetsQuery.data || [];
+  const lineQueries = useQueries({
+    queries: budgets.map((budget) => ({
+      queryKey: ["budgets", budget.id, "lines"],
+      queryFn: () => apiService.budgets.getLines(budget.id),
+      select: (data) => data.data,
+      enabled,
+      ...defaultQueryOptions,
+    })),
+  });
+  const lines = [];
+  lineQueries.forEach((query, index) => {
+    const budget = budgets[index];
+    (query.data?.budget_lines || []).forEach((line) =>
+      lines.push({
+        ...line,
+        budget_id: budget.id,
+        budget_name: budget.name,
+        budget_project_id: budget.project_id,
+        budget_start: budget.start_date,
+        budget_end: budget.end_date,
+      })
+    );
+  });
+  return {
+    lines,
+    isLoading: budgetsQuery.isLoading || lineQueries.some((q) => q.isLoading),
+  };
 };

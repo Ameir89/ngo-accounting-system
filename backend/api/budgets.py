@@ -5,7 +5,7 @@ from sqlalchemy import or_, func, and_
 from datetime import datetime, date
 from decimal import Decimal
 from models import (
-    db, Budget, BudgetLine, Project, Account, CostCenter, 
+    db, Budget, BudgetLine, BudgetRevision, BudgetTransfer, Project, Account, CostCenter,
     JournalEntry, JournalEntryLine, AccountType
 )
 from utils.decorators import check_permission
@@ -59,6 +59,7 @@ def _serialize_budget(budget, actual_expenses=None):
         'approved_by': _user_name(budget.approver),
         'approved_at': budget.approved_at.isoformat() if budget.approved_at else None,
         'review_notes': budget.review_notes,
+        'version': budget.version,
         'is_active': budget.is_active,
         'created_at': budget.created_at.isoformat() if budget.created_at else None
     }
@@ -447,3 +448,196 @@ def get_budget_variance_analysis(budget_id):
             'unfavorable_variances': len([v for v in variance_analysis if v['variance_type'] == 'unfavorable'])
         }
     })
+
+# ============================================================================
+# CONTROL (G19): availability, revisions, transfers
+# ============================================================================
+
+def _available_floor(line):
+    """What a line cannot go below: what is already spent or committed."""
+    from services import budget_control
+    status = budget_control.availability(line)
+    return Decimal(str(status['actual'])) + Decimal(str(status['committed']))
+
+
+@budgets_bp.route('/<int:budget_id>/availability', methods=['GET'])
+@check_permission('budget_read')
+def get_budget_availability(budget_id):
+    """Per line: budgeted, actual, committed (open purchase orders) and available."""
+    from services import budget_control
+    budget = Budget.query.get_or_404(budget_id)
+    lines = []
+    for line in budget.lines:
+        status = budget_control.availability(line)
+        lines.append({**_serialize_line(line), **status})
+    totals = {key: round(sum(l[key] for l in lines), 2) for key in ('budgeted', 'actual', 'committed', 'available')}
+    return jsonify({'budget_id': budget.id, 'version': budget.version, 'status': budget.status,
+                    'control_mode': budget_control.control_mode(), 'lines': lines, 'totals': totals})
+
+
+def _serialize_revision(revision):
+    import json
+    return {'id': revision.id, 'budget_id': revision.budget_id, 'version': revision.version,
+            'status': revision.status, 'reason': revision.reason, 'changes': json.loads(revision.changes),
+            'snapshot': json.loads(revision.snapshot) if revision.snapshot else None,
+            'created_by': revision.created_by, 'created_at': revision.created_at.isoformat(),
+            'reviewed_by': revision.reviewed_by,
+            'reviewed_at': revision.reviewed_at.isoformat() if revision.reviewed_at else None,
+            'review_notes': revision.review_notes}
+
+
+@budgets_bp.route('/<int:budget_id>/revisions', methods=['GET'])
+@check_permission('budget_read')
+def list_budget_revisions(budget_id):
+    Budget.query.get_or_404(budget_id)
+    revisions = BudgetRevision.query.filter_by(budget_id=budget_id).order_by(BudgetRevision.id.desc()).all()
+    transfers = BudgetTransfer.query.filter_by(budget_id=budget_id).order_by(BudgetTransfer.id.desc()).all()
+    return jsonify({
+        'revisions': [_serialize_revision(r) for r in revisions],
+        'transfers': [{'id': t.id, 'from_line_id': t.from_line_id, 'to_line_id': t.to_line_id,
+                       'amount': float(t.amount), 'reason': t.reason, 'created_by': t.created_by,
+                       'created_at': t.created_at.isoformat()} for t in transfers],
+    })
+
+
+@budgets_bp.route('/<int:budget_id>/revisions', methods=['POST'])
+@check_permission('budget_update')
+def propose_budget_revision(budget_id):
+    """Propose new amounts for an approved budget.
+
+    Body: {reason, lines: [{line_id, budgeted_amount} | {account_id, cost_center_id?, budgeted_amount}]}
+    Another user with budget_approve applies it.
+    """
+    import json
+    budget = Budget.query.get_or_404(budget_id)
+    if budget.status != 'approved':
+        return jsonify({'message': 'Only approved budgets are revised; edit a draft directly'}), 409
+    if BudgetRevision.query.filter_by(budget_id=budget.id, status='submitted').first():
+        return jsonify({'message': 'A revision of this budget is already waiting for review'}), 409
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get('reason') or '').strip()
+    if not reason:
+        return jsonify({'message': 'A reason is required'}), 400
+    changes = []
+    current = {line.id: line for line in budget.lines}
+    for index, item in enumerate(data.get('lines') or [], start=1):
+        amount, error = _parse_amount(item.get('budgeted_amount'), f'Line {index}: budgeted_amount')
+        if error:
+            return jsonify({'message': error}), 400
+        if item.get('line_id'):
+            if int(item['line_id']) not in current:
+                return jsonify({'message': f'Line {index}: budget line not in this budget'}), 400
+            changes.append({'line_id': int(item['line_id']), 'budgeted_amount': str(amount)})
+        else:
+            account = db.session.get(Account, item.get('account_id') or 0)
+            if account is None:
+                return jsonify({'message': f'Line {index}: account not found'}), 400
+            if item.get('cost_center_id') and not db.session.get(CostCenter, item['cost_center_id']):
+                return jsonify({'message': f'Line {index}: cost center not found'}), 400
+            changes.append({'account_id': account.id, 'cost_center_id': item.get('cost_center_id') or None,
+                            'budgeted_amount': str(amount)})
+    if not changes:
+        return jsonify({'message': 'A revision needs at least one line change'}), 400
+    revision = BudgetRevision(budget_id=budget.id, version=budget.version + 1, status='submitted',
+                              reason=reason, changes=json.dumps(changes), created_by=_current_user_id())
+    db.session.add(revision)
+    db.session.flush()
+    log_audit_trail('budget_revisions', revision.id, 'INSERT', new_values={'budget_id': budget.id,
+                    'version': revision.version, 'changes': changes}, commit=False)
+    db.session.commit()
+    return jsonify(_serialize_revision(revision)), 201
+
+
+@budgets_bp.route('/revisions/<int:revision_id>/<action>', methods=['POST'])
+@check_permission('budget_approve')
+def review_budget_revision(revision_id, action):
+    """approve: apply the revision (version + 1); reject: with a reason."""
+    import json
+    if action not in ('approve', 'reject'):
+        return jsonify({'message': 'Unknown action'}), 404
+    revision = BudgetRevision.query.get_or_404(revision_id)
+    if revision.status != 'submitted':
+        return jsonify({'message': f'This revision is {revision.status}'}), 409
+    if revision.created_by == _current_user_id():
+        return jsonify({'message': 'You proposed this revision; another user must review it'}), 403
+    data = request.get_json(silent=True) or {}
+    notes = str(data.get('notes') or data.get('reason') or '').strip() or None
+    budget = revision.budget_id and db.session.get(Budget, revision.budget_id)
+    if action == 'reject':
+        if not notes:
+            return jsonify({'message': 'A reason is required to reject a revision'}), 400
+        revision.status = 'rejected'
+    else:
+        current = {line.id: line for line in budget.lines}
+        snapshot = [{'line_id': l.id, 'account_id': l.account_id, 'budgeted_amount': str(l.budgeted_amount)}
+                    for l in budget.lines]
+        for change in json.loads(revision.changes):
+            amount = Decimal(change['budgeted_amount'])
+            if 'line_id' in change:
+                line = current[change['line_id']]
+                floor = _available_floor(line)
+                if amount < floor:
+                    db.session.rollback()
+                    return jsonify({'message': f'Line {line.id} cannot go below what is spent or committed '
+                                               f'({float(floor):,.2f})'}), 409
+                line.budgeted_amount = amount
+            else:
+                budget.lines.append(BudgetLine(account_id=change['account_id'],
+                                               cost_center_id=change.get('cost_center_id'),
+                                               budgeted_amount=amount))
+        db.session.flush()
+        budget.total_budget = sum((Decimal(str(l.budgeted_amount)) for l in budget.lines), Decimal('0'))
+        budget.version = revision.version
+        revision.snapshot = json.dumps(snapshot)
+        revision.status = 'approved'
+    revision.reviewed_by = _current_user_id()
+    revision.reviewed_at = datetime.utcnow()
+    revision.review_notes = notes
+    log_audit_trail('budget_revisions', revision.id, action.upper(), new_values={
+        'budget_id': revision.budget_id, 'version': revision.version, 'notes': notes}, commit=False)
+    db.session.commit()
+    return jsonify({**_serialize_revision(revision), 'budget': _serialize_budget(budget)})
+
+
+@budgets_bp.route('/<int:budget_id>/transfers', methods=['POST'])
+@check_permission('budget_approve')
+def transfer_between_lines(budget_id):
+    """Move budget from one line to another of an approved budget (total unchanged).
+
+    Body: {from_line_id, to_line_id, amount, reason}. The source line cannot go
+    below what is already spent or committed.
+    """
+    budget = Budget.query.get_or_404(budget_id)
+    if budget.status != 'approved':
+        return jsonify({'message': 'Transfers apply to approved budgets'}), 409
+    data = request.get_json(silent=True) or {}
+    lines = {line.id: line for line in budget.lines}
+    try:
+        source, target = lines[int(data.get('from_line_id'))], lines[int(data.get('to_line_id'))]
+    except (KeyError, TypeError, ValueError):
+        return jsonify({'message': 'from_line_id and to_line_id must be lines of this budget'}), 400
+    if source.id == target.id:
+        return jsonify({'message': 'Choose two different lines'}), 400
+    amount, error = _parse_amount(data.get('amount'), 'amount')
+    if error or amount == 0:
+        return jsonify({'message': error or 'amount must be positive'}), 400
+    reason = str(data.get('reason') or '').strip()
+    if not reason:
+        return jsonify({'message': 'A reason is required'}), 400
+    floor = _available_floor(source)
+    if Decimal(str(source.budgeted_amount)) - amount < floor:
+        return jsonify({'message': f'Only {float(Decimal(str(source.budgeted_amount)) - floor):,.2f} '
+                                   'of the source line is free to transfer'}), 409
+    source.budgeted_amount = Decimal(str(source.budgeted_amount)) - amount
+    target.budgeted_amount = Decimal(str(target.budgeted_amount)) + amount
+    transfer = BudgetTransfer(budget_id=budget.id, from_line_id=source.id, to_line_id=target.id, amount=amount,
+                              reason=reason, created_by=_current_user_id())
+    db.session.add(transfer)
+    budget.version += 1
+    db.session.flush()
+    log_audit_trail('budget_transfers', transfer.id, 'INSERT', new_values={
+        'budget_id': budget.id, 'from': source.id, 'to': target.id, 'amount': str(amount), 'reason': reason},
+        commit=False)
+    db.session.commit()
+    return jsonify({'id': transfer.id, 'budget': _serialize_budget(budget),
+                    'lines': [_serialize_line(source), _serialize_line(target)]}), 201

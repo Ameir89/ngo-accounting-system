@@ -21,13 +21,14 @@ const useProjectMutation = (mutationFn, successMessage, errorLabel) => {
 };
 
 // ===== PROJECTS HOOKS =====
-export const useProjects = (params = {}) => {
+export const useProjects = (params = {}, options = {}) => {
   return useQuery({
     queryKey: ["projects", params],
     queryFn: () => apiService.projects.getAll(params),
     select: (data) => data.data,
     keepPreviousData: true,
     ...defaultQueryOptions,
+    ...options,
   });
 };
 
@@ -71,3 +72,32 @@ export const useProjectExpenses = (id, params = {}) => {
     staleTime: 2 * 60 * 1000,
   });
 };
+
+// ===== PROJECT ACTIVITIES (line dimension) =====
+// GET /projects/<id>/activities -> { activities: [{ id, project_id, code, name, is_active }] }
+export const useProjectActivities = (projectId, options = {}) =>
+  useQuery({
+    queryKey: ["projects", projectId, "activities"],
+    queryFn: () => apiService.projects.getActivities(projectId),
+    select: (data) => data.data?.activities || [],
+    enabled: !!projectId,
+    ...defaultQueryOptions,
+    staleTime: 5 * 60 * 1000,
+    ...options,
+  });
+
+// { projectId, code, name }
+export const useCreateProjectActivity = () =>
+  useProjectMutation(
+    ({ projectId, ...data }) => apiService.projects.createActivity(projectId, data),
+    "Activity added",
+    "Create activity failed:"
+  );
+
+// { activityId, name?, is_active? }
+export const useUpdateProjectActivity = () =>
+  useProjectMutation(
+    ({ activityId, ...data }) => apiService.projects.updateActivity(activityId, data),
+    "Activity updated",
+    "Update activity failed:"
+  );

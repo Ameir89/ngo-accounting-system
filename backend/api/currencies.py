@@ -280,3 +280,39 @@ def convert_currency():
             'to_rate_date': to_rate.rate_date.isoformat() if to_rate else None
         }
     })
+
+@currencies_bp.route('/revaluation', methods=['POST'])
+@check_permission('fx_revaluation')
+def revalue_foreign_balances():
+    """Revalue foreign-currency asset and liability balances (G16).
+
+    Body: {"as_of_date": "YYYY-MM-DD", "rates": {"EUR": 1.1}, "dry_run": false}
+    Rates default to the latest stored exchange rate on or before as_of_date.
+    """
+    from services import fx_service
+    from services.posting_service import PostingError
+    from utils.query_params import parse_bool
+
+    data = request.get_json(silent=True) or {}
+    try:
+        as_of_date = (datetime.strptime(data['as_of_date'], '%Y-%m-%d').date()
+                      if data.get('as_of_date') else date.today())
+    except (TypeError, ValueError):
+        return jsonify({'message': 'Invalid as_of_date format. Use YYYY-MM-DD'}), 400
+    rates = data.get('rates') or {}
+    if not isinstance(rates, dict):
+        return jsonify({'message': 'rates must be an object of currency code to rate'}), 400
+    dry_run = parse_bool(data.get('dry_run', False))
+    try:
+        results = fx_service.revalue(as_of_date, g.current_user, rates=rates, dry_run=dry_run)
+    except PostingError as error:
+        db.session.rollback()
+        return jsonify({'message': error.message}), error.status
+    except (ArithmeticError, ValueError):
+        db.session.rollback()
+        return jsonify({'message': 'rates must be numbers'}), 400
+    if dry_run:
+        db.session.rollback()
+    else:
+        db.session.commit()
+    return jsonify({'as_of_date': as_of_date.isoformat(), 'dry_run': dry_run, 'currencies': results})
