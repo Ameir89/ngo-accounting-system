@@ -1,5 +1,6 @@
 // frontend/src/pages/UserManagement.jsx - users and roles via /users and /users/roles
 import {
+  Building2,
   Copy,
   Edit,
   KeyRound,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
+import UserScopeForm from "../components/Governance/UserScopeForm";
 import DataTable from "../components/Tables/DataTable";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import Modal, { ConfirmModal } from "../components/UI/Modal";
@@ -26,6 +28,7 @@ import {
   useUpdateUser,
   useUsers,
 } from "../hooks/useApi/admin";
+import { useOrgUnits } from "../hooks/useApi/governance";
 
 const PER_PAGE = 20;
 
@@ -36,13 +39,18 @@ const PERMISSION_GROUPS = {
   account: ["account_read", "account_create", "account_update", "account_delete"],
   journal: ["journal_read", "journal_create", "journal_update", "journal_delete", "journal_post"],
   cost_center: ["cost_center_read", "cost_center_create", "cost_center_update", "cost_center_delete"],
-  project: ["project_read", "project_create", "project_update", "project_delete"],
+  project: ["project_read", "project_create", "project_update", "project_delete", "project_close", "mel_update"],
   budget: ["budget_read", "budget_create", "budget_update", "budget_delete", "budget_approve"],
   donor: ["donor_read", "donor_create", "donor_update", "donor_delete"],
-  grant: ["grant_read", "grant_create", "grant_update", "grant_delete"],
+  grant: ["grant_read", "grant_create", "grant_update", "grant_delete", "grant_receive", "grant_closeout"],
   currency: ["currency_read", "currency_create", "currency_update"],
   supplier: ["supplier_read", "supplier_create", "supplier_update", "supplier_delete", "supplier_invoice_create"],
   purchase_order: ["purchase_order_read", "purchase_order_create", "purchase_order_update"],
+  procurement: [
+    "requisition_read", "requisition_create", "requisition_approve", "rfq_manage",
+    "goods_receipt_create", "procurement_policy_manage",
+  ],
+  governance: ["org_unit_read", "org_unit_manage", "approval_rule_read", "approval_rule_manage", "delegation_manage"],
   payment: ["payment_read", "payment_create"],
   asset: ["asset_read", "asset_create", "asset_update", "asset_delete"],
   reporting: ["reports_read", "dashboard_read"],
@@ -80,6 +88,8 @@ const toUserRow = (u) => ({
   is_active: !!u.account_info?.is_active,
   last_login: u.account_info?.last_login,
   created_at: u.account_info?.created_at,
+  org_unit_id: u.account_info?.org_unit_id ?? null,
+  data_scope: u.account_info?.data_scope || "all",
 });
 
 // User Form Component
@@ -585,6 +595,11 @@ const UserManagement = () => {
   const [userToResetPassword, setUserToResetPassword] = useState(null);
   const [resetResult, setResetResult] = useState(null);
   const [roleModal, setRoleModal] = useState(null); // { role: null|role }
+  const [scopeUser, setScopeUser] = useState(null); // G25 unit / data scope
+  const canManageUnits = hasPermission("org_unit_manage");
+  const orgUnitsQuery = useOrgUnits({ enabled: hasPermission("org_unit_read") });
+  const unitCode = (id) =>
+    (orgUnitsQuery.data?.org_units || []).find((unit) => unit.id === id)?.code || (id ? `#${id}` : "");
 
   // Debounce the server-side search
   useEffect(() => {
@@ -737,6 +752,18 @@ const UserManagement = () => {
       ),
     },
     {
+      key: "data_scope",
+      title: t("Unit / data scope"),
+      render: (value, user) => (
+        <div className="text-sm">
+          <div className="text-gray-900 dark:text-white">{user.org_unit_id ? unitCode(user.org_unit_id) : t("No unit")}</div>
+          <span className={`badge ${value === "unit" ? "badge-warning" : "badge-gray"}`}>
+            {value === "unit" ? t("My unit only") : t("Whole organization")}
+          </span>
+        </div>
+      ),
+    },
+    {
       key: "phone",
       title: t("Phone"),
       render: (value) => (
@@ -795,6 +822,13 @@ const UserManagement = () => {
       disabled: () => statusUpdate.isLoading,
     },
     {
+      key: "set_scope",
+      title: t("Unit and data scope"),
+      icon: <Building2 className="h-4 w-4" />,
+      className: "text-purple-600 hover:text-purple-900",
+      condition: () => canManageUnits,
+    },
+    {
       key: "reset_password",
       title: t("Reset Password"),
       icon: <Lock className="h-4 w-4" />,
@@ -814,6 +848,9 @@ const UserManagement = () => {
         break;
       case "reset_password":
         setUserToResetPassword(user);
+        break;
+      case "set_scope":
+        setScopeUser(user);
         break;
       default:
         break;
@@ -1008,6 +1045,16 @@ const UserManagement = () => {
           exportable={false}
         />
       )}
+
+      {/* Unit and data scope (G25) */}
+      <Modal
+        isOpen={!!scopeUser}
+        onClose={() => setScopeUser(null)}
+        title={t("Unit and data scope")}
+        size="md"
+      >
+        {scopeUser && <UserScopeForm user={scopeUser} onDone={() => setScopeUser(null)} />}
+      </Modal>
 
       {/* Create User Modal */}
       <Modal

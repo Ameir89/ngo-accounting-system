@@ -9,7 +9,7 @@ from models import (
     Payment, Currency, Project, Account, AccountType, BankAccount, CostCenter, BudgetLine,
     JournalEntry, JournalEntryLine
 )
-from services import ap_service, attachment_service, budget_control, dimensions as dimension_rules
+from services import ap_service, approval_service, attachment_service, budget_control, dimensions as dimension_rules
 from services import posting_service as posting
 from services.posting_service import PostingError
 from utils.decorators import check_permission
@@ -481,7 +481,9 @@ def get_purchase_order(po_id):
             'quantity': float(line.quantity),
             'unit_price': float(line.unit_price),
             'total_amount': float(line.total_amount),
-            'line_number': line.line_number
+            'line_number': line.line_number,
+            'account_id': line.account_id,
+            'budget_line_id': line.budget_line_id,
         })
     
     return jsonify({
@@ -504,6 +506,10 @@ def get_purchase_order(po_id):
             },
             'status': po.status,
             'notes': po.notes,
+            'project_id': po.project_id,
+            'purchase_requisition_id': po.purchase_requisition_id,
+            'quotation_id': po.quotation_id,
+            'procurement_method': po.procurement_method,
             'created_at': po.created_at.isoformat()
         },
         'lines': lines_data
@@ -519,7 +525,7 @@ def update_purchase_order_status(po_id):
     if 'status' not in data:
         return jsonify({'message': 'Status is required'}), 400
     
-    valid_statuses = ['pending', 'approved', 'ordered', 'received', 'cancelled']
+    valid_statuses = ['pending', 'approved', 'ordered', 'partially_received', 'received', 'cancelled']
     if data['status'] not in valid_statuses:
         return jsonify({
             'message': 'Invalid status',
@@ -532,6 +538,10 @@ def update_purchase_order_status(po_id):
         try:
             posting.check_reviewer_id(po.created_by, g.current_user, 'approve', 'purchase order')
             rate = posting.rate_for(po.currency, po.order_date) or Decimal('1')
+            approval_service.authorize('purchase_order', posting.money(po.total_amount * rate), g.current_user,
+                                       'purchase_orders', po.id,
+                                       org_unit_id=approval_service.document_unit([po.project_id]),
+                                       preparer_id=po.created_by)
             warnings = budget_control.check_spending(
                 [(l.budget_line_id, posting.money(l.total_amount * rate)) for l in po.lines], exclude_po_id=po.id)
         except PostingError as error:
@@ -658,13 +668,18 @@ def _serialize_invoice(invoice):
             'account_code': l.account.code, 'account_name': l.account.name, 'description': l.description,
             'amount': float(l.amount), 'cost_center_id': l.cost_center_id, 'project_id': l.project_id,
             'grant_id': l.grant_id, 'activity_id': l.activity_id, 'budget_line_id': l.budget_line_id,
+            'po_line_id': l.po_line_id, 'quantity': float(l.quantity) if l.quantity is not None else None,
         } for l in invoice.lines],
         'created_at': invoice.created_at.isoformat() if invoice.created_at else None,
     }
 
 
-def _document_lines(raw_lines, on_date, allowed_types=(AccountType.EXPENSE, AccountType.ASSET)):
-    """Validate document lines (invoice / voucher) -> list of dicts. Raises PostingError."""
+def _document_lines(raw_lines, on_date, allowed_types=(AccountType.EXPENSE, AccountType.ASSET), with_po=False):
+    """Validate document lines (invoice / voucher) -> list of dicts. Raises PostingError.
+
+    with_po: invoice lines may name the purchase order line they bill
+    (po_line_id) and the quantity billed, for the three-way match (G24).
+    """
     if not isinstance(raw_lines, list) or not raw_lines:
         raise PostingError('At least one line is required')
     result = []
@@ -696,9 +711,18 @@ def _document_lines(raw_lines, on_date, allowed_types=(AccountType.EXPENSE, Acco
                 **{name: _optional_id(raw.get(name), f'Line {number}: {name}') for name in dimension_rules.DIMENSIONS})
         except dimension_rules.DimensionError as error:
             raise PostingError(f'Line {number}: {error}')
-        result.append({'line_number': number, 'account_id': account.id, 'amount': amount,
-                       'description': (raw.get('description') or None), 'cost_center_id': cost_center_id,
-                       **dims})
+        row = {'line_number': number, 'account_id': account.id, 'amount': amount,
+               'description': (raw.get('description') or None), 'cost_center_id': cost_center_id, **dims}
+        if with_po:
+            row['po_line_id'] = _optional_id(raw.get('po_line_id'), f'Line {number}: po_line_id')
+            if raw.get('quantity') not in (None, ''):
+                try:
+                    row['quantity'] = Decimal(str(raw['quantity']))
+                except (InvalidOperation, ValueError):
+                    raise PostingError(f'Line {number}: invalid quantity')
+                if row['quantity'] <= 0:
+                    raise PostingError(f'Line {number}: quantity must be positive')
+        result.append(row)
     return result
 
 
@@ -761,7 +785,7 @@ def create_supplier_invoice():
                           'cost_center_id': data.get('cost_center_id'), 'grant_id': data.get('grant_id')}]
         if not raw_lines:
             raise PostingError('Give the invoice lines (or expense_account_id) so it can be posted')
-        lines = _document_lines(raw_lines, invoice_date)
+        lines = _document_lines(raw_lines, invoice_date, with_po=True)
         if sum((l['amount'] for l in lines), Decimal('0')) != total_amount:
             raise PostingError('Invoice lines must add up to the total amount')
 
@@ -770,8 +794,13 @@ def create_supplier_invoice():
             po = db.session.get(PurchaseOrder, po_id)
             if po is None or po.supplier_id != supplier.id:
                 raise PostingError('Purchase order not found for this supplier')
-            if po.status not in ('approved', 'ordered', 'received'):
+            if po.status not in ('approved', 'ordered', 'partially_received', 'received'):
                 raise PostingError('The purchase order is not approved')
+            po_line_ids = {l.id for l in po.lines}
+            if any(l.get('po_line_id') and l['po_line_id'] not in po_line_ids for l in lines):
+                raise PostingError('Invoice lines name lines of another purchase order')
+        elif any(l.get('po_line_id') for l in lines):
+            raise PostingError('Give purchase_order_id for lines that bill purchase order lines')
     except PostingError as error:
         return jsonify({'message': error.message}), error.status
 

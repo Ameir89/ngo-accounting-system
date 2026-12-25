@@ -30,6 +30,16 @@ from services import attachment_service, budget_control, dimensions as dimension
 from services import posting_service as posting
 from services.posting_service import PostingError
 from utils.decorators import check_permission
+from services import scope_service
+
+
+def _visible_entry(entry):
+    """404 for an entry outside the user's data scope (G25)."""
+    if not scope_service.entry_visible(entry):
+        from flask import abort
+        abort(404)
+    return entry
+
 from utils.numbering import save_with_unique_number
 
 journals_bp = Blueprint('journals', __name__)
@@ -298,6 +308,7 @@ def get_journal_entries():
     status = request.args.get('status')
 
     query = JournalEntry.query.options(joinedload(JournalEntry.lines))
+    query = scope_service.filter_journal_entries(query)
     try:
         if start_date:
             query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
@@ -376,7 +387,7 @@ def create_journal_entry():
 @check_permission('journal_read')
 def get_journal_entry(entry_id):
     """Get a single journal entry with its lines"""
-    return jsonify(_serialize_entry(JournalEntry.query.get_or_404(entry_id)))
+    return jsonify(_serialize_entry(_visible_entry(JournalEntry.query.get_or_404(entry_id))))
 
 
 def _require_draft(entry, action):
@@ -394,7 +405,7 @@ def _require_draft(entry, action):
 @check_permission('journal_update')
 def update_journal_entry(entry_id):
     """Replace a draft entry."""
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     refused = _require_draft(entry, 'modified')
     if refused:
         return refused
@@ -429,7 +440,7 @@ def update_journal_entry(entry_id):
 @check_permission('journal_create')
 def submit_journal_entry(entry_id):
     """Send a draft for review."""
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     refused = _require_draft(entry, 'submitted')
     if refused:
         return refused
@@ -445,11 +456,16 @@ def submit_journal_entry(entry_id):
 @journals_bp.route('/<int:entry_id>/approve', methods=['POST'])
 @check_permission('journal_approve')
 def approve_journal_entry(entry_id):
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     if entry.status != posting.STATUS_SUBMITTED:
         return jsonify({'message': f'Only submitted entries can be approved; this entry is {entry.status}'}), 409
     try:
         posting.check_reviewer(entry, g.current_user, 'approve')
+        from services import approval_service
+        approval_service.authorize('journal_entry', posting.entry_base_total(entry), g.current_user,
+                                   'journal_entries', entry.id,
+                                   org_unit_id=approval_service.document_unit([l.project_id for l in entry.lines]),
+                                   preparer_id=entry.created_by)
     except PostingError as error:
         return _posting_error(error)
     data = request.get_json(silent=True) or {}
@@ -468,7 +484,7 @@ def approve_journal_entry(entry_id):
 @check_permission('journal_approve')
 def reject_journal_entry(entry_id):
     """Return a submitted or approved entry to draft with the reviewer's reason."""
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     if entry.status not in (posting.STATUS_SUBMITTED, posting.STATUS_APPROVED):
         return jsonify({'message': f'Only submitted or approved entries can be rejected; this entry is {entry.status}'}), 409
     reason = ((request.get_json(silent=True) or {}).get('reason') or '').strip()
@@ -493,11 +509,12 @@ def reject_journal_entry(entry_id):
 @check_permission('journal_post')
 def post_journal_entry(entry_id):
     """Post a submitted (or, above the threshold, approved) entry."""
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     try:
         attachment_service.require('journal_entry', entry.id, posting.entry_base_total(entry))
         warnings = budget_control.check_spending(_budget_items(entry))
         posting.post_entry(entry, g.current_user)
+        warnings = warnings + list(getattr(entry, 'posting_warnings', None) or [])
     except PostingError as error:
         db.session.rollback()
         return _posting_error(error)
@@ -520,7 +537,7 @@ def reverse_journal_entry(entry_id):
     The original entry stays untouched, so the audit trail shows both. The
     reversal date must be in an open period.
     """
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     data = request.get_json(silent=True) or {}
 
     if not entry.is_posted:
@@ -591,7 +608,7 @@ def unpost_journal_entry(entry_id):
 @check_permission('journal_delete')
 def delete_journal_entry(entry_id):
     """Delete a draft entry"""
-    entry = JournalEntry.query.get_or_404(entry_id)
+    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     refused = _require_draft(entry, 'deleted')
     if refused:
         return refused

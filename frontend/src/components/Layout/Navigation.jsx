@@ -17,6 +17,7 @@ import {
   Search,
   Settings,
   Shield,
+  ShoppingCart,
   Target,
   TrendingUp,
   Users,
@@ -441,6 +442,14 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             icon: Landmark,
             anyPermission: ["bank_account_read", "voucher_read", "advance_read"],
             description: "Bank accounts, vouchers, reconciliation, advances",
+            badge: null,
+          },
+          {
+            name: t("Procurement"),
+            href: "/procurement",
+            icon: ShoppingCart,
+            anyPermission: ["requisition_read", "purchase_order_read"],
+            description: "Requisitions, quotations, purchase orders, goods receipts",
             badge: null,
           },
           {

@@ -8,7 +8,10 @@ That function enforces:
 * balance in the transaction currency and in the base currency (G16);
 * active, postable accounts (G03);
 * an open accounting period for the entry date (G10);
-* for manual entries, the approval workflow and segregation of duties (G12).
+* for manual entries, the approval workflow and segregation of duties (G12);
+* donor rules on grant-tagged lines, and no postings to closed grants or
+  projects (G22, G23). Category overspend in warn mode is returned in
+  entry.posting_warnings.
 
 Base amounts: every line stores base_debit / base_credit = amount x the
 entry's exchange rate, rounded to cents. Rounding can leave the base totals
@@ -189,6 +192,9 @@ def validate_for_posting(entry, allow_closed_period=False):
         if not account.is_postable:
             raise PostingError(f'Cannot post: {account.code} {account.name} is a header account')
     check_period_open(entry.entry_date, allow_closed=allow_closed_period)
+    # Donor rules, closed grants and closed projects (G22, G23)
+    from services import grant_service
+    entry.posting_warnings = grant_service.check_entry(entry)
 
 
 def post_entry(entry, user, system=False, allow_closed_period=False):

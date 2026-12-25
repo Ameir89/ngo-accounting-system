@@ -416,7 +416,11 @@ api.interceptors.response.use(
     // -----------------------------
     // Handle Other Error Status Codes
     // -----------------------------
-    handleApiError(status, error.response.data, error);
+    // Phase 4: requests sent with { quiet403: true } handle a 403 themselves
+    // (organization-wide figures refused to unit-scoped users), so no toast.
+    if (!(status === 403 && originalRequest?.quiet403)) {
+      handleApiError(status, error.response.data, error);
+    }
     return Promise.reject(error);
   }
 );
@@ -598,13 +602,20 @@ export const apiService = {
       try {
         const [overview, financialSummary, revenueChart, expenseChart] =
           await Promise.allSettled([
-            api.get("/dashboard/overview", { params }),
-            api.get("/dashboard/financial-summary", { params }),
-            api.get("/dashboard/charts/revenue-trend", { params }),
-            api.get("/dashboard/charts/expense-breakdown", { params }),
+            api.get("/dashboard/overview", { params, quiet403: true }),
+            api.get("/dashboard/financial-summary", { params, quiet403: true }),
+            api.get("/dashboard/charts/revenue-trend", { params, quiet403: true }),
+            api.get("/dashboard/charts/expense-breakdown", { params, quiet403: true }),
           ]);
+        const parts = [overview, financialSummary, revenueChart, expenseChart];
 
         return {
+          // Phase 4: every part refused with 403 (unit data scope)
+          forbidden: parts.every(
+            (part) =>
+              part.status === "rejected" &&
+              part.reason?.response?.status === 403
+          ),
           overview:
             overview.status === "fulfilled" ? overview.value.data : null,
           financialSummary:
@@ -748,6 +759,87 @@ export const apiService = {
     update: (id, data) => api.put(`/grants/${id}`, data),
     delete: (id) => api.delete(`/grants/${id}`),
   },
+
+  // ---- Phase 4: grants and projects (G22 grant management) ----
+  grantManagement: {
+    getTerms: (grantId) => api.get(`/grants/${grantId}/terms`),
+    updateTerms: (grantId, data) => api.put(`/grants/${grantId}/terms`, data),
+    getTranches: (grantId) => api.get(`/grants/${grantId}/tranches`),
+    createTranche: (grantId, data) =>
+      api.post(`/grants/${grantId}/tranches`, data),
+    updateTranche: (trancheId, data) =>
+      api.put(`/grants/tranches/${trancheId}`, data),
+    cancelTranche: (trancheId) =>
+      api.post(`/grants/tranches/${trancheId}/cancel`),
+    receiveTranche: (trancheId, data) =>
+      api.post(`/grants/tranches/${trancheId}/receive`, data),
+    recognize: (grantId, data = {}) =>
+      api.post(`/grants/${grantId}/recognize`, data),
+    getCategories: (grantId) => api.get(`/grants/${grantId}/categories`),
+    createCategory: (grantId, data) =>
+      api.post(`/grants/${grantId}/categories`, data),
+    updateCategory: (categoryId, data) =>
+      api.put(`/grants/categories/${categoryId}`, data),
+    deleteCategory: (categoryId) =>
+      api.delete(`/grants/categories/${categoryId}`),
+    getRules: (grantId) => api.get(`/grants/${grantId}/rules`),
+    createRule: (grantId, data) => api.post(`/grants/${grantId}/rules`, data),
+    getDonorRules: (params = {}) => api.get("/grants/donor-rules", { params }),
+    createDonorRule: (data) => api.post("/grants/donor-rules", data),
+    updateRule: (ruleId, data) => api.put(`/grants/rules/${ruleId}`, data),
+    deactivateRule: (ruleId) => api.delete(`/grants/rules/${ruleId}`),
+    release: (grantId, data = {}) =>
+      api.post(`/grants/${grantId}/release`, data),
+    releaseAll: (data = {}) => api.post("/grants/release", data),
+    getFinancialReport: (grantId, params = {}) =>
+      api.get(`/grants/${grantId}/financial-report`, { params }),
+    // CSV download of the donor report (blob, through the authenticated client)
+    downloadFinancialReport: (grantId, params = {}) =>
+      api.get(`/grants/${grantId}/financial-report`, {
+        params: { ...params, format: "csv" },
+        responseType: "blob",
+      }),
+    getCloseoutPreview: (grantId, params = {}) =>
+      api.get(`/grants/${grantId}/closeout-preview`, { params }),
+    closeout: (grantId, data) => api.post(`/grants/${grantId}/closeout`, data),
+  },
+
+  // ---- Phase 4: grants and projects (G23 project management / MEL) ----
+  projectManagement: {
+    setLifecycle: (projectId, data) =>
+      api.put(`/projects/${projectId}/lifecycle`, data),
+    getClosureCheck: (projectId) =>
+      api.get(`/projects/${projectId}/closure-check`),
+    close: (projectId, data = {}) =>
+      api.post(`/projects/${projectId}/close`, data),
+    reopen: (projectId, data) => api.post(`/projects/${projectId}/reopen`, data),
+    getMilestones: (projectId) => api.get(`/projects/${projectId}/milestones`),
+    createMilestone: (projectId, data) =>
+      api.post(`/projects/${projectId}/milestones`, data),
+    updateMilestone: (milestoneId, data) =>
+      api.put(`/projects/milestones/${milestoneId}`, data),
+    deleteMilestone: (milestoneId) =>
+      api.delete(`/projects/milestones/${milestoneId}`),
+    getLogframe: (projectId) => api.get(`/projects/${projectId}/logframe`),
+    createLogframeItem: (projectId, data) =>
+      api.post(`/projects/${projectId}/logframe`, data),
+    updateLogframeItem: (itemId, data) =>
+      api.put(`/projects/logframe/${itemId}`, data),
+    deleteLogframeItem: (itemId) => api.delete(`/projects/logframe/${itemId}`),
+    getIndicators: (projectId) => api.get(`/projects/${projectId}/indicators`),
+    createIndicator: (projectId, data) =>
+      api.post(`/projects/${projectId}/indicators`, data),
+    updateIndicator: (indicatorId, data) =>
+      api.put(`/projects/indicators/${indicatorId}`, data),
+    addMeasurement: (indicatorId, data) =>
+      api.post(`/projects/indicators/${indicatorId}/measurements`, data),
+    deleteMeasurement: (measurementId) =>
+      api.delete(`/projects/measurements/${measurementId}`),
+    getProgress: (projectId) => api.get(`/projects/${projectId}/progress`),
+    getFunding: (projectId) => api.get(`/projects/${projectId}/funding`),
+    getFinalReport: (projectId) => api.get(`/projects/${projectId}/final-report`),
+  },
+  // ---- end Phase 4: grants and projects ----
 
   fixedAssets: {
     getAll: (params = {}) => api.get("/assets", { params }),
@@ -893,6 +985,79 @@ export const apiService = {
         responseType: "blob",
       }),
   },
+
+  // ---- Phase 4: procurement and governance (G24 procurement) ----
+  procurement: {
+    getThresholds: () => api.get("/procurement/thresholds"),
+    createThreshold: (data) => api.post("/procurement/thresholds", data),
+    updateThreshold: (id, data) =>
+      api.put(`/procurement/thresholds/${id}`, data),
+    getRequisitions: (params = {}) =>
+      api.get("/procurement/requisitions", { params }),
+    getRequisition: (id) => api.get(`/procurement/requisitions/${id}`),
+    createRequisition: (data) => api.post("/procurement/requisitions", data),
+    updateRequisition: (id, data) =>
+      api.put(`/procurement/requisitions/${id}`, data),
+    deleteRequisition: (id) => api.delete(`/procurement/requisitions/${id}`),
+    submitRequisition: (id) =>
+      api.post(`/procurement/requisitions/${id}/submit`),
+    approveRequisition: (id, data = {}) =>
+      api.post(`/procurement/requisitions/${id}/approve`, data),
+    rejectRequisition: (id, data) =>
+      api.post(`/procurement/requisitions/${id}/reject`, data),
+    cancelRequisition: (id, data = {}) =>
+      api.post(`/procurement/requisitions/${id}/cancel`, data),
+    // { closing_date? } -> RFQ
+    createRfq: (id, data = {}) =>
+      api.post(`/procurement/requisitions/${id}/rfq`, data),
+    // { supplier_id, unit_prices? } (only when the threshold allows 1 quotation)
+    directPurchaseOrder: (id, data) =>
+      api.post(`/procurement/requisitions/${id}/purchase-order`, data),
+    getRequisitionThreshold: (id) =>
+      api.get(`/procurement/requisitions/${id}/threshold`),
+    getRfqs: (params = {}) => api.get("/procurement/rfqs", { params }),
+    getRfq: (id) => api.get(`/procurement/rfqs/${id}`),
+    addQuotation: (id, data) =>
+      api.post(`/procurement/rfqs/${id}/quotations`, data),
+    getComparison: (id) => api.get(`/procurement/rfqs/${id}/comparison`),
+    // { quotation_id, justification? } -> { rfq, purchase_order }
+    awardRfq: (id, data) => api.post(`/procurement/rfqs/${id}/award`, data),
+    cancelRfq: (id) => api.post(`/procurement/rfqs/${id}/cancel`),
+    getPurchaseOrders: (params = {}) =>
+      api.get("/procurement/purchase-orders", { params }),
+    getReceipts: (poId) =>
+      api.get(`/procurement/purchase-orders/${poId}/receipts`),
+    // { receipt_date?, notes?, lines: [{ po_line_id, quantity_received, quantity_accepted }] }
+    createReceipt: (poId, data) =>
+      api.post(`/procurement/purchase-orders/${poId}/receipts`, data),
+    getMatching: (poId) =>
+      api.get(`/procurement/purchase-orders/${poId}/matching`),
+  },
+
+  // ---- Phase 4: procurement and governance (G25 governance) ----
+  governance: {
+    getOrgUnits: () => api.get("/governance/org-units"),
+    createOrgUnit: (data) => api.post("/governance/org-units", data),
+    updateOrgUnit: (id, data) => api.put(`/governance/org-units/${id}`, data),
+    // { org_unit_id, data_scope: 'all' | 'unit' }
+    setUserScope: (userId, data) =>
+      api.put(`/governance/users/${userId}/scope`, data),
+    setProjectOrgUnit: (projectId, data) =>
+      api.put(`/governance/projects/${projectId}/org-unit`, data),
+    getApprovalRules: (params = {}) =>
+      api.get("/governance/approval-rules", { params }),
+    createApprovalRule: (data) => api.post("/governance/approval-rules", data),
+    updateApprovalRule: (id, data) =>
+      api.put(`/governance/approval-rules/${id}`, data),
+    deactivateApprovalRule: (id) =>
+      api.delete(`/governance/approval-rules/${id}`),
+    getDelegations: () => api.get("/governance/delegations"),
+    createDelegation: (data) => api.post("/governance/delegations", data),
+    revokeDelegation: (id) =>
+      api.post(`/governance/delegations/${id}/revoke`),
+    getMyAuthority: () => api.get("/governance/my-authority"),
+  },
+  // ---- end Phase 4: procurement and governance ----
 
   health: {
     check: () => api.get("/health"),

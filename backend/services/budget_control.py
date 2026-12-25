@@ -25,7 +25,7 @@ from services import posting_service as posting
 from services.actuals_service import budget_actual
 from services.posting_service import PostingError
 
-COMMITTING_PO_STATUSES = ('approved', 'ordered', 'received')
+COMMITTING_PO_STATUSES = ('approved', 'ordered', 'partially_received', 'received')
 INVOICED_STATUSES = ('pending', 'partial', 'paid')
 
 

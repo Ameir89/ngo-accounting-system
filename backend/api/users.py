@@ -101,7 +101,9 @@ def get_users():
                 'language': user.language,
                 'is_active': user.is_active,
                 'created_at': user.created_at.isoformat(),
-                'last_login': user.last_login.isoformat() if user.last_login else None
+                'last_login': user.last_login.isoformat() if user.last_login else None,
+                'org_unit_id': user.org_unit_id,
+                'data_scope': user.data_scope or 'all'
             },
             'statistics': {
                 'login_count_30d': login_count,
@@ -303,7 +305,9 @@ def get_user(user_id):
                 'language': user.language,
                 'is_active': user.is_active,
                 'created_at': user.created_at.isoformat(),
-                'last_login': user.last_login.isoformat() if user.last_login else None
+                'last_login': user.last_login.isoformat() if user.last_login else None,
+                'org_unit_id': user.org_unit_id,
+                'data_scope': user.data_scope or 'all'
             }
         },
         'activity': {

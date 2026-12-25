@@ -2,18 +2,37 @@
 import {
   BarChart3,
   CheckCircle,
+  ClipboardList,
   Edit,
   Eye,
+  FileText,
+  Flag,
   FolderOpen,
+  GitBranch,
+  Gauge,
+  Lock,
+  PauseCircle,
+  PiggyBank,
   Plus,
   Search,
+  Settings2,
   Target,
   Trash2,
   TrendingDown,
+  TrendingUp,
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
+import { SubTabs } from "../components/Grants/shared";
+import ProjectUnitSelect from "../components/Governance/ProjectUnitSelect";
 import ProjectActivities from "../components/Projects/ProjectActivities";
+import ProjectFinalReport from "../components/Projects/ProjectFinalReport";
+import ProjectFunding from "../components/Projects/ProjectFunding";
+import ProjectIndicators from "../components/Projects/ProjectIndicators";
+import ProjectLifecycle, { useLifecycleLabel } from "../components/Projects/ProjectLifecycle";
+import ProjectLogframe from "../components/Projects/ProjectLogframe";
+import ProjectMilestones from "../components/Projects/ProjectMilestones";
+import ProjectProgress from "../components/Projects/ProjectProgress";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 import Modal from "../components/UI/Modal";
@@ -31,16 +50,23 @@ import {
 
 const PER_PAGE = 20;
 
-// Status is computed by the backend: inactive, completed (past end date) or active
+// Status is computed by the backend: the lifecycle status (planning,
+// on_hold, closed) or inactive, completed (past end date) or active
 const STATUS_BADGES = {
   active: "badge-success",
   completed: "badge-info",
   inactive: "badge-gray",
+  planning: "badge-primary",
+  on_hold: "badge-warning",
+  closed: "badge-gray",
 };
 const STATUS_ICONS = {
   active: Target,
   completed: CheckCircle,
   inactive: XCircle,
+  planning: ClipboardList,
+  on_hold: PauseCircle,
+  closed: Lock,
 };
 
 const useDateFormatter = () => {
@@ -66,6 +92,8 @@ const Projects = () => {
     create: hasPermission("project_create"),
     update: hasPermission("project_update"),
     delete: hasPermission("project_delete"),
+    close: hasPermission("project_close"),
+    measure: hasPermission("mel_update"),
   };
 
   const listParams = { page: currentPage, per_page: PER_PAGE };
@@ -321,8 +349,8 @@ const Projects = () => {
       <Modal
         isOpen={!!detailsProjectId}
         onClose={() => setDetailsProjectId(null)}
-        title="Project Details"
-        size="xl"
+        title={t("pmProjectDetails", "Project Details")}
+        size="2xl"
       >
         {detailsProjectId && (
           <ProjectDetails
@@ -405,10 +433,11 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
 
 const StatusBadge = ({ status }) => {
   const StatusIcon = STATUS_ICONS[status] || Target;
+  const lifecycleLabel = useLifecycleLabel();
   return (
     <span className={`badge ${STATUS_BADGES[status] || "badge-info"} flex items-center capitalize`}>
       <StatusIcon className="h-3 w-3 mr-1" />
-      {status}
+      {["planning", "on_hold", "closed"].includes(status) ? lifecycleLabel(status) : status}
     </span>
   );
 };
@@ -482,7 +511,7 @@ const ProjectCard = ({ project, can, onView, onEdit, onDelete }) => {
             <Eye className="h-4 w-4 mr-1" />
             View
           </button>
-          {can.update && (
+          {can.update && project.status !== "closed" && (
             <button onClick={onEdit} className="btn-primary text-sm">
               <Edit className="h-4 w-4 mr-1" />
               Edit
@@ -710,10 +739,11 @@ const ProjectForm = ({ editData, costCenters, onDone }) => {
 };
 
 // Project Details Component (GET /projects/<id> + /projects/<id>/expenses)
-const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
-  const { formatCurrency } = useLanguage();
+const ProjectDetails = ({ projectId, can: pagePerms, onClose, onEdit, onDelete }) => {
+  const { t, formatCurrency } = useLanguage();
   const fmtDate = useDateFormatter();
   const [period, setPeriod] = useState({ start_date: "", end_date: "" });
+  const [tab, setTab] = useState("overview");
   const { data: project, isLoading, error, refetch } = useProject(projectId);
 
   const expenseParams = {};
@@ -729,6 +759,24 @@ const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
 
   const budgetUsed = project.budget_utilization || 0;
   const expenseLines = expenses?.expenses_by_account || [];
+  // A closed project is read-only (only reopen remains)
+  const closed = (project.lifecycle_status || project.status) === "closed";
+  const can = {
+    ...pagePerms,
+    update: pagePerms.update && !closed,
+    measure: pagePerms.measure && !closed,
+  };
+  const tabs = [
+    { id: "overview", label: t("pmOverview", "Overview"), icon: Eye },
+    { id: "activities", label: t("pmActivities", "Activities"), icon: ClipboardList },
+    { id: "lifecycle", label: t("pmLifecycle", "Lifecycle"), icon: Settings2 },
+    { id: "milestones", label: t("pmMilestones", "Milestones"), icon: Flag },
+    { id: "logframe", label: t("pmLogframe", "Logframe"), icon: GitBranch },
+    { id: "indicators", label: t("pmIndicators", "Indicators"), icon: Gauge },
+    { id: "progress", label: t("pmProgress", "Progress"), icon: TrendingUp },
+    { id: "funding", label: t("pmFunding", "Funding"), icon: PiggyBank },
+    { id: "final", label: t("pmFinalReport", "Final report"), icon: FileText },
+  ];
 
   return (
     <div className="space-y-6">
@@ -761,6 +809,24 @@ const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
         </div>
       </div>
 
+      <SubTabs tabs={tabs} active={tab} onChange={setTab} />
+
+      {tab === "activities" && <ProjectActivities projectId={project.id} canUpdate={can.update} />}
+      {tab === "lifecycle" && (
+        <div className="space-y-4">
+          <ProjectUnitSelect project={project} />
+          <ProjectLifecycle project={project} can={can} />
+        </div>
+      )}
+      {tab === "milestones" && <ProjectMilestones project={project} can={can} />}
+      {tab === "logframe" && <ProjectLogframe project={project} can={can} />}
+      {tab === "indicators" && <ProjectIndicators project={project} can={can} />}
+      {tab === "progress" && <ProjectProgress project={project} />}
+      {tab === "funding" && <ProjectFunding project={project} />}
+      {tab === "final" && <ProjectFinalReport project={project} />}
+
+      {tab === "overview" && (
+      <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div>
           <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">
@@ -844,9 +910,6 @@ const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
         </div>
       </div>
 
-      {/* Activities (line dimension) */}
-      <ProjectActivities projectId={project.id} canUpdate={can.update} />
-
       {/* Expenses by account */}
       <div>
         <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
@@ -914,6 +977,8 @@ const ProjectDetails = ({ projectId, can, onClose, onEdit, onDelete }) => {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* Action Buttons */}
       <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">

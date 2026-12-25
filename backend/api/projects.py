@@ -6,6 +6,7 @@ from datetime import datetime, date
 from decimal import Decimal
 from models import db, Project, CostCenter, Grant, Budget, JournalEntryLine, JournalEntry
 from utils.decorators import check_permission
+from services import scope_service
 from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
@@ -16,6 +17,8 @@ projects_bp = Blueprint('projects', __name__)
 validator = RequestValidator()
 
 def _project_status(project):
+    if project.status in ('closed', 'on_hold', 'planning'):
+        return project.status
     if not project.is_active:
         return 'inactive'
     if project.end_date and project.end_date < date.today():
@@ -40,6 +43,10 @@ def _serialize_project(project, total_expenses):
         'cost_center_id': project.cost_center_id,
         'cost_center_name': project.cost_center.name if project.cost_center else None,
         'status': _project_status(project),
+        'lifecycle_status': project.status,
+        'manager_id': project.manager_id,
+        'org_unit_id': project.org_unit_id,
+        'closed_at': project.closed_at.isoformat() if project.closed_at else None,
         'is_active': project.is_active,
         'created_at': project.created_at.isoformat() if project.created_at else None
     }
@@ -91,6 +98,7 @@ def get_projects():
     cost_center_id = request.args.get('cost_center_id', type=int)
     
     query = Project.query.join(CostCenter, Project.cost_center_id == CostCenter.id, isouter=True)
+    query = scope_service.filter_projects(query)
     
     if search:
         query = query.filter(or_(
@@ -185,7 +193,7 @@ def create_project():
 @projects_bp.route('/<int:project_id>', methods=['GET'])
 @check_permission('project_read')
 def get_project(project_id):
-    project = db.session.get(Project, project_id)
+    project = scope_service.require_project_visible(db.session.get(Project, project_id))
     if project is None:
         return jsonify({'message': 'Project not found'}), 404
     body = _serialize_project(project, project_actual(project))
@@ -208,7 +216,7 @@ def get_project(project_id):
 @projects_bp.route('/<int:project_id>', methods=['PUT'])
 @check_permission('project_update')
 def update_project(project_id):
-    project = db.session.get(Project, project_id)
+    project = scope_service.require_project_visible(db.session.get(Project, project_id))
     if project is None:
         return jsonify({'message': 'Project not found'}), 404
     data = request.get_json(silent=True) or {}
@@ -250,7 +258,7 @@ def update_project(project_id):
 @check_permission('project_delete')
 def delete_project(project_id):
     """Delete a project that nothing refers to; otherwise deactivate it instead."""
-    project = db.session.get(Project, project_id)
+    project = scope_service.require_project_visible(db.session.get(Project, project_id))
     if project is None:
         return jsonify({'message': 'Project not found'}), 404
     in_use = {
@@ -272,7 +280,7 @@ def delete_project(project_id):
 @check_permission('project_read')
 def get_project_expenses(project_id):
     """Get detailed expense report for a project"""
-    project = Project.query.get_or_404(project_id)
+    project = scope_service.require_project_visible(Project.query.get_or_404(project_id))
     
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
@@ -326,18 +334,68 @@ def get_project_expenses(project_id):
     })
 
 
-# ---------------------------------------------------------------- activities (G14)
+# ---------------------------------------------------------------- activities (G14, work plan G23)
+
+ACTIVITY_STATUSES = ('planned', 'in_progress', 'completed', 'cancelled')
+
 
 def _serialize_activity(activity):
     return {'id': activity.id, 'project_id': activity.project_id, 'code': activity.code, 'name': activity.name,
-            'is_active': activity.is_active}
+            'is_active': activity.is_active, 'description': activity.description,
+            'start_date': activity.start_date.isoformat() if activity.start_date else None,
+            'end_date': activity.end_date.isoformat() if activity.end_date else None,
+            'planned_budget': float(activity.planned_budget or 0),
+            'responsible_user_id': activity.responsible_user_id, 'status': activity.status,
+            'progress_pct': float(activity.progress_pct or 0)}
+
+
+def _apply_activity_plan(activity, data):
+    """Work plan fields; returns an error message or None."""
+    from models import User
+    try:
+        for field in ('start_date', 'end_date'):
+            if field in data:
+                setattr(activity, field, datetime.strptime(data[field], '%Y-%m-%d').date() if data[field] else None)
+    except (TypeError, ValueError):
+        return 'Dates must use YYYY-MM-DD'
+    if activity.start_date and activity.end_date and activity.end_date < activity.start_date:
+        return 'end_date cannot be before start_date'
+    if 'planned_budget' in data:
+        amount, error = _parse_budget_amount(data['planned_budget'])
+        if error:
+            return error.replace('budget_amount', 'planned_budget')
+        activity.planned_budget = amount or Decimal('0')
+    if 'progress_pct' in data:
+        try:
+            pct = Decimal(str(data['progress_pct'] or 0))
+        except Exception:
+            return 'progress_pct must be a number'
+        if pct < 0 or pct > 100:
+            return 'progress_pct must be between 0 and 100'
+        activity.progress_pct = pct
+    if 'status' in data:
+        if data['status'] not in ACTIVITY_STATUSES:
+            return f'status must be one of {", ".join(ACTIVITY_STATUSES)}'
+        activity.status = data['status']
+        if activity.status == 'completed':
+            activity.progress_pct = Decimal('100')
+    if 'responsible_user_id' in data:
+        if data['responsible_user_id'] in (None, ''):
+            activity.responsible_user_id = None
+        elif db.session.get(User, int(data['responsible_user_id'])) is None:
+            return 'responsible_user_id not found'
+        else:
+            activity.responsible_user_id = int(data['responsible_user_id'])
+    if 'description' in data:
+        activity.description = data['description'] or None
+    return None
 
 
 @projects_bp.route('/<int:project_id>/activities', methods=['GET'])
 @check_permission('project_read')
 def list_project_activities(project_id):
     from models import ProjectActivity
-    Project.query.get_or_404(project_id)
+    _visible_project_or_404(project_id)
     activities = ProjectActivity.query.filter_by(project_id=project_id).order_by(ProjectActivity.code).all()
     return jsonify({'activities': [_serialize_activity(a) for a in activities]})
 
@@ -346,14 +404,20 @@ def list_project_activities(project_id):
 @check_permission('project_update')
 def create_project_activity(project_id):
     from models import ProjectActivity
-    Project.query.get_or_404(project_id)
+    project = _visible_project_or_404(project_id)
+    if project.status == 'closed':
+        return jsonify({'message': 'The project is closed'}), 409
     data = request.get_json(silent=True) or {}
     code, name = str(data.get('code') or '').strip(), str(data.get('name') or '').strip()
     if not code or not name:
         return jsonify({'message': 'code and name are required'}), 400
     if ProjectActivity.query.filter_by(project_id=project_id, code=code).first():
         return jsonify({'message': f'Activity {code} already exists in this project'}), 409
-    activity = ProjectActivity(project_id=project_id, code=code[:20], name=name[:200])
+    activity = ProjectActivity(project_id=project_id, code=code[:20], name=name[:200],
+                               planned_budget=Decimal('0'), progress_pct=Decimal('0'), status='planned')
+    error = _apply_activity_plan(activity, data)
+    if error:
+        return jsonify({'message': error}), 400
     db.session.add(activity)
     db.session.flush()
     log_audit_trail('project_activities', activity.id, 'INSERT', new_values=_serialize_activity(activity),
@@ -367,10 +431,30 @@ def create_project_activity(project_id):
 def update_project_activity(activity_id):
     from models import ProjectActivity
     activity = ProjectActivity.query.get_or_404(activity_id)
+    project = _visible_project_or_404(activity.project_id)
+    if project.status == 'closed':
+        return jsonify({'message': 'The project is closed'}), 409
     data = request.get_json(silent=True) or {}
+    old = _serialize_activity(activity)
     if 'name' in data and str(data['name']).strip():
         activity.name = str(data['name']).strip()[:200]
     if 'is_active' in data:
         activity.is_active = parse_bool(data['is_active'])
+    error = _apply_activity_plan(activity, data)
+    if error:
+        db.session.rollback()
+        return jsonify({'message': error}), 400
+    log_audit_trail('project_activities', activity.id, 'UPDATE', old_values=old,
+                    new_values=_serialize_activity(activity), commit=False)
     db.session.commit()
     return jsonify(_serialize_activity(activity))
+
+
+def _visible_project_or_404(project_id):
+    from flask import abort
+    from services.scope_service import require_project_visible
+    project = db.session.get(Project, project_id)
+    if project is None:
+        abort(404)
+    require_project_visible(project)
+    return project

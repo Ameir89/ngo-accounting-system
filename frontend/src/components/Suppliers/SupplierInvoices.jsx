@@ -10,12 +10,14 @@ import {
   useCancelSupplierInvoice,
   useCreateSupplierInvoice,
   useInvoicePayments,
+  usePurchaseOrder,
   usePurchaseOrders,
   useRecordPayment,
   useSupplierInvoice,
   useSupplierInvoices,
 } from "../../hooks/useApi/documents";
 import { useCurrencies } from "../../hooks/useApi/other";
+import { usePoMatching } from "../../hooks/useApi/procurement";
 import { useBankAccounts } from "../../hooks/useApi/treasury";
 import { useSegregationOfDuties } from "../../hooks/useSegregationOfDuties";
 import AttachmentsPanel from "../Attachments/AttachmentsPanel";
@@ -37,6 +39,113 @@ import ErrorMessage from "../UI/ErrorMessage";
 import LoadingSpinner from "../UI/LoadingSpinner";
 
 const INVOICE_ACCOUNT_TYPES = ["expense", "asset"];
+const BILLABLE_PO_STATUSES = ["approved", "ordered", "partially_received", "received"];
+
+// Lines documentLinesPayload keeps (it skips completely empty ones), so the
+// purchase order fields can be matched to the payload by position.
+const keptLines = (lines) =>
+  lines.filter((line) => line.account_id || Number(line.amount) || line.description);
+
+const round2 = (value) => Math.round(value * 100) / 100;
+
+// ---------------------------------------------------------------- PO matching (G24)
+// Each invoice line may name the purchase order line it bills and the
+// quantity billed; approval runs the three-way match on the server.
+const PoLineMatching = ({ poId, lines, setLines, onCurrency }) => {
+  const { t, formatCurrency } = useLanguage();
+  const { data: poData } = usePurchaseOrder(poId);
+  const { data: matching } = usePoMatching(poId);
+  const poLines = poData?.lines || [];
+  const currencyCode = poData?.purchase_order?.currency?.code;
+  const billable = (poLineId) =>
+    matching?.lines?.find((m) => m.po_line_id === Number(poLineId))?.billable;
+
+  const update = (index, field, value) =>
+    setLines((prev) =>
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const next = { ...line, [field]: value };
+        const poLine = poLines.find((l) => String(l.id) === String(next.po_line_id));
+        if (poLine) {
+          if (!next.account_id && poLine.account_id) next.account_id = String(poLine.account_id);
+          if (!next.description) next.description = poLine.description;
+          if (Number(next.quantity) > 0) next.amount = String(round2(Number(next.quantity) * poLine.unit_price));
+        }
+        if (field === "po_line_id" && !value) next.quantity = "";
+        return next;
+      })
+    );
+
+  const fillFromOrder = () => {
+    const rows = poLines
+      .map((poLine) => {
+        const open = billable(poLine.id);
+        const quantity = open === undefined ? poLine.quantity : open;
+        if (!(quantity > 0)) return null;
+        return {
+          ...emptyDocumentLine(),
+          account_id: poLine.account_id ? String(poLine.account_id) : "",
+          description: poLine.description,
+          amount: String(round2(quantity * poLine.unit_price)),
+          budget_line_id: poLine.budget_line_id ? String(poLine.budget_line_id) : "",
+          po_line_id: String(poLine.id),
+          quantity: String(quantity),
+        };
+      })
+      .filter(Boolean);
+    if (rows.length) setLines(rows);
+    onCurrency(poData?.purchase_order?.currency);
+  };
+
+  return (
+    <div className="rounded-lg border border-indigo-200 dark:border-indigo-800 p-3 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-medium text-gray-900 dark:text-white">{t("Purchase order lines billed")}</h4>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {t("Pick the purchase order line each invoice line bills and the quantity; approval checks it against the goods accepted.")}
+            {currencyCode && ` ${t("The invoice must be in")} ${currencyCode}.`}
+          </p>
+        </div>
+        <button type="button" className="btn-secondary btn-sm" onClick={fillFromOrder} disabled={!poLines.length}>
+          {t("Fill lines from the purchase order")}
+        </button>
+      </div>
+      <div className="space-y-2">
+        {lines.map((line, index) => (
+          <div key={index} className="grid grid-cols-12 gap-2 items-center text-sm">
+            <span className="col-span-12 md:col-span-3 text-gray-600 dark:text-gray-300 truncate">
+              {t("Line")} {index + 1}{line.description ? `: ${line.description}` : ""}
+            </span>
+            <select
+              className="form-select text-sm col-span-8 md:col-span-6"
+              value={line.po_line_id || ""}
+              onChange={(e) => update(index, "po_line_id", e.target.value)}
+            >
+              <option value="">{t("Not linked to a purchase order line")}</option>
+              {poLines.map((poLine) => (
+                <option key={poLine.id} value={poLine.id}>
+                  #{poLine.line_number} {poLine.description} · {formatCurrency(poLine.unit_price, currencyCode)}
+                  {billable(poLine.id) !== undefined ? ` · ${t("billable")} ${billable(poLine.id)}` : ""}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder={t("Quantity")}
+              className="form-input text-sm col-span-4 md:col-span-3"
+              value={line.quantity || ""}
+              disabled={!line.po_line_id}
+              onChange={(e) => update(index, "quantity", e.target.value)}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 // ---------------------------------------------------------------- form
 const InvoiceForm = ({ supplier, onDone }) => {
@@ -49,7 +158,7 @@ const InvoiceForm = ({ supplier, onDone }) => {
   const { data: ordersData } = usePurchaseOrders(supplier.id);
   const currencies = currenciesData?.currencies || [];
   const approvedOrders = (ordersData?.purchase_orders || []).filter((po) =>
-    ["approved", "ordered", "received"].includes(po.status)
+    BILLABLE_PO_STATUSES.includes(po.status)
   );
   const [form, setForm] = useState({
     invoice_number: "",
@@ -74,8 +183,25 @@ const InvoiceForm = ({ supplier, onDone }) => {
     if (form.due_date && form.due_date < form.invoice_date) {
       return setFormError("The due date cannot be before the invoice date.");
     }
-    const { lines: payloadLines, error } = documentLinesPayload(lines);
+    const { lines: basicLines, error } = documentLinesPayload(lines);
     if (error) return setFormError(error);
+    // Purchase order line and quantity billed (G24 three-way match)
+    const kept = keptLines(lines);
+    let payloadLines = basicLines;
+    if (form.purchase_order_id) {
+      payloadLines = [];
+      for (const [index, line] of basicLines.entries()) {
+        const source = kept[index] || {};
+        if (source.po_line_id && !(Number(source.quantity) > 0)) {
+          return setFormError(`Line ${index + 1}: enter the quantity billed on the purchase order line.`);
+        }
+        payloadLines.push(
+          source.po_line_id
+            ? { ...line, po_line_id: Number(source.po_line_id), quantity: Number(source.quantity) }
+            : line
+        );
+      }
+    }
     const payload = {
       supplier_id: supplier.id,
       invoice_number: form.invoice_number.trim(),
@@ -91,9 +217,15 @@ const InvoiceForm = ({ supplier, onDone }) => {
     try {
       await createInvoice.mutateAsync(payload);
       onDone();
-    } catch {
-      // Reported by the api.js interceptor
+    } catch (err) {
+      setFormError(err?.response?.data?.message || "");
     }
+  };
+
+  const takeOrderCurrency = (orderCurrency) => {
+    if (!orderCurrency) return;
+    const match = currencies.find((c) => c.id === orderCurrency.id);
+    setForm((prev) => ({ ...prev, currency_id: match && !match.is_base_currency ? String(match.id) : "" }));
   };
 
   return (
@@ -153,6 +285,15 @@ const InvoiceForm = ({ supplier, onDone }) => {
         accountFilter={(account) => INVOICE_ACCOUNT_TYPES.includes(account.account_type)}
         accountHint="Expense or asset accounts. The total is credited to accounts payable on approval."
       />
+
+      {form.purchase_order_id && hasPermission("purchase_order_read") && (
+        <PoLineMatching
+          poId={Number(form.purchase_order_id)}
+          lines={lines}
+          setLines={setLines}
+          onCurrency={takeOrderCurrency}
+        />
+      )}
 
       {formError && <p className="text-sm text-red-600">{formError}</p>}
       <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700">
@@ -285,6 +426,7 @@ const InvoiceDetails = ({ invoiceId, onBack }) => {
   const cancel = useCancelSupplierInvoice();
   const [paying, setPaying] = useState(false);
   const [lastResult, setLastResult] = useState(null);
+  const [actionError, setActionError] = useState("");
 
   if (isLoading) return <LoadingSpinner message="Loading invoice..." />;
   if (error) return <ErrorMessage message={error.message} onRetry={refetch} />;
@@ -298,11 +440,14 @@ const InvoiceDetails = ({ invoiceId, onBack }) => {
 
   const run = async (mutation, message) => {
     if (!window.confirm(message)) return;
+    setActionError("");
     try {
       const response = await mutation.mutateAsync(invoice.id);
       setLastResult(response?.data);
-    } catch {
-      // Reported by the api.js interceptor (403 own invoice, 409 attachment missing)
+    } catch (err) {
+      // Also toasted by the api.js interceptor (403 own invoice, 409 attachment
+      // missing or the three-way match against the purchase order failed)
+      setActionError(err?.response?.data?.message || "");
     }
   };
 
@@ -313,6 +458,11 @@ const InvoiceDetails = ({ invoiceId, onBack }) => {
         Back to invoices
       </button>
       <BudgetWarningsNotice data={lastResult} />
+      {actionError && (
+        <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/20 dark:text-red-300">
+          {actionError}
+        </div>
+      )}
 
       <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <DetailItem label="Invoice number">{invoice.invoice_number}</DetailItem>
@@ -355,6 +505,11 @@ const InvoiceDetails = ({ invoiceId, onBack }) => {
                   </td>
                   <td className="table-cell text-gray-500">
                     {line.description || "-"}
+                    {line.po_line_id && (
+                      <span className="ml-2 rtl:mr-2 rtl:ml-0 badge badge-info">
+                        PO line {line.po_line_id} · qty {line.quantity}
+                      </span>
+                    )}
                     <DimensionTags line={line} options={dimensionOptions} />
                   </td>
                   <td className="table-cell text-right">{money(line.amount)}</td>

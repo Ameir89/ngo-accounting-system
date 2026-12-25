@@ -28,6 +28,7 @@ from sqlalchemy import func
 from models import (db, Account, AccountType, BankAccount, BankStatement, BankStatementLine, CostCenter,
                     Currency, JournalEntry, JournalEntryLine, Project, StaffAdvance, Voucher, VoucherLine)
 from services import attachment_service, budget_control, dimensions as dimension_rules
+from services import approval_service
 from services import posting_service as posting
 from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
@@ -291,6 +292,10 @@ def approve_voucher(voucher_id):
             raise PostingError(f'Only draft vouchers can be approved; this voucher is {voucher.status}', 409)
         posting.check_reviewer_id(voucher.created_by, g.current_user, 'approve', 'voucher')
         rate = Decimal(str(voucher.exchange_rate))
+        approval_service.authorize('voucher', posting.money(voucher.amount * rate), g.current_user, 'vouchers',
+                                   voucher.id,
+                                   org_unit_id=approval_service.document_unit([l.project_id for l in voucher.lines]),
+                                   preparer_id=voucher.created_by)
         attachment_service.require('voucher', voucher.id, voucher.amount * rate)
         rows = [{'account_id': l.account_id, 'amount': l.amount, 'description': l.description,
                  'cost_center_id': l.cost_center_id, 'project_id': l.project_id, 'grant_id': l.grant_id,
@@ -661,6 +666,10 @@ def approve_advance(advance_id):
         issue_date = _date(data['issue_date'], 'issue_date') if data.get('issue_date') else advance.request_date
         currency = advance.bank_account.currency
         rate = _rate(currency, issue_date, data.get('exchange_rate'))
+        approval_service.authorize('advance', posting.money(advance.amount * rate), g.current_user,
+                                   'staff_advances', advance.id,
+                                   org_unit_id=approval_service.document_unit([advance.project_id]),
+                                   preparer_id=advance.created_by)
         attachment_service.require('advance', advance.id, advance.amount * rate)
         receivable = _advance_account()
         entry = posting.create_system_entry(

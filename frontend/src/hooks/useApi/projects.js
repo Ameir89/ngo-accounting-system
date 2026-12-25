@@ -101,3 +101,138 @@ export const useUpdateProjectActivity = () =>
     "Activity updated",
     "Update activity failed:"
   );
+
+// ===== PHASE 4: PROJECT MANAGEMENT / MEL (G23) =====
+// backend/api/project_management.py. Every key lives under ["projects", id],
+// so useProjectMutation's invalidation refreshes them all.
+const pm = apiService.projectManagement;
+
+const projectQuery = (projectId, key, queryFn, options = {}) => ({
+  queryKey: ["projects", projectId, ...key],
+  queryFn,
+  select: (data) => data.data,
+  enabled: !!projectId,
+  ...defaultQueryOptions,
+  staleTime: 30 * 1000,
+  ...options,
+});
+
+// { projectId, status: planning|active|on_hold }
+export const useSetProjectLifecycle = () =>
+  useProjectMutation(
+    ({ projectId, status }) => pm.setLifecycle(projectId, { status }),
+    "Project status updated",
+    "Update project status failed:"
+  );
+
+export const useProjectClosureCheck = (projectId) =>
+  useQuery(projectQuery(projectId, ["closure-check"], () => pm.getClosureCheck(projectId), { staleTime: 0 }));
+
+// { projectId, notes? }
+export const useCloseProject = () =>
+  useProjectMutation(
+    ({ projectId, ...data }) => pm.close(projectId, data),
+    "Project closed",
+    "Close project failed:"
+  );
+
+// { projectId, reason }
+export const useReopenProject = () =>
+  useProjectMutation(
+    ({ projectId, ...data }) => pm.reopen(projectId, data),
+    "Project reopened",
+    "Reopen project failed:"
+  );
+
+// Milestones -> { milestones: [...] }
+export const useProjectMilestones = (projectId) =>
+  useQuery(projectQuery(projectId, ["milestones"], () => pm.getMilestones(projectId)));
+
+export const useCreateMilestone = () =>
+  useProjectMutation(
+    ({ projectId, data }) => pm.createMilestone(projectId, data),
+    "Milestone added",
+    "Create milestone failed:"
+  );
+
+export const useUpdateMilestone = () =>
+  useProjectMutation(
+    ({ milestoneId, data }) => pm.updateMilestone(milestoneId, data),
+    "Milestone updated",
+    "Update milestone failed:"
+  );
+
+export const useDeleteMilestone = () =>
+  useProjectMutation(
+    (milestoneId) => pm.deleteMilestone(milestoneId),
+    "Milestone deleted",
+    "Delete milestone failed:"
+  );
+
+// Logframe -> { tree, items, unlinked_indicators }
+export const useProjectLogframe = (projectId) =>
+  useQuery(projectQuery(projectId, ["logframe"], () => pm.getLogframe(projectId)));
+
+export const useCreateLogframeItem = () =>
+  useProjectMutation(
+    ({ projectId, data }) => pm.createLogframeItem(projectId, data),
+    "Logframe row added",
+    "Create logframe row failed:"
+  );
+
+export const useUpdateLogframeItem = () =>
+  useProjectMutation(
+    ({ itemId, data }) => pm.updateLogframeItem(itemId, data),
+    "Logframe row updated",
+    "Update logframe row failed:"
+  );
+
+export const useDeleteLogframeItem = () =>
+  useProjectMutation(
+    (itemId) => pm.deleteLogframeItem(itemId),
+    "Logframe row deleted",
+    "Delete logframe row failed:"
+  );
+
+// Indicators -> { indicators: [...] }
+export const useProjectIndicators = (projectId) =>
+  useQuery(projectQuery(projectId, ["indicators"], () => pm.getIndicators(projectId)));
+
+export const useCreateIndicator = () =>
+  useProjectMutation(
+    ({ projectId, data }) => pm.createIndicator(projectId, data),
+    "Indicator added",
+    "Create indicator failed:"
+  );
+
+export const useUpdateIndicator = () =>
+  useProjectMutation(
+    ({ indicatorId, data }) => pm.updateIndicator(indicatorId, data),
+    "Indicator updated",
+    "Update indicator failed:"
+  );
+
+// { indicatorId, measured_on, value, notes? }
+export const useAddMeasurement = () =>
+  useProjectMutation(
+    ({ indicatorId, ...data }) => pm.addMeasurement(indicatorId, data),
+    "Measurement recorded",
+    "Record measurement failed:"
+  );
+
+export const useDeleteMeasurement = () =>
+  useProjectMutation(
+    (measurementId) => pm.deleteMeasurement(measurementId),
+    "Measurement deleted",
+    "Delete measurement failed:"
+  );
+
+// Reports
+export const useProjectProgress = (projectId) =>
+  useQuery(projectQuery(projectId, ["progress"], () => pm.getProgress(projectId)));
+
+export const useProjectFunding = (projectId) =>
+  useQuery(projectQuery(projectId, ["funding"], () => pm.getFunding(projectId)));
+
+export const useProjectFinalReport = (projectId, options = {}) =>
+  useQuery(projectQuery(projectId, ["final-report"], () => pm.getFinalReport(projectId), options));

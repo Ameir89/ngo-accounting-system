@@ -11,6 +11,7 @@ from models import (
     Grant, GrantStatus, Project, Supplier, FixedAsset, User
 )
 from utils.decorators import check_permission
+from services import scope_service
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import actual_expenses, actual_expenses_by
 
@@ -20,6 +21,7 @@ dashboard_bp = Blueprint('dashboard', __name__)
 
 @dashboard_bp.route('/overview', methods=['GET'])
 @check_permission('dashboard_read')
+@scope_service.organization_wide
 def get_dashboard_overview():
     """Get comprehensive dashboard overview"""
     try:
@@ -97,6 +99,7 @@ def get_dashboard_overview():
 
 @dashboard_bp.route('/financial-summary', methods=['GET'])
 @check_permission('dashboard_read')
+@scope_service.organization_wide
 def get_financial_summary():
     """Get financial summary for the dashboard"""
     as_of_date = request.args.get('as_of_date')
@@ -156,6 +159,7 @@ def get_financial_summary():
 
 @dashboard_bp.route('/charts/revenue-trend', methods=['GET'])
 @check_permission('dashboard_read')
+@scope_service.organization_wide
 def get_revenue_trend_chart():
     """Get revenue trend data for charting"""
     months = int(request.args.get('months', 12))
@@ -194,6 +198,7 @@ def get_revenue_trend_chart():
 
 @dashboard_bp.route('/charts/expense-breakdown', methods=['GET'])
 @check_permission('dashboard_read')
+@scope_service.organization_wide
 def get_expense_breakdown_chart():
     """Get expense breakdown by functional classification"""
     start_date = request.args.get('start_date')

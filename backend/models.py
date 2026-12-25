@@ -65,6 +65,10 @@ class User(db.Model, UserMixin):
     role_id = Column(Integer, ForeignKey('roles.id'), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     last_login = Column(DateTime)
+    # Organizational unit and data scope (G25): 'all' sees every unit's data,
+    # 'unit' only the data of the user's unit and the units below it
+    org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_user_org_unit', use_alter=True))
+    data_scope = Column(String(10), nullable=False, default='all', server_default='all')
     
     # Relationships
     role = relationship("Role", back_populates="users")
@@ -96,7 +100,10 @@ class Account(db.Model):
     functional_class = Column(String(30))
     # Header accounts group others and take no postings
     is_postable = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    
+    # Revenue carrying a donor restriction (G22): closed at year end to the
+    # restricted net assets account instead of the unrestricted one
+    donor_restricted = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+
     # Relationships
     parent = relationship("Account", remote_side=[id], backref="children")
     journal_entry_lines = relationship("JournalEntryLine", back_populates="account")
@@ -137,7 +144,14 @@ class Project(db.Model):
     is_active = Column(Boolean, default=True)
     cost_center_id = Column(Integer, ForeignKey('cost_centers.id'))
     created_at = Column(DateTime, default=datetime.utcnow)
-    
+    # Lifecycle (G23): planning, active, on_hold, closed. A closed project takes no postings.
+    status = Column(String(20), nullable=False, default='active', server_default='active')
+    org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_project_org_unit'))
+    manager_id = Column(Integer, ForeignKey('users.id', name='fk_project_manager_users'))
+    closed_by = Column(Integer, ForeignKey('users.id', name='fk_project_closed_by_users'))
+    closed_at = Column(DateTime)
+    closure_notes = Column(Text)
+
     # Relationships
     cost_center = relationship("CostCenter", back_populates="projects")
     grants = relationship("Grant", back_populates="project")
@@ -272,7 +286,24 @@ class Grant(db.Model):
     conditions = Column(Text)
     description = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
-    
+    # Advanced grant management (G22)
+    # on_receipt: revenue is recorded when a tranche is received.
+    # on_award: the whole grant is recorded as revenue and a receivable when it
+    # is recognized; tranches then collect the receivable.
+    revenue_recognition = Column(String(20), nullable=False, default='on_receipt', server_default='on_receipt')
+    recognition_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_grant_recognition_entry'))
+    # Restricted revenue account of the grant (default: the 4100 grant revenue account)
+    revenue_account_id = Column(Integer, ForeignKey('accounts.id', name='fk_grant_revenue_account'))
+    # Organization's own contribution the donor requires (co-funding), in grant currency
+    cost_share_amount = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    # Overspend allowed on a donor budget category without a donor amendment (%)
+    flexibility_pct = Column(Numeric(5, 2), nullable=False, default=10, server_default='10')
+    closed_by = Column(Integer, ForeignKey('users.id', name='fk_grant_closed_by_users'))
+    closed_at = Column(DateTime)
+    closeout_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_grant_closeout_entry'))
+    closeout_treatment = Column(String(20))  # refund, retain
+    closeout_notes = Column(Text)
+
     # Relationships
     donor = relationship("Donor", back_populates="grants")
     project = relationship("Project", back_populates="grants")
@@ -314,6 +345,10 @@ class PurchaseOrder(db.Model):
     created_at = Column(DateTime, default=datetime.utcnow)
     project_id = Column(Integer, ForeignKey('projects.id', name='fk_po_project'))
     created_by = Column(Integer, ForeignKey('users.id', name='fk_po_created_by_users'))
+    # Procurement trail (G24)
+    purchase_requisition_id = Column(Integer, ForeignKey('purchase_requisitions.id', name='fk_po_requisition'))
+    quotation_id = Column(Integer, ForeignKey('quotations.id', name='fk_po_quotation'))
+    procurement_method = Column(String(20))  # direct, rfq, tender
     
     # Relationships
     supplier = relationship("Supplier", back_populates="purchase_orders")
@@ -386,6 +421,9 @@ class SupplierInvoiceLine(db.Model):
     grant_id = Column(Integer, ForeignKey('grants.id', name='fk_sil_grant'))
     activity_id = Column(Integer, ForeignKey('project_activities.id', name='fk_sil_activity'))
     budget_line_id = Column(Integer, ForeignKey('budget_lines.id', name='fk_sil_budget_line'))
+    # Three-way match (G24): the purchase order line billed and the quantity
+    po_line_id = Column(Integer, ForeignKey('purchase_order_lines.id', name='fk_sil_po_line'))
+    quantity = Column(Numeric(10, 2))
 
     invoice = relationship("SupplierInvoice", back_populates="lines")
     account = relationship("Account")
@@ -635,7 +673,22 @@ class OrganizationSettings(db.Model):
     attachment_required_types = Column(String(200), nullable=False, default='supplier_invoice,voucher',
                                        server_default='supplier_invoice,voucher')
     attachment_required_threshold = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
-    
+    # Grants (G22)
+    restricted_net_assets_code = Column(String(20), nullable=False, default='3200', server_default='3200')
+    grant_receivable_account_code = Column(String(20), nullable=False, default='1121', server_default='1121')
+    grant_revenue_account_code = Column(String(20), nullable=False, default='4100', server_default='4100')
+    # Net assets released from restriction: debited on the restricted side,
+    # credited on the unrestricted side (both revenue accounts, net zero)
+    release_restricted_account_code = Column(String(20), nullable=False, default='4910', server_default='4910')
+    release_unrestricted_account_code = Column(String(20), nullable=False, default='4920', server_default='4920')
+    # Unspent funds owed back to donors at closeout
+    donor_refund_account_code = Column(String(20), nullable=False, default='2130', server_default='2130')
+    # Procurement (G24): supplier invoices from this base amount need a purchase
+    # order and a matching goods receipt (NULL = no requirement)
+    invoice_po_required_threshold = Column(Numeric(15, 2))
+    # Price difference allowed between invoice and purchase order (%)
+    match_tolerance_pct = Column(Numeric(5, 2), nullable=False, default=0, server_default='0')
+
     # Relationships
     base_currency = relationship("Currency")
 
@@ -689,6 +742,15 @@ class ProjectActivity(db.Model):
     name = Column(String(200), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Work plan (G23)
+    description = Column(Text)
+    start_date = Column(Date)
+    end_date = Column(Date)
+    planned_budget = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    responsible_user_id = Column(Integer, ForeignKey('users.id', name='fk_activity_responsible_users'))
+    # planned, in_progress, completed, cancelled
+    status = Column(String(20), nullable=False, default='planned', server_default='planned')
+    progress_pct = Column(Numeric(5, 2), nullable=False, default=0, server_default='0')
 
     project = relationship("Project")
 
@@ -869,3 +931,380 @@ class Attachment(db.Model):
     description = Column(String(200))
     uploaded_by = Column(Integer, ForeignKey('users.id', name='fk_attachment_uploaded_by_users'), nullable=False)
     uploaded_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ============================================================ Phase 4, batch A
+# Advanced grants (G22)
+
+class GrantTranche(db.Model):
+    """A scheduled instalment of a grant: planned -> received (posted to the
+    ledger) or cancelled."""
+    __tablename__ = 'grant_tranches'
+    __table_args__ = (sa.UniqueConstraint('grant_id', 'tranche_number', name='uq_grant_tranche_number'),)
+
+    id = Column(Integer, primary_key=True)
+    grant_id = Column(Integer, ForeignKey('grants.id', name='fk_tranche_grant'), nullable=False)
+    tranche_number = Column(Integer, nullable=False)
+    description = Column(String(200))
+    expected_date = Column(Date, nullable=False)
+    amount = Column(Numeric(15, 2), nullable=False)  # grant currency
+    conditions = Column(Text)  # e.g. "financial report of Q1 accepted"
+    status = Column(String(20), nullable=False, default='planned', server_default='planned')
+    received_date = Column(Date)
+    received_amount = Column(Numeric(15, 2))
+    exchange_rate = Column(Numeric(12, 6))
+    bank_account_id = Column(Integer, ForeignKey('bank_accounts.id', name='fk_tranche_bank_account'))
+    journal_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_tranche_journal_entry'))
+    received_by = Column(Integer, ForeignKey('users.id', name='fk_tranche_received_by_users'))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    grant = relationship("Grant", backref=sa.orm.backref("tranches", order_by="GrantTranche.tranche_number"))
+    bank_account = relationship("BankAccount")
+    journal_entry = relationship("JournalEntry", foreign_keys=[journal_entry_id])
+
+
+grant_category_accounts = sa.Table(
+    'grant_category_accounts', db.Model.metadata,
+    Column('category_id', Integer, ForeignKey('grant_budget_categories.id', name='fk_gca_category',
+                                              ondelete='CASCADE'), primary_key=True),
+    Column('account_id', Integer, ForeignKey('accounts.id', name='fk_gca_account'), primary_key=True),
+)
+
+
+class GrantBudgetCategory(db.Model):
+    """A line of the donor-approved budget (e.g. "Personnel", "Travel"),
+    mapped to the accounts that count against it."""
+    __tablename__ = 'grant_budget_categories'
+    __table_args__ = (sa.UniqueConstraint('grant_id', 'code', name='uq_grant_category_code'),)
+
+    id = Column(Integer, primary_key=True)
+    grant_id = Column(Integer, ForeignKey('grants.id', name='fk_category_grant'), nullable=False)
+    code = Column(String(20), nullable=False)
+    name = Column(String(200), nullable=False)
+    budgeted_amount = Column(Numeric(15, 2), nullable=False)  # grant currency
+    # Overrides the grant's flexibility_pct when set
+    flexibility_pct = Column(Numeric(5, 2))
+    sort_order = Column(Integer, nullable=False, default=0, server_default='0')
+
+    grant = relationship("Grant", backref=sa.orm.backref("budget_categories", order_by="GrantBudgetCategory.sort_order",
+                                                         cascade="all, delete-orphan"))
+    accounts = relationship("Account", secondary=grant_category_accounts)
+
+
+class CostEligibilityRule(db.Model):
+    """A donor's rule on what a grant may pay for. Applies to one grant, or to
+    every grant of a donor. The account covers its sub-accounts.
+
+    not_allowed   the account may not be charged to the grant
+    max_amount    total charged to the account may not exceed `value` (grant currency)
+    max_percent   total charged to the account may not exceed `value` % of the grant
+    """
+    __tablename__ = 'cost_eligibility_rules'
+
+    id = Column(Integer, primary_key=True)
+    donor_id = Column(Integer, ForeignKey('donors.id', name='fk_rule_donor'))
+    grant_id = Column(Integer, ForeignKey('grants.id', name='fk_rule_grant'))
+    account_id = Column(Integer, ForeignKey('accounts.id', name='fk_rule_account'), nullable=False)
+    rule_type = Column(String(20), nullable=False)
+    value = Column(Numeric(15, 2))
+    description = Column(String(300))
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_by = Column(Integer, ForeignKey('users.id', name='fk_rule_created_by_users'))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    donor = relationship("Donor")
+    grant = relationship("Grant")
+    account = relationship("Account")
+
+
+# Project management and MEL (G23)
+
+class ProjectMilestone(db.Model):
+    __tablename__ = 'project_milestones'
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey('projects.id', name='fk_milestone_project'), nullable=False)
+    activity_id = Column(Integer, ForeignKey('project_activities.id', name='fk_milestone_activity'))
+    name = Column(String(200), nullable=False)
+    due_date = Column(Date, nullable=False)
+    status = Column(String(20), nullable=False, default='pending', server_default='pending')  # pending, achieved, cancelled
+    achieved_date = Column(Date)
+    notes = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    project = relationship("Project")
+    activity = relationship("ProjectActivity")
+
+
+class LogframeItem(db.Model):
+    """One row of the logical framework: goal > outcome > output > activity."""
+    __tablename__ = 'logframe_items'
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey('projects.id', name='fk_logframe_project'), nullable=False)
+    parent_id = Column(Integer, ForeignKey('logframe_items.id', name='fk_logframe_parent'))
+    level = Column(String(20), nullable=False)  # goal, outcome, output, activity
+    code = Column(String(20), nullable=False)
+    statement = Column(Text, nullable=False)
+    assumptions = Column(Text)
+    activity_id = Column(Integer, ForeignKey('project_activities.id', name='fk_logframe_activity'))
+    sort_order = Column(Integer, nullable=False, default=0, server_default='0')
+
+    project = relationship("Project")
+    parent = relationship("LogframeItem", remote_side=[id], backref="children")
+    activity = relationship("ProjectActivity")
+
+
+class Indicator(db.Model):
+    __tablename__ = 'indicators'
+    __table_args__ = (sa.UniqueConstraint('project_id', 'code', name='uq_indicator_code'),)
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey('projects.id', name='fk_indicator_project'), nullable=False)
+    logframe_item_id = Column(Integer, ForeignKey('logframe_items.id', name='fk_indicator_logframe'))
+    code = Column(String(20), nullable=False)
+    name = Column(String(300), nullable=False)
+    unit = Column(String(50))
+    baseline_value = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    target_value = Column(Numeric(15, 2), nullable=False)
+    baseline_date = Column(Date)
+    target_date = Column(Date)
+    means_of_verification = Column(Text)
+    frequency = Column(String(20))  # monthly, quarterly, annual
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    project = relationship("Project")
+    logframe_item = relationship("LogframeItem")
+    measurements = relationship("IndicatorMeasurement", back_populates="indicator", cascade="all, delete-orphan",
+                                order_by="IndicatorMeasurement.measured_on")
+
+
+class IndicatorMeasurement(db.Model):
+    __tablename__ = 'indicator_measurements'
+
+    id = Column(Integer, primary_key=True)
+    indicator_id = Column(Integer, ForeignKey('indicators.id', name='fk_measurement_indicator'), nullable=False)
+    measured_on = Column(Date, nullable=False)
+    value = Column(Numeric(15, 2), nullable=False)
+    notes = Column(Text)
+    recorded_by = Column(Integer, ForeignKey('users.id', name='fk_measurement_recorded_by_users'))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    indicator = relationship("Indicator", back_populates="measurements")
+
+
+
+# ============================================================ Phase 4, batch B
+# Organization structure and governance (G25)
+
+class OrgUnit(db.Model):
+    """A branch, office or department. Units form a tree."""
+    __tablename__ = 'org_units'
+
+    id = Column(Integer, primary_key=True)
+    code = Column(String(20), unique=True, nullable=False)
+    name = Column(String(100), nullable=False)
+    name_ar = Column(String(100))
+    unit_type = Column(String(20), nullable=False, default='department', server_default='department')
+    parent_id = Column(Integer, ForeignKey('org_units.id', name='fk_org_unit_parent'))
+    head_user_id = Column(Integer, ForeignKey('users.id', name='fk_org_unit_head_users'))
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    parent = relationship("OrgUnit", remote_side=[id], backref="children")
+    head = relationship("User", foreign_keys=[head_user_id])
+
+
+class ApprovalRule(db.Model):
+    """Approval matrix (G25): who may approve a document type in an amount
+    band (base currency), optionally for one unit and the units below it.
+    The approver is a role or a named user."""
+    __tablename__ = 'approval_rules'
+
+    id = Column(Integer, primary_key=True)
+    document_type = Column(String(30), nullable=False)
+    org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_approval_rule_unit'))
+    min_amount = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    max_amount = Column(Numeric(15, 2))  # exclusive; NULL = no upper limit
+    approver_role_id = Column(Integer, ForeignKey('roles.id', name='fk_approval_rule_role'))
+    approver_user_id = Column(Integer, ForeignKey('users.id', name='fk_approval_rule_user'))
+    description = Column(String(200))
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    org_unit = relationship("OrgUnit")
+    approver_role = relationship("Role")
+    approver_user = relationship("User", foreign_keys=[approver_user_id])
+
+
+class Delegation(db.Model):
+    """Temporary transfer of approval authority (G25)."""
+    __tablename__ = 'delegations'
+
+    id = Column(Integer, primary_key=True)
+    delegator_id = Column(Integer, ForeignKey('users.id', name='fk_delegation_delegator'), nullable=False)
+    delegate_id = Column(Integer, ForeignKey('users.id', name='fk_delegation_delegate'), nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    document_types = Column(String(300))  # comma separated; NULL = all
+    reason = Column(String(300))
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_by = Column(Integer, ForeignKey('users.id', name='fk_delegation_created_by'))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    revoked_at = Column(DateTime)
+
+    delegator = relationship("User", foreign_keys=[delegator_id])
+    delegate = relationship("User", foreign_keys=[delegate_id])
+
+
+# Procurement (G24)
+
+class ProcurementThreshold(db.Model):
+    """Procurement method by estimated value (base currency), for the
+    organization (donor_id NULL) or for one donor's funds."""
+    __tablename__ = 'procurement_thresholds'
+
+    id = Column(Integer, primary_key=True)
+    donor_id = Column(Integer, ForeignKey('donors.id', name='fk_threshold_donor'))
+    min_amount = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    max_amount = Column(Numeric(15, 2))  # exclusive; NULL = no upper limit
+    method = Column(String(20), nullable=False)  # direct, rfq, tender
+    min_quotations = Column(Integer, nullable=False, default=1, server_default='1')
+    description = Column(String(200))
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+
+    donor = relationship("Donor")
+
+
+class PurchaseRequisition(db.Model):
+    """draft -> submitted -> approved -> ordered (a PO exists); or rejected
+    (back to draft) / cancelled."""
+    __tablename__ = 'purchase_requisitions'
+
+    id = Column(Integer, primary_key=True)
+    pr_number = Column(String(20), unique=True, nullable=False)
+    request_date = Column(Date, nullable=False)
+    needed_by = Column(Date)
+    project_id = Column(Integer, ForeignKey('projects.id', name='fk_pr_project'))
+    org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_pr_org_unit'))
+    currency_id = Column(Integer, ForeignKey('currencies.id', name='fk_pr_currency'), nullable=False)
+    estimated_total = Column(Numeric(15, 2), nullable=False, default=0, server_default='0')
+    justification = Column(Text)
+    status = Column(String(20), nullable=False, default='draft', server_default='draft')
+    created_by = Column(Integer, ForeignKey('users.id', name='fk_pr_created_by'), nullable=False)
+    submitted_at = Column(DateTime)
+    approved_by = Column(Integer, ForeignKey('users.id', name='fk_pr_approved_by'))
+    approved_at = Column(DateTime)
+    review_notes = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    project = relationship("Project")
+    currency = relationship("Currency")
+    lines = relationship("PurchaseRequisitionLine", back_populates="requisition", cascade="all, delete-orphan",
+                         order_by="PurchaseRequisitionLine.line_number")
+
+
+class PurchaseRequisitionLine(db.Model):
+    __tablename__ = 'purchase_requisition_lines'
+
+    id = Column(Integer, primary_key=True)
+    requisition_id = Column(Integer, ForeignKey('purchase_requisitions.id', name='fk_prl_requisition'), nullable=False)
+    line_number = Column(Integer, nullable=False)
+    description = Column(String(200), nullable=False)
+    quantity = Column(Numeric(10, 2), nullable=False)
+    estimated_unit_price = Column(Numeric(15, 2), nullable=False)
+    account_id = Column(Integer, ForeignKey('accounts.id', name='fk_prl_account'))
+    budget_line_id = Column(Integer, ForeignKey('budget_lines.id', name='fk_prl_budget_line'))
+    grant_id = Column(Integer, ForeignKey('grants.id', name='fk_prl_grant'))
+
+    requisition = relationship("PurchaseRequisition", back_populates="lines")
+    account = relationship("Account")
+
+
+class RequestForQuotation(db.Model):
+    """open (collecting quotations) -> awarded (PO created) or cancelled."""
+    __tablename__ = 'requests_for_quotation'
+
+    id = Column(Integer, primary_key=True)
+    rfq_number = Column(String(20), unique=True, nullable=False)
+    requisition_id = Column(Integer, ForeignKey('purchase_requisitions.id', name='fk_rfq_requisition'), nullable=False)
+    issue_date = Column(Date, nullable=False)
+    closing_date = Column(Date)
+    method = Column(String(20), nullable=False, default='rfq', server_default='rfq')
+    min_quotations = Column(Integer, nullable=False, default=1, server_default='1')
+    status = Column(String(20), nullable=False, default='open', server_default='open')
+    selection_justification = Column(Text)
+    awarded_by = Column(Integer, ForeignKey('users.id', name='fk_rfq_awarded_by'))
+    awarded_at = Column(DateTime)
+    created_by = Column(Integer, ForeignKey('users.id', name='fk_rfq_created_by'), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    requisition = relationship("PurchaseRequisition", backref="rfqs")
+    quotations = relationship("Quotation", back_populates="rfq", cascade="all, delete-orphan",
+                              order_by="Quotation.id")
+
+
+class Quotation(db.Model):
+    __tablename__ = 'quotations'
+
+    id = Column(Integer, primary_key=True)
+    rfq_id = Column(Integer, ForeignKey('requests_for_quotation.id', name='fk_quotation_rfq'), nullable=False)
+    supplier_id = Column(Integer, ForeignKey('suppliers.id', name='fk_quotation_supplier'), nullable=False)
+    quote_reference = Column(String(50))
+    quote_date = Column(Date, nullable=False)
+    valid_until = Column(Date)
+    currency_id = Column(Integer, ForeignKey('currencies.id', name='fk_quotation_currency'), nullable=False)
+    total_amount = Column(Numeric(15, 2), nullable=False)
+    delivery_days = Column(Integer)
+    notes = Column(Text)
+    status = Column(String(20), nullable=False, default='received', server_default='received')  # received, selected, rejected
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    rfq = relationship("RequestForQuotation", back_populates="quotations")
+    supplier = relationship("Supplier")
+    currency = relationship("Currency")
+    lines = relationship("QuotationLine", back_populates="quotation", cascade="all, delete-orphan")
+
+
+class QuotationLine(db.Model):
+    __tablename__ = 'quotation_lines'
+
+    id = Column(Integer, primary_key=True)
+    quotation_id = Column(Integer, ForeignKey('quotations.id', name='fk_ql_quotation'), nullable=False)
+    requisition_line_id = Column(Integer, ForeignKey('purchase_requisition_lines.id', name='fk_ql_requisition_line'),
+                                 nullable=False)
+    unit_price = Column(Numeric(15, 2), nullable=False)
+
+    quotation = relationship("Quotation", back_populates="lines")
+    requisition_line = relationship("PurchaseRequisitionLine")
+
+
+class GoodsReceipt(db.Model):
+    """Goods or services received against a purchase order (GRN)."""
+    __tablename__ = 'goods_receipts'
+
+    id = Column(Integer, primary_key=True)
+    grn_number = Column(String(20), unique=True, nullable=False)
+    purchase_order_id = Column(Integer, ForeignKey('purchase_orders.id', name='fk_grn_po'), nullable=False)
+    receipt_date = Column(Date, nullable=False)
+    received_by = Column(Integer, ForeignKey('users.id', name='fk_grn_received_by'), nullable=False)
+    notes = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    purchase_order = relationship("PurchaseOrder", backref="goods_receipts")
+    lines = relationship("GoodsReceiptLine", back_populates="receipt", cascade="all, delete-orphan")
+
+
+class GoodsReceiptLine(db.Model):
+    __tablename__ = 'goods_receipt_lines'
+
+    id = Column(Integer, primary_key=True)
+    receipt_id = Column(Integer, ForeignKey('goods_receipts.id', name='fk_grnl_receipt'), nullable=False)
+    po_line_id = Column(Integer, ForeignKey('purchase_order_lines.id', name='fk_grnl_po_line'), nullable=False)
+    quantity_received = Column(Numeric(10, 2), nullable=False)
+    quantity_accepted = Column(Numeric(10, 2), nullable=False)
+    notes = Column(String(200))
+
+    receipt = relationship("GoodsReceipt", back_populates="lines")
+    po_line = relationship("PurchaseOrderLine")

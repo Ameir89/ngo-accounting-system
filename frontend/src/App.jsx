@@ -40,6 +40,7 @@ const BudgetManagement = lazy(() => import("./pages/BudgetManagement"));
 const AuditTrail = lazy(() => import("./pages/AuditTrail"));
 const UserManagement = lazy(() => import("./pages/UserManagement"));
 const Treasury = lazy(() => import("./pages/Treasury"));
+const Procurement = lazy(() => import("./pages/Procurement"));
 
 // The app's QueryClient is shared with non-React code (services/queryClient.js)
 
@@ -231,6 +232,14 @@ const App = () => {
                                   element={
                                     <RequirePermission anyOf={["bank_account_read", "voucher_read", "advance_read"]}>
                                       <Treasury />
+                                    </RequirePermission>
+                                  }
+                                />
+                                <Route
+                                  path="/procurement"
+                                  element={
+                                    <RequirePermission anyOf={["requisition_read", "purchase_order_read"]}>
+                                      <Procurement />
                                     </RequirePermission>
                                   }
                                 />

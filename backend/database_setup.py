@@ -31,8 +31,9 @@ BASELINE_TABLES = {
 }
 # Baseline tables that later revisions alter: they cannot be recreated from the
 # current models during adoption (the later revision would add columns twice).
-ALTERED_AFTER_BASELINE = {'accounts', 'budgets', 'journal_entries', 'journal_entry_lines',
-                          'organization_settings'}
+ALTERED_AFTER_BASELINE = {'accounts', 'budgets', 'grants', 'journal_entries', 'journal_entry_lines',
+                          'organization_settings', 'payments', 'projects', 'purchase_order_lines',
+                          'purchase_orders', 'supplier_invoices', 'users'}
 
 
 def create_app(database_url=None):
@@ -235,6 +236,7 @@ def create_chart_of_accounts():
         {'code': '2100', 'name': 'Current Liabilities', 'name_ar': 'الالتزامات المتداولة', 'account_type': AccountType.LIABILITY, 'parent_code': '2000', 'level': 1},
         {'code': '2110', 'name': 'Accounts Payable', 'name_ar': 'الذمم الدائنة', 'account_type': AccountType.LIABILITY, 'parent_code': '2100', 'level': 2},
         {'code': '2120', 'name': 'Accrued Expenses', 'name_ar': 'المصروفات المستحقة', 'account_type': AccountType.LIABILITY, 'parent_code': '2100', 'level': 2},
+        {'code': '2130', 'name': 'Refundable to Donors', 'name_ar': 'مبالغ مستحقة الرد للمانحين', 'account_type': AccountType.LIABILITY, 'parent_code': '2100', 'level': 2},
         
         # Equity/Net Assets
         {'code': '3000', 'name': 'NET ASSETS', 'name_ar': 'صافي الأصول', 'account_type': AccountType.EQUITY, 'level': 0},
@@ -243,10 +245,13 @@ def create_chart_of_accounts():
         
         # Revenue
         {'code': '4000', 'name': 'REVENUE', 'name_ar': 'الإيرادات', 'account_type': AccountType.REVENUE, 'level': 0},
-        {'code': '4100', 'name': 'Grant Revenue', 'name_ar': 'إيرادات المنح', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
+        {'code': '4100', 'name': 'Grant Revenue', 'name_ar': 'إيرادات المنح', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1, 'donor_restricted': True},
         {'code': '4200', 'name': 'Donation Revenue', 'name_ar': 'إيرادات التبرعات', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
         {'code': '4300', 'name': 'Service Revenue', 'name_ar': 'إيرادات الخدمات', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
         {'code': '4400', 'name': 'Foreign Exchange Gain', 'name_ar': 'أرباح فروق العملة', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
+        {'code': '4900', 'name': 'Net Assets Released from Restrictions', 'name_ar': 'صافي الأصول المحررة من القيود', 'account_type': AccountType.REVENUE, 'parent_code': '4000', 'level': 1},
+        {'code': '4910', 'name': 'Released from Restriction - With Donor Restrictions', 'name_ar': 'محرر من القيود - مقيد', 'account_type': AccountType.REVENUE, 'parent_code': '4900', 'level': 2, 'donor_restricted': True},
+        {'code': '4920', 'name': 'Released from Restriction - Without Donor Restrictions', 'name_ar': 'محرر من القيود - غير مقيد', 'account_type': AccountType.REVENUE, 'parent_code': '4900', 'level': 2},
         
         # Expenses
         {'code': '5000', 'name': 'EXPENSES', 'name_ar': 'المصروفات', 'account_type': AccountType.EXPENSE, 'level': 0},
@@ -290,6 +295,7 @@ def create_chart_of_accounts():
                 parent_id=parent_id,
                 level=account_data['level'],
                 is_contra=account_data.get('is_contra', False),
+                donor_restricted=account_data.get('donor_restricted', False),
                 functional_class=account_data.get('functional_class'),
                 is_postable=account_data['code'] not in parent_codes,
             )

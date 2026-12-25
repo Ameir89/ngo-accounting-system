@@ -143,3 +143,29 @@ def test_0003_backfills_existing_books(setup_app):
         assert c.execute(text("SELECT is_contra FROM accounts WHERE code = '1111'")).scalar() in (False, 0)
         assert set(c.execute(text("SELECT code FROM accounts")).scalars()) >= {'4400', '5600'}
     assert database_setup.schema_drift() == []
+
+
+def test_0005_adds_restriction_accounts_and_keeps_existing_users_unscoped(setup_app):
+    """Phase 4: release / refund accounts appear under existing headers; users
+    keep an organization-wide data scope after 0006."""
+    upgrade(directory=database_setup.MIGRATIONS_DIR, revision='0004')
+    with db.engine.begin() as c:
+        c.execute(text("INSERT INTO accounts (code, name, account_type, level) VALUES "
+                       "('2100', 'Current Liabilities', 'LIABILITY', 1), ('4000', 'REVENUE', 'REVENUE', 0), "
+                       "('4910', 'Taken code', 'REVENUE', 1)"))
+        c.execute(text("INSERT INTO roles (id, name, permissions) VALUES (1, 'Administrator', '[\"*\"]')"))
+        c.execute(text("INSERT INTO users (id, username, email, password, first_name, last_name, role_id) "
+                       "VALUES (1, 'admin', 'a@x.org', 'x', 'A', 'B', 1)"))
+
+    upgrade(directory=database_setup.MIGRATIONS_DIR)
+
+    with db.engine.connect() as c:
+        rows = {code: (name, parent, postable, restricted) for code, name, parent, postable, restricted in c.execute(
+            text("SELECT code, name, parent_id, is_postable, donor_restricted FROM accounts")).all()}
+        ids = dict(c.execute(text("SELECT code, id FROM accounts")).all())
+        assert rows['2130'][1] == ids['2100']
+        assert rows['4900'][1] == ids['4000'] and rows['4900'][2] in (False, 0)
+        assert rows['4910'][0] == 'Taken code'  # an existing code is never overwritten
+        assert rows['4920'][1] == ids['4900'] and rows['4920'][3] in (False, 0)
+        assert c.execute(text("SELECT data_scope FROM users WHERE id = 1")).scalar() == 'all'
+    assert database_setup.schema_drift() == []

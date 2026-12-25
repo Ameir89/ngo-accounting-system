@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 
 // Components
 import FinancialChart from "../components/Charts/FinancialChart";
+import { OrgWideScopeNotice } from "../components/Governance/shared";
 import ErrorMessage from "../components/UI/ErrorMessage";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 
@@ -163,9 +164,11 @@ const AlertCard = ({ alert, onDismiss }) => {
 // Main Dashboard Component
 const Dashboard = () => {
   const { t, formatCurrency } = useLanguage();
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const navigate = useNavigate();
   const [dismissedAlerts, setDismissedAlerts] = useState([]);
+  // G25: the dashboard is organization-wide; unit-scoped users get 403.
+  const unitScoped = user?.data_scope === "unit";
   const [refreshing, setRefreshing] = useState(false);
 
   // One bundle: overview, financial summary, revenue trend, expense breakdown.
@@ -176,7 +179,7 @@ const Dashboard = () => {
     error,
     refetch,
     dataUpdatedAt,
-  } = useComprehensiveDashboard();
+  } = useComprehensiveDashboard({}, { enabled: !unitScoped });
 
   const overview = dashboardData?.overview;
   const financialSummary = dashboardData?.financialSummary;
@@ -276,6 +279,16 @@ const Dashboard = () => {
     if (kpi.kind === "percent") return `${kpi.value.toFixed(1)}%`;
     return kpi.value.toFixed(2);
   };
+
+  // Organization-wide figures refused for a unit data scope (G25)
+  if (unitScoped || dashboardData?.forbidden) {
+    return (
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">{t("dashboard")}</h1>
+        <OrgWideScopeNotice />
+      </div>
+    );
+  }
 
   // Loading state
   if (isLoading) {

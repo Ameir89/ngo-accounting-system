@@ -58,6 +58,13 @@ def approve_invoice(invoice, user):
     if lines_total != posting.money(invoice.total_amount):
         raise PostingError('Invoice lines do not add up to the invoice total')
     rate = Decimal(str(invoice.exchange_rate or 1))
+    from services import approval_service, procurement_service
+    approval_service.authorize(
+        'supplier_invoice', posting.money(invoice.total_amount * rate), user, 'supplier_invoices', invoice.id,
+        org_unit_id=approval_service.document_unit(
+            [l.project_id for l in invoice.lines] + [invoice.purchase_order.project_id if invoice.purchase_order else None]),
+        preparer_id=invoice.created_by)
+    procurement_service.check_invoice_match(invoice)
     attachment_service.require('supplier_invoice', invoice.id, invoice.total_amount * rate)
     warnings = budget_control.check_spending(
         [(l.budget_line_id, posting.money(l.amount * rate)) for l in invoice.lines],
@@ -77,6 +84,7 @@ def approve_invoice(invoice, user):
         invoice.invoice_date, f'Supplier invoice {invoice.invoice_number} - {supplier.name}', lines, user,
         source='supplier_invoice', reference_number=f'INV:{invoice.id}',
         currency=invoice.currency, exchange_rate=rate, commit=False)
+    warnings = warnings + list(getattr(entry, 'posting_warnings', None) or [])
     invoice.journal_entry_id = entry.id
     invoice.status = 'pending'
     invoice.approved_by = user.id

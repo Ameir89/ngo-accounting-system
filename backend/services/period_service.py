@@ -108,22 +108,31 @@ def set_period_status(period, new_status, user):
     return period
 
 
+def _net_assets_account(attribute, default, label):
+    settings = posting.organization_settings()
+    code = getattr(settings, attribute, None) or default if settings else default
+    account = posting.account_by_code(code)
+    if account is None or account.account_type != AccountType.EQUITY:
+        raise PostingError(f'{label} account {code} is missing or is not a net assets account; '
+                           f'set {attribute} in the organization settings', 409)
+    if not account.is_active or not account.is_postable:
+        raise PostingError(f'{label} account {code} must be active and postable', 409)
+    return account
+
+
 def closing_lines(year):
     """Lines of the closing entry for `year` (base currency) and the net result.
 
+    Revenue marked donor_restricted (G22) closes to restricted net assets
+    (restricted_net_assets_code, default 3200); everything else to the
+    closing account (closing_account_code, default 3100).
+
     Returns (lines, surplus) where surplus = revenue - expenses.
     """
-    settings = posting.organization_settings()
-    code = settings.closing_account_code if settings else '3100'
-    closing_account = posting.account_by_code(code)
-    if closing_account is None or closing_account.account_type != AccountType.EQUITY:
-        raise PostingError(f'Closing account {code} is missing or is not a net assets account; '
-                           'set closing_account_code in the organization settings', 409)
-    if not closing_account.is_active or not closing_account.is_postable:
-        raise PostingError(f'Closing account {code} must be active and postable', 409)
+    closing_account = _net_assets_account('closing_account_code', '3100', 'Closing')
 
     balances = db.session.query(
-        Account.id, Account.code,
+        Account.id, Account.code, Account.donor_restricted,
         func.coalesce(func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit), 0).label('balance'),
     ).join(JournalEntryLine, JournalEntryLine.account_id == Account.id
     ).join(JournalEntry, JournalEntryLine.journal_entry_id == JournalEntry.id
@@ -131,9 +140,10 @@ def closing_lines(year):
         JournalEntry.is_posted.is_(True),
         JournalEntry.entry_date >= year.start_date, JournalEntry.entry_date <= year.end_date,
         Account.account_type.in_([AccountType.REVENUE, AccountType.EXPENSE]),
-    ).group_by(Account.id, Account.code).order_by(Account.code).all()
+    ).group_by(Account.id, Account.code, Account.donor_restricted).order_by(Account.code).all()
 
-    lines, net_debit = [], Decimal('0')
+    lines = []
+    net_debit = {False: Decimal('0'), True: Decimal('0')}
     for row in balances:
         balance = posting.money(row.balance)  # debit - credit
         if balance == 0:
@@ -145,16 +155,21 @@ def closing_lines(year):
         else:
             lines.append({'account_id': row.id, 'debit_amount': -balance, 'credit_amount': 0,
                           'description': f'Close {row.code}'})
-        net_debit += balance
+        net_debit[bool(row.donor_restricted)] += balance
     # net_debit = expenses - revenue = -surplus
-    surplus = -net_debit
+    targets = [(closing_account, -net_debit[False], '')]
+    if net_debit[True] != 0:
+        restricted = _net_assets_account('restricted_net_assets_code', '3200', 'Restricted net assets')
+        targets.append((restricted, -net_debit[True], ' (with donor restrictions)'))
     if lines:
-        if surplus > 0:
-            lines.append({'account_id': closing_account.id, 'debit_amount': 0, 'credit_amount': surplus,
-                          'description': f'Surplus {year.name} to net assets'})
-        elif surplus < 0:
-            lines.append({'account_id': closing_account.id, 'debit_amount': -surplus, 'credit_amount': 0,
-                          'description': f'Deficit {year.name} to net assets'})
+        for account, amount, label in targets:
+            if amount > 0:
+                lines.append({'account_id': account.id, 'debit_amount': 0, 'credit_amount': amount,
+                              'description': f'Surplus {year.name} to net assets{label}'})
+            elif amount < 0:
+                lines.append({'account_id': account.id, 'debit_amount': -amount, 'credit_amount': 0,
+                              'description': f'Deficit {year.name} to net assets{label}'})
+    surplus = -(net_debit[False] + net_debit[True])
     return lines, surplus
 
 

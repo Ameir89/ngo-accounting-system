@@ -8,11 +8,13 @@ import {
   Plus,
   Save,
   Search,
+  Settings2,
   Trash2,
   TrendingUp,
   X,
 } from "lucide-react";
 import { useState } from "react";
+import GrantManagement from "../components/Grants/GrantManagement";
 import Modal from "../components/UI/Modal";
 import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -64,6 +66,7 @@ const Grants = () => {
   const [showDetails, setShowDetails] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingGrant, setEditingGrant] = useState(null);
+  const [managedGrant, setManagedGrant] = useState(null);
 
   const { t, formatCurrency, formatDate } = useLanguage();
   const { hasPermission } = useAuth();
@@ -394,6 +397,13 @@ const Grants = () => {
                           >
                             <Eye className="h-4 w-4" />
                           </button>
+                          <button
+                            onClick={() => setManagedGrant(grant)}
+                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"
+                            title={t("gmManage", "Manage")}
+                          >
+                            <Settings2 className="h-4 w-4" />
+                          </button>
                           {canUpdate && (
                             <button
                               onClick={() => openEditForm(grant)}
@@ -503,8 +513,22 @@ const Grants = () => {
             grant={selectedGrant}
             onClose={() => setShowDetails(false)}
             onEdit={canUpdate ? () => openEditForm(selectedGrant) : null}
+            onManage={() => {
+              setShowDetails(false);
+              setManagedGrant(selectedGrant);
+            }}
           />
         )}
+      </Modal>
+
+      {/* Grant management (G22): terms, tranches, donor budget, rules, report, closeout */}
+      <Modal
+        isOpen={!!managedGrant}
+        onClose={() => setManagedGrant(null)}
+        title={`${t("gmManageGrant", "Manage Grant")} - ${managedGrant?.title || ""}`}
+        size="3xl"
+      >
+        {managedGrant && <GrantManagement key={managedGrant.id} grant={managedGrant} />}
       </Modal>
 
       {/* Grant Form Modal */}
@@ -893,8 +917,8 @@ const GrantForm = ({ grant, onSubmit, onCancel, loading }) => {
 
 // Grant Details Component. Amounts come from the list item (financial.*);
 // donor contact and the expense breakdown come from GET /grants/<id>.
-const GrantDetailsView = ({ grant, onClose, onEdit }) => {
-  const { formatCurrency, formatDate } = useLanguage();
+const GrantDetailsView = ({ grant, onClose, onEdit, onManage }) => {
+  const { t, formatCurrency, formatDate } = useLanguage();
   const { data: detail, isLoading: detailLoading } = useGrant(grant.id);
 
   const financial = grant.financial || {};
@@ -1103,6 +1127,12 @@ const GrantDetailsView = ({ grant, onClose, onEdit }) => {
         <button onClick={onClose} className="btn-secondary">
           Close
         </button>
+        {onManage && (
+          <button onClick={onManage} className="btn-secondary">
+            <Settings2 className="h-4 w-4 mr-2" />
+            {t("gmManage", "Manage")}
+          </button>
+        )}
         {onEdit && (
           <button onClick={onEdit} className="btn-primary">
             Edit Grant
