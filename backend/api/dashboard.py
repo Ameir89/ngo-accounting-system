@@ -11,6 +11,7 @@ from models import (
     Grant, GrantStatus, Project, Supplier, FixedAsset, User
 )
 from utils.decorators import check_permission
+from utils.error_handlers import internal_error_reference
 from services import scope_service
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import actual_expenses, actual_expenses_by
@@ -59,7 +60,7 @@ def get_dashboard_overview():
     except Exception as e:
         # Log for debugging
         logger.error(f"Dashboard overview error: {str(e)}", exc_info=True)
-        return jsonify({'message': 'Failed to generate dashboard overview', 'error': str(e)}), 500
+        return jsonify({'message': 'Failed to generate dashboard overview', 'request_id': internal_error_reference(e)}), 500
 
 # @dashboard_bp.route('/overview', methods=['GET'])
 # @check_permission('dashboard_read')

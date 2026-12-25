@@ -13,6 +13,7 @@ from services import ap_service, approval_service, attachment_service, budget_co
 from services import posting_service as posting
 from services.posting_service import PostingError
 from utils.decorators import check_permission
+from utils.error_handlers import internal_error_reference
 from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
@@ -180,7 +181,7 @@ def create_supplier():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to create supplier',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @suppliers_bp.route('/<int:supplier_id>', methods=['PUT'])
@@ -249,7 +250,7 @@ def update_supplier(supplier_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update supplier',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @suppliers_bp.route('/<int:supplier_id>', methods=['DELETE'])
@@ -288,7 +289,7 @@ def delete_supplier(supplier_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to delete supplier',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 # ============================================================================
@@ -464,7 +465,7 @@ def create_purchase_order():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to create purchase order',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @suppliers_bp.route('/purchase-orders/<int:po_id>', methods=['GET'])
@@ -568,7 +569,7 @@ def update_purchase_order_status(po_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update purchase order status',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 # ============================================================================

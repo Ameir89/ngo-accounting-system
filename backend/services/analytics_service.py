@@ -10,7 +10,7 @@ from models import (
 )
 import json
 
-from services.actuals_service import grant_actual
+from services.actuals_service import grant_actual, grant_actuals
 
 class AdvancedAnalyticsService:
     """Service for generating advanced analytics and KPIs"""
@@ -71,24 +71,22 @@ class AdvancedAnalyticsService:
             )
         ).all()
         
+        # One grouped query for every cash account's balance (no query per account)
+        cash_ids = [acc.id for acc in cash_accounts]
+        balances = dict(db.session.query(
+            JournalEntryLine.account_id,
+            func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
+        ).join(JournalEntry).filter(
+            JournalEntryLine.account_id.in_(cash_ids),
+            JournalEntry.entry_date <= as_of_date,
+            JournalEntry.is_posted == True
+        ).group_by(JournalEntryLine.account_id).all()) if cash_ids else {}
+
         cash_balances = []
         total_cash = Decimal('0')
-        
         for account in cash_accounts:
-            # Calculate account balance
-            balance_query = db.session.query(
-                func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
-            ).join(JournalEntry).filter(
-                and_(
-                    JournalEntryLine.account_id == account.id,
-                    JournalEntry.entry_date <= as_of_date,
-                    JournalEntry.is_posted == True
-                )
-            ).scalar()
-            
-            balance = balance_query or Decimal('0')
+            balance = balances.get(account.id) or Decimal('0')
             total_cash += balance
-            
             cash_balances.append({
                 'account_id': account.id,
                 'account_name': account.name,
@@ -96,33 +94,46 @@ class AdvancedAnalyticsService:
                 'balance': float(balance),
                 'currency': 'USD'  # Default currency
             })
-        
-        # Calculate cash flow trend (last 12 months)
-        cash_flow_trend = []
-        for i in range(12):
-            month_date = as_of_date.replace(day=1) - timedelta(days=30*i)
-            month_start = month_date.replace(day=1)
-            month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-            
-            month_balance = db.session.query(
+
+        # Month-end cash balance for the last 12 calendar months: the balance
+        # before the first month plus each month's movement (two queries)
+        months = []
+        year, month = as_of_date.year, as_of_date.month
+        for _ in range(12):
+            months.append((year, month))
+            year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+        months.reverse()
+        first_start = date(months[0][0], months[0][1], 1)
+        last_end = (date(months[-1][0], months[-1][1], 1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        opening = movements = None
+        if cash_ids:
+            opening = db.session.query(
                 func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
             ).join(JournalEntry).filter(
-                and_(
-                    JournalEntryLine.account_id.in_([acc.id for acc in cash_accounts]),
-                    JournalEntry.entry_date <= month_end,
-                    JournalEntry.is_posted == True
-                )
-            ).scalar() or Decimal('0')
-            
-            cash_flow_trend.append({
-                'month': month_date.strftime('%Y-%m'),
-                'balance': float(month_balance)
-            })
+                JournalEntryLine.account_id.in_(cash_ids),
+                JournalEntry.entry_date < first_start,
+                JournalEntry.is_posted == True
+            ).scalar()
+            year_col = extract('year', JournalEntry.entry_date)
+            month_col = extract('month', JournalEntry.entry_date)
+            movements = {(int(y), int(m)): amount for y, m, amount in db.session.query(
+                year_col, month_col,
+                func.sum(JournalEntryLine.base_debit - JournalEntryLine.base_credit)
+            ).join(JournalEntry).filter(
+                JournalEntryLine.account_id.in_(cash_ids),
+                JournalEntry.entry_date.between(first_start, last_end),
+                JournalEntry.is_posted == True
+            ).group_by(year_col, month_col).all()}
+        running = opening or Decimal('0')
+        cash_flow_trend = []
+        for year, month in months:
+            running += (movements or {}).get((year, month)) or Decimal('0')
+            cash_flow_trend.append({'month': f'{year}-{month:02d}', 'balance': float(running)})
         
         return {
             'total_cash': float(total_cash),
             'cash_accounts': cash_balances,
-            'cash_flow_trend': list(reversed(cash_flow_trend))
+            'cash_flow_trend': cash_flow_trend  # oldest month first
         }
     
     @staticmethod
@@ -162,7 +173,7 @@ class AdvancedAnalyticsService:
             extract('year', JournalEntry.entry_date).label('year'),
             extract('month', JournalEntry.entry_date).label('month'),
             func.sum(JournalEntryLine.base_credit - JournalEntryLine.base_debit).label('amount')
-        ).join(Account).filter(
+        ).select_from(JournalEntryLine).join(JournalEntry).join(Account).filter(
             and_(
                 Account.account_type == AccountType.REVENUE,
                 JournalEntry.source != 'closing',
@@ -275,7 +286,9 @@ class AdvancedAnalyticsService:
     @staticmethod
     def _get_grant_utilization():
         """Analyze grant utilization across all active grants"""
-        grants = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
+        from sqlalchemy.orm import selectinload
+        grants = Grant.query.options(selectinload(Grant.donor)).filter_by(status=GrantStatus.ACTIVE).all()
+        actuals = grant_actuals(grants)  # all grants in a fixed number of queries
         
         grant_analysis = []
         total_grant_amount = Decimal('0')
@@ -283,7 +296,7 @@ class AdvancedAnalyticsService:
         
         for grant in grants:
             # Actual expenditure of the grant (services/actuals_service.py)
-            expenses = grant_actual(grant)
+            expenses = actuals[grant.id]
             
             utilization_rate = (expenses / grant.amount * 100) if grant.amount > 0 else 0
             remaining_amount = grant.amount - expenses

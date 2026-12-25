@@ -24,6 +24,7 @@ from models import db, User, Role
 from utils.security import SecurityManager
 from utils.request_validator import RequestValidator
 from utils.error_handlers import setup_error_handlers
+from utils.observability import init_observability
 
 # Import API blueprints
 from api.auth import auth_bp
@@ -103,8 +104,9 @@ def create_app(config_name=None, config_overrides=None):
     # Rate limiting (per-route limits are declared on the sensitive endpoints)
     limiter.init_app(app)
 
-    # Setup logging
+    # Setup logging, then request IDs, request logs, /metrics and Sentry
     setup_logging(app)
+    init_observability(app)
 
     # JWT error handlers: never log token contents or claims
     @jwt.expired_token_loader

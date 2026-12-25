@@ -20,6 +20,7 @@ import { SecurityProvider } from "./contexts/SecurityContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout/Layout";
 import LoadingSpinner from "./components/UI/LoadingSpinner";
+import TwoFactorSetupRequired from "./components/Security/TwoFactorSetupRequired";
 import LoginPage from "./pages/Login";
 
 // Hooks
@@ -67,9 +68,10 @@ const RequirePermission = ({ permission, anyOf, children }) => {
   return children;
 };
 
-// Enhanced Protected Route with better loading
+// Protected Route: waits for the session check (GET /auth/me), then shows the
+// app, the mandatory 2FA setup, or sends the visitor to the login page.
 const ProtectedRoute = ({ children }) => {
-  const { user, loading } = useAuth();
+  const { user, loading, twoFactorSetupRequired } = useAuth();
 
   if (loading) {
     return (
@@ -79,7 +81,9 @@ const ProtectedRoute = ({ children }) => {
     );
   }
 
-  return user ? children : <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (twoFactorSetupRequired) return <TwoFactorSetupRequired />;
+  return children;
 };
 
 // Page Loading Fallback
@@ -261,14 +265,9 @@ const App = () => {
                                       <Reports />
                                     </RequirePermission>
                                   } />
-                                <Route
-                                  path="/settings"
-                                  element={
-                                    <RequirePermission permission="organization_read">
-                                      <Settings />
-                                    </RequirePermission>
-                                  }
-                                />
+                                {/* Open to every user: profile, password and
+                                    2FA tabs; the other tabs check permissions. */}
+                                <Route path="/settings" element={<Settings />} />
                                 <Route
                                   path="*"
                                   element={<Navigate to="/" replace />}

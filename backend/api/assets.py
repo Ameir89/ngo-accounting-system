@@ -5,7 +5,10 @@ from flask_jwt_extended import jwt_required
 from sqlalchemy import or_, func
 from datetime import datetime, date
 from decimal import Decimal
-from models import db, FixedAsset, DepreciationEntry, AssetDepreciationMethod
+from models import db, FixedAsset, DepreciationEntry, AssetDepreciationMethod, CostCenter, Project, JournalEntry
+from services import depreciation_service as depreciation
+from services.posting_service import PostingError
+from utils.schemas import use_schema, AssetCreateSchema, AssetUpdateSchema, DepreciationRunSchema
 from utils.decorators import check_permission
 from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
@@ -37,8 +40,41 @@ def _serialize_asset(asset):
         'annual_depreciation': float(annual_depreciation),
         'years_owned': round(years_owned, 2),
         'is_active': asset.is_active,
+        'asset_account_id': asset.asset_account_id,
+        'accumulated_depreciation_account_id': asset.accumulated_depreciation_account_id,
+        'depreciation_expense_account_id': asset.depreciation_expense_account_id,
+        'cost_center_id': asset.cost_center_id,
+        'project_id': asset.project_id,
+        'remaining_depreciable': float(depreciation.remaining_depreciable(asset)),
         'created_at': asset.created_at.isoformat() if asset.created_at else None
     }
+
+
+LEDGER_FIELDS = ('asset_account_id', 'accumulated_depreciation_account_id',
+                 'depreciation_expense_account_id', 'cost_center_id', 'project_id')
+
+
+def _apply_ledger_fields(asset, data):
+    """Set the asset's accounts and dimensions from the payload; error message or None."""
+    # Only accounts being set are checked: an existing link to an account that
+    # was deactivated later does not block unrelated edits.
+    error = depreciation.validate_asset_accounts(data.get('asset_account_id'),
+                                                 data.get('accumulated_depreciation_account_id'),
+                                                 data.get('depreciation_expense_account_id'))
+    if error:
+        return error
+    for field in LEDGER_FIELDS:
+        if field in data:
+            value = data[field]
+            try:
+                setattr(asset, field, int(value) if value not in (None, '') else None)
+            except (TypeError, ValueError):
+                return f'{field} must be an id'
+    if asset.cost_center_id and db.session.get(CostCenter, asset.cost_center_id) is None:
+        return 'Cost center not found'
+    if asset.project_id and db.session.get(Project, asset.project_id) is None:
+        return 'Project not found'
+    return None
 
 
 @assets_bp.route('/<int:asset_id>', methods=['GET'])
@@ -93,42 +129,27 @@ def get_assets():
 
 @assets_bp.route('', methods=['POST'])
 @check_permission('asset_create')
+@use_schema(AssetCreateSchema)
 def create_asset():
     """Create a new fixed asset"""
-    data = request.get_json()
-    
-    # Validate required fields
-    required_fields = ['name', 'purchase_date', 'purchase_cost', 'useful_life_years']
-    for field in required_fields:
-        if not data.get(field):
-            return jsonify({'message': f'{field} is required'}), 400
-    
-    # Validate amounts
-    if data['purchase_cost'] <= 0:
-        return jsonify({'message': 'Purchase cost must be greater than 0'}), 400
-    
-    if data['useful_life_years'] <= 0:
-        return jsonify({'message': 'Useful life must be greater than 0'}), 400
-    
-    # Generate asset number
-    asset_number = next_number(FixedAsset.asset_number, 'FA', 6)
-    
-    # Validate depreciation method
-    depreciation_method = data.get('depreciation_method', 'straight_line')
-    if depreciation_method not in ['straight_line', 'declining_balance']:
-        return jsonify({'message': 'Invalid depreciation method'}), 400
-    
+    data = request.validated_data
+
     asset = FixedAsset(
-        asset_number=asset_number,
+        asset_number=next_number(FixedAsset.asset_number, 'FA', 6),
         name=data['name'],
         name_ar=data.get('name_ar'),
         description=data.get('description'),
-        purchase_date=datetime.strptime(data['purchase_date'], '%Y-%m-%d').date(),
-        purchase_cost=Decimal(str(data['purchase_cost'])),
+        purchase_date=data['purchase_date'],
+        purchase_cost=data['purchase_cost'],
         useful_life_years=data['useful_life_years'],
-        depreciation_method=AssetDepreciationMethod(depreciation_method),
-        salvage_value=Decimal(str(data.get('salvage_value', 0)))
+        depreciation_method=AssetDepreciationMethod(data['depreciation_method']),
+        salvage_value=data['salvage_value'],
     )
+    if asset.salvage_value < 0 or asset.salvage_value >= asset.purchase_cost:
+        return jsonify({'message': 'Salvage value must be at least 0 and below the purchase cost'}), 400
+    error = _apply_ledger_fields(asset, data)
+    if error:
+        return jsonify({'message': error}), 400
     
     db.session.add(asset)
     db.session.commit()
@@ -149,6 +170,7 @@ def create_asset():
 
 @assets_bp.route('/<int:asset_id>', methods=['PUT'])
 @check_permission('asset_update')
+@use_schema(AssetUpdateSchema)
 def update_asset(asset_id):
     """Update an existing asset"""
     asset = FixedAsset.query.get_or_404(asset_id)
@@ -160,7 +182,7 @@ def update_asset(asset_id):
         'salvage_value': float(asset.salvage_value)
     }
     
-    data = request.get_json()
+    data = request.validated_data
     
     # Update allowed fields (purchase_cost and depreciation_method should not be changed)
     if 'name' in data:
@@ -169,12 +191,19 @@ def update_asset(asset_id):
         asset.name_ar = data['name_ar']
     if 'description' in data:
         asset.description = data['description']
-    if 'useful_life_years' in data and data['useful_life_years'] > 0:
+    if 'useful_life_years' in data:
         asset.useful_life_years = data['useful_life_years']
     if 'salvage_value' in data:
-        asset.salvage_value = Decimal(str(data['salvage_value']))
+        if data['salvage_value'] >= asset.purchase_cost:
+            db.session.rollback()
+            return jsonify({'message': 'Salvage value must be at least 0 and below the purchase cost'}), 400
+        asset.salvage_value = data['salvage_value']
     if 'is_active' in data:
         asset.is_active = data['is_active']
+    error = _apply_ledger_fields(asset, data)
+    if error:
+        db.session.rollback()
+        return jsonify({'message': error}), 400
     
     db.session.commit()
     
@@ -333,3 +362,62 @@ def get_assets_summary():
         'assets_by_age': age_ranges,
         'generated_at': datetime.utcnow().isoformat()
     })
+
+
+# ---------------------------------------------------------------------------
+# Monthly depreciation into the ledger (G21)
+# ---------------------------------------------------------------------------
+
+def _period_arg(value):
+    return depreciation.parse_period(value) if value else depreciation.previous_month_end()
+
+
+@assets_bp.route('/depreciation/preview', methods=['GET'])
+@check_permission('asset_read')
+def preview_depreciation():
+    """What a run for ?period=YYYY-MM (default: last month) would charge."""
+    try:
+        period_end = _period_arg(request.args.get('period'))
+    except PostingError as exc:
+        return jsonify({'message': exc.message}), exc.status
+    rows = depreciation.preview(period_end)
+    return jsonify({'period_end': period_end.isoformat(), 'assets': rows,
+                    'total': round(sum(r['amount'] for r in rows if r['status'] == 'due'), 2)})
+
+
+@assets_bp.route('/depreciation/run', methods=['POST'])
+@check_permission('asset_update')
+@use_schema(DepreciationRunSchema)
+def run_depreciation():
+    """Charge the month's depreciation (idempotent; see services/depreciation_service.py).
+
+    The entry is posted or left submitted for approval according to the
+    organization's auto_post_depreciation setting.
+    """
+    data = request.validated_data
+    try:
+        period_end = _period_arg(data.get('period'))
+        if period_end > depreciation.month_end(date.today().year, date.today().month):
+            return jsonify({'message': 'Depreciation cannot be charged for a future month'}), 400
+        result = depreciation.run(period_end, g.current_user)
+    except PostingError as exc:
+        return jsonify({'message': exc.message}), exc.status
+    return jsonify(result), (201 if result['entry_id'] else 200)
+
+
+@assets_bp.route('/depreciation/entries/<int:entry_id>', methods=['DELETE'])
+@check_permission('asset_update')
+def discard_depreciation_entry(entry_id):
+    """Discard an unposted depreciation entry and undo its charges, so the month can be re-run."""
+    entry = db.session.get(JournalEntry, entry_id)
+    if entry is None or entry.source != depreciation.SOURCE:
+        return jsonify({'message': 'Depreciation entry not found'}), 404
+    if entry.is_posted:
+        return jsonify({'message': 'Posted depreciation cannot be discarded; reverse the entry instead'}), 409
+    depreciation.release_entry(entry)
+    log_audit_trail('journal_entries', entry.id, 'DELETE',
+                    old_values={'entry_number': entry.entry_number, 'source': entry.source,
+                                'status': entry.status}, commit=False)
+    db.session.delete(entry)
+    db.session.commit()
+    return jsonify({'message': 'Depreciation entry discarded'})

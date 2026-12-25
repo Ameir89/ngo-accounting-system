@@ -112,6 +112,18 @@ def test_production_starts_with_strong_secrets(monkeypatch):
     assert create_app('production').config['DEBUG'] is False
 
 
+def test_production_refuses_a_malformed_two_factor_key(monkeypatch):
+    from config import ProductionConfig
+    monkeypatch.setattr(ProductionConfig, 'SECRET_KEY', secrets.token_urlsafe(64))
+    monkeypatch.setattr(ProductionConfig, 'JWT_SECRET_KEY', secrets.token_urlsafe(64))
+    monkeypatch.setattr(ProductionConfig, 'TWO_FACTOR_ENCRYPTION_KEY', 'CHANGE_ME')
+    with pytest.raises(RuntimeError, match='TWO_FACTOR_ENCRYPTION_KEY'):
+        create_app('production')
+    from cryptography.fernet import Fernet
+    monkeypatch.setattr(ProductionConfig, 'TWO_FACTOR_ENCRYPTION_KEY', Fernet.generate_key().decode())
+    assert create_app('production').config['DEBUG'] is False
+
+
 def test_production_cors_only_allows_configured_origins(monkeypatch):
     from config import ProductionConfig
     monkeypatch.setattr(ProductionConfig, 'SECRET_KEY', secrets.token_urlsafe(64))

@@ -169,3 +169,30 @@ def test_0005_adds_restriction_accounts_and_keeps_existing_users_unscoped(setup_
         assert rows['4920'][1] == ids['4900'] and rows['4920'][3] in (False, 0)
         assert c.execute(text("SELECT data_scope FROM users WHERE id = 1")).scalar() == 'all'
     assert database_setup.schema_drift() == []
+
+
+def test_0007_0008_keep_existing_users_roles_and_audit_rows(setup_app):
+    """Phase 5: existing users start without 2FA, roles do not require it,
+    long audit actions fit, and the report indexes exist."""
+    upgrade(directory=database_setup.MIGRATIONS_DIR, revision='0006')
+    with db.engine.begin() as c:
+        c.execute(text("INSERT INTO roles (id, name, permissions) VALUES (1, 'Administrator', '[\"*\"]')"))
+        c.execute(text("INSERT INTO users (id, username, email, password, first_name, last_name, role_id) "
+                       "VALUES (1, 'admin', 'a@x.org', 'x', 'A', 'B', 1)"))
+        c.execute(text("INSERT INTO audit_logs (user_id, table_name, record_id, action) "
+                       "VALUES (1, 'users', 1, 'LOGIN_SUCCESS')"))
+
+    upgrade(directory=database_setup.MIGRATIONS_DIR)
+
+    with db.engine.begin() as c:
+        assert c.execute(text("SELECT two_factor_enabled FROM users WHERE id = 1")).scalar() in (False, 0)
+        assert c.execute(text("SELECT require_two_factor FROM roles WHERE id = 1")).scalar() in (False, 0)
+        c.execute(text("INSERT INTO audit_logs (user_id, table_name, record_id, action) "
+                       "VALUES (1, 'users', 1, 'PASSWORD_RESET_REQUESTED')"))
+        assert c.execute(text("SELECT count(*) FROM audit_logs")).scalar() == 2
+    inspector = inspect(db.engine)
+    entry_indexes = {ix['name'] for ix in inspector.get_indexes('journal_entries')}
+    assert 'ix_journal_entries_date_posted' in entry_indexes
+    line_indexes = {ix['name'] for ix in inspector.get_indexes('journal_entry_lines')}
+    assert {'ix_journal_entry_lines_account_entry', 'ix_journal_entry_lines_journal_entry_id'} <= line_indexes
+    assert database_setup.schema_drift() == []

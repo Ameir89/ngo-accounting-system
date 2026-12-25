@@ -513,7 +513,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             name: t("System Settings"),
             href: "/settings",
             icon: Settings,
-            permission: "organization_read",
+            // Every user: profile, password and two-factor settings live here
             description: "Configure system preferences",
             badge: null,
           },

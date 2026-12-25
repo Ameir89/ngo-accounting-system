@@ -17,6 +17,7 @@ import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import GovernanceSettings from '../components/Governance/GovernanceSettings';
 import AccountingPeriodsSettings from '../components/Settings/AccountingPeriodsSettings';
+import TwoFactorSettings from '../components/Security/TwoFactorSettings';
 import ErrorMessage from '../components/UI/ErrorMessage';
 import LoadingSpinner from '../components/UI/LoadingSpinner';
 import { useAuth } from '../contexts/AuthContext';
@@ -224,6 +225,10 @@ const SecuritySettings = () => {
           </dl>
         </div>
       </div>
+
+      <div className="border-t border-gray-200 pt-8 dark:border-gray-700">
+        <TwoFactorSettings />
+      </div>
     </div>
   );
 };
@@ -285,6 +290,9 @@ const POLICY_ACCOUNT_FIELDS = [
   ['release_restricted_account_code', 'Release from restriction (restricted side)', 'A revenue account debited when restricted funds are released.'],
   ['release_unrestricted_account_code', 'Release from restriction (unrestricted side)', 'A revenue account credited when restricted funds are released.'],
   ['donor_refund_account_code', 'Donor refund payable account', 'A liability account for unspent funds refundable to the donor at close-out.'],
+  // Phase 5 (G21): monthly depreciation; per-asset accounts override these
+  ['depreciation_expense_account_code', 'Depreciation expense account', 'An expense account debited by monthly depreciation (default 5500).'],
+  ['accumulated_depreciation_account_code', 'Accumulated depreciation account', 'An asset (contra) account credited by monthly depreciation (default 1220).'],
 ];
 
 const BUDGET_CONTROL_MODES = [
@@ -318,6 +326,9 @@ const policyFormFromSettings = (policies) => ({
   release_restricted_account_code: policies?.release_restricted_account_code || '',
   release_unrestricted_account_code: policies?.release_unrestricted_account_code || '',
   donor_refund_account_code: policies?.donor_refund_account_code || '',
+  depreciation_expense_account_code: policies?.depreciation_expense_account_code || '',
+  accumulated_depreciation_account_code: policies?.accumulated_depreciation_account_code || '',
+  auto_post_depreciation: policies ? !!policies.auto_post_depreciation : false,
   // Phase 4 (G24): three-way match. Empty threshold = invoices never need a PO.
   invoice_po_required_threshold:
     policies?.invoice_po_required_threshold !== undefined && policies?.invoice_po_required_threshold !== null
@@ -398,6 +409,7 @@ const OrganizationSettings = () => {
       enforce_segregation_of_duties,
       budget_control_mode,
       attachment_required_types,
+      auto_post_depreciation: !!form.auto_post_depreciation,
     };
     if (attachmentThreshold) payload.attachment_required_threshold = Number(attachmentThreshold);
     if (threshold) payload.journal_approval_threshold = Number(threshold);
@@ -594,6 +606,18 @@ const OrganizationSettings = () => {
                 />
                 {t('Enforce segregation of duties (the preparer of an entry cannot approve or post it)')}
               </label>
+              <label className="mt-2 flex items-center text-sm text-gray-700 dark:text-gray-300">
+                <input
+                  type="checkbox"
+                  className="form-checkbox mr-2"
+                  checked={form.auto_post_depreciation}
+                  onChange={(e) => setForm((prev) => ({ ...prev, auto_post_depreciation: e.target.checked }))}
+                />
+                {t('Post monthly depreciation automatically (otherwise it waits for approval)')}
+              </label>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {t('Depreciation for the previous month is charged automatically on the 1st of each month.')}
+              </p>
               {!form.enforce_segregation_of_duties && (
                 <p className="mt-2 text-sm text-yellow-700 dark:text-yellow-400 flex items-start">
                   <AlertTriangle className="h-4 w-4 mr-1 mt-0.5 flex-shrink-0" />

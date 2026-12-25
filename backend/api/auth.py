@@ -1,16 +1,13 @@
 # backend/api/auth.py - Enhanced Authentication API with Security
 from flask import Blueprint, request, jsonify, g, current_app
 from flask_jwt_extended import (
-    create_access_token, create_refresh_token, jwt_required, 
-    get_jwt_identity, get_jwt, verify_jwt_in_request
+    create_access_token, create_refresh_token, jwt_required,
+    get_jwt_identity, get_jwt, verify_jwt_in_request,
+    set_access_cookies, set_refresh_cookies, unset_jwt_cookies
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta
 import secrets
-import pyotp
-import qrcode
-import io
-import base64
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import smtplib
@@ -24,6 +21,9 @@ from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.rate_limit import limiter
 from services.token_service import revoke_token, revoke_all_user_tokens
+from services import two_factor_service as two_factor
+from utils.schemas import (use_schema, TwoFactorLoginSchema, TwoFactorCodeSchema,
+                           TwoFactorConfirmSchema)
 
 auth_bp = Blueprint('auth', __name__)
 validator = RequestValidator()
@@ -56,11 +56,84 @@ def get_client_info(request):
         'timestamp': datetime.utcnow()
     }
 
+def _issue_login(user, client_info, method='password'):
+    """Open a session for an authenticated user and return the login response.
+
+    The tokens go into httpOnly cookies (plus readable CSRF cookies); they are
+    added to the JSON body only when AUTH_TOKENS_IN_BODY is on.
+    """
+    sessions.clear_failed_logins(client_info['ip_address'])
+    session = sessions.create_session(user.id, client_info['ip_address'], client_info['user_agent'])
+    session_id = session.id
+    user.last_login = datetime.utcnow()
+    db.session.commit()
+
+    additional_claims = {
+        'user_id': user.id,
+        'role': user.role.name,
+        'session_id': session_id,
+        'ip_address': client_info['ip_address'],
+        'user_agent_hash': abs(hash(client_info['user_agent'])) % 1000000,
+        'amr': method,
+    }
+    access_token = create_access_token(identity=str(user.id), additional_claims=additional_claims)
+    refresh_token = create_refresh_token(identity=str(user.id),
+                                         additional_claims={'session_id': session_id, 'amr': method})
+
+    log_audit_trail('users', user.id, 'LOGIN_SUCCESS',
+                    new_values={'session_id': session_id, 'method': method, **client_info},
+                    user_id=user.id)
+
+    try:
+        user_permissions = json.loads(user.role.permissions or '[]')
+    except (TypeError, ValueError):
+        user_permissions = []
+
+    access_seconds = int(current_app.config['JWT_ACCESS_TOKEN_EXPIRES'].total_seconds())
+    body = {
+        'success': True,
+        'token_type': 'Bearer',
+        'expires_in': access_seconds,
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'email': user.email,
+            'first_name': user.first_name,
+            'last_name': user.last_name,
+            'full_name': f"{user.first_name} {user.last_name}",
+            'role': {
+                'id': user.role.id,
+                'name': user.role.name,
+                'description': user.role.description
+            },
+            'language': user.language,
+            'permissions': user_permissions,
+            'org_unit_id': user.org_unit_id,
+            'data_scope': user.data_scope or 'all',
+            'last_login': user.last_login.isoformat(),
+            'two_factor_enabled': bool(user.two_factor_enabled),
+            'two_factor_setup_required': two_factor.setup_required(user),
+        },
+        'session_info': {
+            'session_id': session_id,
+            'expires_at': (datetime.utcnow() + timedelta(seconds=access_seconds)).isoformat(),
+            'created_at': datetime.utcnow().isoformat()
+        }
+    }
+    if current_app.config.get('AUTH_TOKENS_IN_BODY'):
+        body['access_token'] = access_token
+        body['refresh_token'] = refresh_token
+    response = jsonify(body)
+    set_access_cookies(response, access_token)
+    set_refresh_cookies(response, refresh_token)
+    return response
+
+
 @auth_bp.route('/login', methods=['POST'])
 @limiter.limit(lambda: current_app.config.get('LOGIN_RATE_LIMIT', '10 per minute'))
 @validator.validate_request('login')
 def login():
-    """Enhanced user authentication with comprehensive security"""
+    """Password step of the login. With 2FA on, returns a challenge instead of tokens."""
     data = request.validated_data
     client_info = get_client_info(request)
     
@@ -97,100 +170,59 @@ def login():
                        }, user_id=user.id)
         return jsonify({'message': 'Invalid credentials'}), 401
     
-    # Check for 2FA requirement
-    if getattr(user, 'two_factor_enabled', False):
-        if not data.get('totp_code'):
-            return jsonify({
-                'message': '2FA code required',
-                'requires_2fa': True,
-                'user_id': user.id  # For 2FA verification
-            }), 200
-        
-        # Verify 2FA code
-        if not verify_totp_code(user, data['totp_code']):
-            record_failed_attempt(client_info['ip_address'], data['username'])
-            log_audit_trail('users', user.id, 'LOGIN_2FA_FAILED', 
-                           new_values={'username': data['username'], **client_info}, user_id=user.id)
-            return jsonify({'message': 'Invalid 2FA code'}), 401
-    
-    # Successful authentication: open a session (the oldest ones beyond the
-    # per-user limit are closed) and clear the failure counter.
-    sessions.clear_failed_logins(client_info['ip_address'])
-    session = sessions.create_session(user.id, client_info['ip_address'], client_info['user_agent'])
-    session_id = session.id
-    user.last_login = datetime.utcnow()
-    db.session.commit()
+    # Second factor: hand out a short-lived challenge token, never a user id
+    if user.two_factor_enabled:
+        return jsonify({
+            'message': '2FA code required',
+            'requires_2fa': True,
+            'mfa_token': two_factor.issue_mfa_token(user),
+            'expires_in': current_app.config.get('MFA_TOKEN_MAX_AGE', 300),
+        }), 200
 
-    # Create JWT tokens with additional claims
-    additional_claims = {
-        'user_id': user.id,
-        'role': user.role.name,
-        'session_id': session_id,
-        'ip_address': client_info['ip_address'],
-        'user_agent_hash': abs(hash(client_info['user_agent'])) % 1000000
-    }
-    
-    access_token = create_access_token(
-        identity=str(user.id), 
-        additional_claims=additional_claims,
-        expires_delta=timedelta(hours=8)
-    )
-    
-    refresh_token = create_refresh_token(
-        identity=str(user.id),
-        additional_claims={'session_id': session_id},
-        expires_delta=timedelta(days=30)
-    )
-    
-    # Log successful login
-    log_audit_trail('users', user.id, 'LOGIN_SUCCESS', 
-                   new_values={
-                       'session_id': session_id,
-                       **client_info
-                   }, user_id=user.id)
-    
-    # Get user permissions
-    try:
-        user_permissions = json.loads(user.role.permissions or '[]')
-    except:
-        user_permissions = []
-    
-    return jsonify({
-        'success': True,
-        'access_token': access_token,
-        'refresh_token': refresh_token,
-        'token_type': 'Bearer',
-        'expires_in': 28800,  # 8 hours in seconds
-        'user': {
-            'id': user.id,
-            'username': user.username,
-            'email': user.email,
-            'first_name': user.first_name,
-            'last_name': user.last_name,
-            'full_name': f"{user.first_name} {user.last_name}",
-            'role': {
-                'id': user.role.id,
-                'name': user.role.name,
-                'description': user.role.description
-            },
-            'language': user.language,
-            'permissions': user_permissions,
-            'org_unit_id': user.org_unit_id,
-            'data_scope': user.data_scope or 'all',
-            'last_login': user.last_login.isoformat(),
-            'two_factor_enabled': getattr(user, 'two_factor_enabled', False)
-        },
-        'session_info': {
-            'session_id': session_id,
-            'expires_at': (datetime.utcnow() + timedelta(hours=8)).isoformat(),
-            'created_at': datetime.utcnow().isoformat()
-        }
-    })
+    return _issue_login(user, client_info)
+
+
+@auth_bp.route('/login/2fa', methods=['POST'])
+@limiter.limit(lambda: current_app.config.get('LOGIN_RATE_LIMIT', '10 per minute'))
+@use_schema(TwoFactorLoginSchema)
+def login_two_factor():
+    """Code step of the login: {mfa_token, code} or {mfa_token, recovery_code}."""
+    data = request.validated_data
+    client_info = get_client_info(request)
+
+    lock_time = sessions.get_lockout(client_info['ip_address'])
+    if lock_time:
+        return jsonify({
+            'message': 'IP temporarily blocked due to multiple failed attempts',
+            'locked_until': lock_time.isoformat(),
+            'retry_after_minutes': LOCKOUT_DURATION
+        }), 429
+
+    user = two_factor.read_mfa_token(data.get('mfa_token'))
+    if user is None:
+        return jsonify({'message': 'The login challenge has expired. Sign in again.',
+                        'code': 'mfa_token_invalid'}), 401
+
+    method = two_factor.verify_second_factor(user, code=data.get('code'),
+                                             recovery_code=data.get('recovery_code'))
+    if method is None:
+        db.session.rollback()
+        record_failed_attempt(client_info['ip_address'], user.username)
+        log_audit_trail('users', user.id, 'LOGIN_2FA_FAILED',
+                        new_values={'username': user.username, **client_info}, user_id=user.id)
+        return jsonify({'message': 'Invalid 2FA code'}), 401
+
+    if method == 'recovery_code':
+        log_audit_trail('users', user.id, '2FA_RECOVERY_USED',
+                        new_values={'remaining': two_factor.remaining_recovery_codes(user), **client_info},
+                        user_id=user.id)
+    return _issue_login(user, client_info, method='password+' + method)
+
 
 @auth_bp.route('/refresh', methods=['POST'])
 @jwt_required(refresh=True)
 def refresh_token():
-    """Refresh access token with security validation"""
+    """New access token from the refresh cookie (with X-CSRF-TOKEN) or a Bearer refresh token."""
     current_user_id = get_jwt_identity()
     jwt_claims = get_jwt()
     session_id = jwt_claims.get('session_id')
@@ -214,47 +246,55 @@ def refresh_token():
         'role': user.role.name,
         'session_id': session_id,
         'ip_address': client_info['ip_address'],
-        'user_agent_hash': abs(hash(client_info['user_agent'])) % 1000000
+        'user_agent_hash': abs(hash(client_info['user_agent'])) % 1000000,
+        'amr': jwt_claims.get('amr', 'password'),
     }
     
-    new_access_token = create_access_token(
-        identity=str(user.id),
-        additional_claims=additional_claims,
-        expires_delta=timedelta(hours=8)
-    )
+    new_access_token = create_access_token(identity=str(user.id), additional_claims=additional_claims)
     
     log_audit_trail('users', user.id, 'TOKEN_REFRESHED', 
                    new_values={'session_id': session_id, **client_info}, user_id=user.id)
     
-    return jsonify({
-        'access_token': new_access_token,
+    body = {
         'token_type': 'Bearer',
-        'expires_in': 28800,
+        'expires_in': int(current_app.config['JWT_ACCESS_TOKEN_EXPIRES'].total_seconds()),
         'refreshed_at': datetime.utcnow().isoformat()
-    })
+    }
+    if current_app.config.get('AUTH_TOKENS_IN_BODY'):
+        body['access_token'] = new_access_token
+    response = jsonify(body)
+    set_access_cookies(response, new_access_token)
+    return response
 
 @auth_bp.route('/logout', methods=['POST'])
-@jwt_required()
 def logout():
-    """Enhanced logout with session management"""
-    current_user_id = get_jwt_identity()
-    jwt_claims = get_jwt()
-    session_id = jwt_claims.get('session_id')
-    
-    # Closing the session also invalidates its refresh token; the access token
-    # is blocklisted as well (it may predate session tracking).
-    sessions.revoke_session(session_id)
-    revoke_token(jwt_claims)
-    
-    client_info = get_client_info(request)
-    
-    log_audit_trail('users', current_user_id, 'LOGOUT', 
-                   new_values={'session_id': session_id, **client_info}, user_id=current_user_id)
-    
-    return jsonify({
-        'message': 'Logged out successfully',
-        'logged_out_at': datetime.utcnow().isoformat()
-    })
+    """Close the session and clear the auth cookies.
+
+    The cookies are httpOnly, so only the server can remove them: they are
+    cleared even when the access token is missing or expired.
+    """
+    jwt_claims = None
+    try:
+        verify_jwt_in_request()
+        jwt_claims = get_jwt()
+    except Exception:
+        jwt_claims = None
+
+    body = {'message': 'Logged out successfully', 'logged_out_at': datetime.utcnow().isoformat()}
+    if jwt_claims:
+        current_user_id = get_jwt_identity()
+        session_id = jwt_claims.get('session_id')
+        # Closing the session also invalidates its refresh token; the access token
+        # is blocklisted as well (it may predate session tracking).
+        sessions.revoke_session(session_id)
+        revoke_token(jwt_claims)
+        client_info = get_client_info(request)
+        log_audit_trail('users', current_user_id, 'LOGOUT',
+                        new_values={'session_id': session_id, **client_info}, user_id=current_user_id)
+
+    response = jsonify(body)
+    unset_jwt_cookies(response)
+    return response
 
 @auth_bp.route('/logout-all', methods=['POST'])
 @jwt_required()
@@ -453,7 +493,7 @@ def get_current_user():
     jwt_claims = get_jwt()
     session_id = jwt_claims.get('session_id')
     
-    user = User.query.get(current_user_id)
+    user = db.session.get(User, int(current_user_id))
     
     if not user or not user.is_active:
         return jsonify({'message': 'User not found or inactive'}), 401
@@ -486,8 +526,11 @@ def get_current_user():
                 'is_active': user.is_active,
                 'created_at': user.created_at.isoformat(),
                 'last_login': user.last_login.isoformat() if user.last_login else None,
-                'two_factor_enabled': getattr(user, 'two_factor_enabled', False)
+                'two_factor_enabled': bool(user.two_factor_enabled)
             },
+            'two_factor_enabled': bool(user.two_factor_enabled),
+            'two_factor_setup_required': two_factor.setup_required(user),
+            'permissions': user_permissions,
             'org_unit_id': user.org_unit_id,
             'data_scope': user.data_scope or 'all'
         },
@@ -552,15 +595,6 @@ def terminate_session(session_id):
         return jsonify({'message': 'Session not found'}), 404
 
 # Helper functions
-def verify_totp_code(user, code):
-    """Verify TOTP code for 2FA (placeholder implementation)"""
-    # This would integrate with actual 2FA implementation
-    if not hasattr(user, 'two_factor_secret') or not user.two_factor_secret:
-        return False
-    
-    totp = pyotp.TOTP(user.two_factor_secret)
-    return totp.verify(code, valid_window=1)
-
 def send_password_change_notification(email, first_name):
     """Send password change notification email"""
     try:
@@ -704,3 +738,117 @@ def send_password_reset_confirmation(email, first_name):
     except Exception as e:
         current_app.logger.error(f"Failed to send password reset confirmation: {e}")
         return False
+
+# ---------------------------------------------------------------------------
+# Two-factor authentication management (the signed-in user's own account)
+# ---------------------------------------------------------------------------
+
+def _current_user_or_401():
+    try:
+        user = db.session.get(User, int(get_jwt_identity()))
+    except (TypeError, ValueError):
+        user = None
+    if not user or not user.is_active:
+        return None
+    return user
+
+
+def _confirm_identity(user, data):
+    """Sensitive 2FA changes need the password and, when 2FA is on, a current code."""
+    if not check_password_hash(user.password, data.get('password') or ''):
+        return 'Password is incorrect'
+    if user.two_factor_enabled and not two_factor.verify_second_factor(
+            user, code=data.get('code'), recovery_code=data.get('recovery_code')):
+        return 'Invalid 2FA code'
+    return None
+
+
+@auth_bp.route('/2fa', methods=['GET'])
+@jwt_required()
+def two_factor_status():
+    user = _current_user_or_401()
+    if user is None:
+        return jsonify({'message': 'User not found or inactive'}), 401
+    return jsonify(two_factor.status(user))
+
+
+@auth_bp.route('/2fa/setup', methods=['POST'])
+@limiter.limit('10 per hour')
+@jwt_required()
+def two_factor_setup():
+    """Start setup: a new secret, its otpauth:// URI and a QR code to scan."""
+    user = _current_user_or_401()
+    if user is None:
+        return jsonify({'message': 'User not found or inactive'}), 401
+    try:
+        setup = two_factor.begin_setup(user)
+    except two_factor.TwoFactorError as exc:
+        return jsonify({'message': str(exc)}), 400
+    db.session.commit()
+    return jsonify(setup)
+
+
+@auth_bp.route('/2fa/enable', methods=['POST'])
+@limiter.limit('10 per hour')
+@jwt_required()
+@use_schema(TwoFactorCodeSchema)
+def two_factor_enable():
+    """Confirm a code from the app; 2FA turns on and recovery codes are shown once."""
+    user = _current_user_or_401()
+    if user is None:
+        return jsonify({'message': 'User not found or inactive'}), 401
+    data = request.validated_data
+    try:
+        codes = two_factor.enable(user, data.get('code'))
+    except two_factor.TwoFactorError as exc:
+        return jsonify({'message': str(exc)}), 400
+    log_audit_trail('users', user.id, 'TWO_FACTOR_ENABLED',
+                    new_values=get_client_info(request), user_id=user.id)
+    db.session.commit()
+    return jsonify({'message': 'Two-factor authentication enabled', 'recovery_codes': codes,
+                    **two_factor.status(user)})
+
+
+@auth_bp.route('/2fa/disable', methods=['POST'])
+@limiter.limit('10 per hour')
+@jwt_required()
+@use_schema(TwoFactorConfirmSchema)
+def two_factor_disable():
+    user = _current_user_or_401()
+    if user is None:
+        return jsonify({'message': 'User not found or inactive'}), 401
+    if not user.two_factor_enabled:
+        return jsonify({'message': 'Two-factor authentication is not enabled'}), 400
+    if user.role and user.role.require_two_factor:
+        return jsonify({'message': 'Your role requires two-factor authentication'}), 403
+    error = _confirm_identity(user, request.validated_data)
+    if error:
+        db.session.rollback()
+        return jsonify({'message': error}), 400
+    two_factor.disable(user)
+    log_audit_trail('users', user.id, 'TWO_FACTOR_DISABLED',
+                    new_values=get_client_info(request), user_id=user.id)
+    db.session.commit()
+    return jsonify({'message': 'Two-factor authentication disabled', **two_factor.status(user)})
+
+
+@auth_bp.route('/2fa/recovery-codes', methods=['POST'])
+@limiter.limit('10 per hour')
+@jwt_required()
+@use_schema(TwoFactorConfirmSchema)
+def two_factor_new_recovery_codes():
+    """Replace the recovery codes (the old ones stop working)."""
+    user = _current_user_or_401()
+    if user is None:
+        return jsonify({'message': 'User not found or inactive'}), 401
+    if not user.two_factor_enabled:
+        return jsonify({'message': 'Two-factor authentication is not enabled'}), 400
+    error = _confirm_identity(user, request.validated_data)
+    if error:
+        db.session.rollback()
+        return jsonify({'message': error}), 400
+    codes = two_factor.regenerate_recovery_codes(user)
+    log_audit_trail('users', user.id, '2FA_CODES_RENEWED',
+                    new_values=get_client_info(request), user_id=user.id)
+    db.session.commit()
+    return jsonify({'recovery_codes': codes, **two_factor.status(user)})

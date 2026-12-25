@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, request, jsonify, g
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from models import (
     db, JournalEntry, JournalEntryLine, JournalEntryType, Account, Currency, CostCenter, Project
@@ -307,7 +307,18 @@ def get_journal_entries():
     is_posted = request.args.get('is_posted')
     status = request.args.get('status')
 
-    query = JournalEntry.query.options(joinedload(JournalEntry.lines))
+    # Everything the serializer touches is loaded in a fixed number of queries
+    # (one per relationship), not one query per entry or line (G30).
+    query = JournalEntry.query.options(
+        selectinload(JournalEntry.lines).selectinload(JournalEntryLine.account),
+        selectinload(JournalEntry.lines).selectinload(JournalEntryLine.cost_center),
+        selectinload(JournalEntry.lines).selectinload(JournalEntryLine.project),
+        selectinload(JournalEntry.currency),
+        selectinload(JournalEntry.created_by_user),
+        selectinload(JournalEntry.submitter),
+        selectinload(JournalEntry.approver),
+        selectinload(JournalEntry.poster),
+    )
     query = scope_service.filter_journal_entries(query)
     try:
         if start_date:

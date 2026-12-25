@@ -178,3 +178,34 @@ def budget_actual(budget, line=None):
 
 def project_actual(project, start_date=None, end_date=None):
     return actual_expenses(project_id=project.id, start_date=start_date, end_date=end_date)
+
+
+def grant_actuals(grants):
+    """{grant id: actual} for many grants in three queries, same definition as
+    grant_actual(): lines tagged with the grant inside its period, plus untagged
+    lines of its project while the project has no other grant (G30)."""
+    grants = list(grants)
+    if not grants:
+        return {}
+    ids = [g.id for g in grants]
+    project_ids = {g.project_id for g in grants if g.project_id}
+    grants_per_project = dict(db.session.query(Grant.project_id, func.count(Grant.id))
+                              .filter(Grant.project_id.in_(project_ids))
+                              .group_by(Grant.project_id).all()) if project_ids else {}
+    sole = [g.id for g in grants if g.project_id and grants_per_project.get(g.project_id) == 1]
+
+    def summed(join_condition, grant_ids):
+        if not grant_ids:
+            return {}
+        query = _filtered(db.session.query(Grant.id, func.sum(base_amount_expression())))
+        query = query.join(Grant, join_condition).filter(
+            Grant.id.in_(grant_ids),
+            JournalEntry.entry_date >= Grant.start_date,
+            JournalEntry.entry_date <= Grant.end_date,
+        )
+        return dict(query.group_by(Grant.id).all())
+
+    tagged = summed(JournalEntryLine.grant_id == Grant.id, ids)
+    untagged = summed(and_(JournalEntryLine.grant_id.is_(None), JournalEntryLine.project_id == Grant.project_id),
+                      sole)
+    return {gid: to_money((tagged.get(gid) or 0) + (untagged.get(gid) or 0)) for gid in ids}

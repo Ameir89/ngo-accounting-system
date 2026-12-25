@@ -33,6 +33,13 @@ services:
       # nginx terminates TLS; set FORCE_HTTPS=true once certificates are in place
       - FORCE_HTTPS=${FORCE_HTTPS:-false}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
+      # Auth cookies are Secure (HTTPS only). Serving over plain HTTP needs
+      # JWT_COOKIE_SECURE=false, which is not recommended.
+      - JWT_COOKIE_SECURE=${JWT_COOKIE_SECURE:-true}
+      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -67,15 +74,24 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    command: celery -A backend.app.celery worker --loglevel=info
+    command: celery -A celery_app.celery worker --loglevel=info
     environment:
       - FLASK_ENV=production
       - DATABASE_URL=postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      # The jobs load the same app config as the API, which refuses weak secrets
+      - SECRET_KEY=${SECRET_KEY}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
+      - ORG_EMAIL=${ORG_EMAIL:-}
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
+      - ./backups:/app/backups
     depends_on:
       - postgres
       - redis
@@ -86,15 +102,24 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    command: celery -A backend.app.celery beat --loglevel=info
+    command: celery -A celery_app.celery beat --loglevel=info
     environment:
       - FLASK_ENV=production
       - DATABASE_URL=postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      # The jobs load the same app config as the API, which refuses weak secrets
+      - SECRET_KEY=${SECRET_KEY}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+      - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
+      - ORG_EMAIL=${ORG_EMAIL:-}
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
+      - ./backups:/app/backups
     depends_on:
       - postgres
       - redis

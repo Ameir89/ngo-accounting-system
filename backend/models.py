@@ -46,6 +46,9 @@ class Role(db.Model):
     description = Column(Text)
     permissions = Column(Text)  # JSON string of permissions
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Users with this role must turn on two-factor authentication before they
+    # can use any permission-protected endpoint.
+    require_two_factor = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     
     # Relationships
     users = relationship("User", back_populates="role")
@@ -69,6 +72,15 @@ class User(db.Model, UserMixin):
     # 'unit' only the data of the user's unit and the units below it
     org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_user_org_unit', use_alter=True))
     data_scope = Column(String(10), nullable=False, default='all', server_default='all')
+    # Two-factor authentication (TOTP, RFC 6238). The secret is encrypted at
+    # rest (services/two_factor_service.py); recovery codes are stored hashed
+    # (JSON list); two_factor_last_step stops a code from being used twice.
+    two_factor_enabled = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    two_factor_secret = Column(Text)
+    two_factor_pending_secret = Column(Text)
+    two_factor_recovery_codes = Column(Text)
+    two_factor_last_step = Column(Integer)
+    two_factor_enabled_at = Column(DateTime)
     
     # Relationships
     role = relationship("Role", back_populates="users")
@@ -467,9 +479,21 @@ class FixedAsset(db.Model):
     accumulated_depreciation = Column(Numeric(15, 2), default=0)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Ledger links (G21). The cost account holds the asset; depreciation is
+    # debited to the expense account and credited to the accumulated
+    # depreciation (contra) account. NULL expense/accumulated accounts fall
+    # back to the organization defaults (OrganizationSettings).
+    asset_account_id = Column(Integer, ForeignKey('accounts.id', name='fk_asset_account'))
+    accumulated_depreciation_account_id = Column(Integer, ForeignKey('accounts.id', name='fk_asset_accum_account'))
+    depreciation_expense_account_id = Column(Integer, ForeignKey('accounts.id', name='fk_asset_expense_account'))
+    cost_center_id = Column(Integer, ForeignKey('cost_centers.id', name='fk_asset_cost_center'))
+    project_id = Column(Integer, ForeignKey('projects.id', name='fk_asset_project'))
     
     # Relationships
     depreciation_entries = relationship("DepreciationEntry", back_populates="asset")
+    asset_account = relationship("Account", foreign_keys=[asset_account_id])
+    accumulated_depreciation_account = relationship("Account", foreign_keys=[accumulated_depreciation_account_id])
+    depreciation_expense_account = relationship("Account", foreign_keys=[depreciation_expense_account_id])
     
     @hybrid_property
     def annual_depreciation(self):
@@ -481,6 +505,8 @@ class FixedAsset(db.Model):
 
 class DepreciationEntry(db.Model):
     __tablename__ = 'depreciation_entries'
+    # One charge per asset and month-end: a re-run of the monthly job is a no-op
+    __table_args__ = (sa.UniqueConstraint('asset_id', 'entry_date', name='uq_depreciation_asset_date'),)
     
     id = Column(Integer, primary_key=True)
     asset_id = Column(Integer, ForeignKey('fixed_assets.id'), nullable=False)
@@ -553,7 +579,7 @@ class AuditLog(db.Model):
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     table_name = Column(String(50), nullable=False)
     record_id = Column(Integer, nullable=False)
-    action = Column(String(20), nullable=False)  # INSERT, UPDATE, DELETE
+    action = Column(String(50), nullable=False)  # INSERT, UPDATE, DELETE, LOGIN_SUCCESS, ...
     old_values = Column(Text)  # JSON string of old values
     new_values = Column(Text)  # JSON string of new values
     timestamp = Column(DateTime, default=datetime.utcnow)
@@ -688,6 +714,11 @@ class OrganizationSettings(db.Model):
     invoice_po_required_threshold = Column(Numeric(15, 2))
     # Price difference allowed between invoice and purchase order (%)
     match_tolerance_pct = Column(Numeric(5, 2), nullable=False, default=0, server_default='0')
+    # Fixed assets (G21): default depreciation accounts, and whether the
+    # monthly job posts its entry or leaves it submitted for review/approval
+    depreciation_expense_account_code = Column(String(20), nullable=False, default='5500', server_default='5500')
+    accumulated_depreciation_account_code = Column(String(20), nullable=False, default='1220', server_default='1220')
+    auto_post_depreciation = Column(Boolean, nullable=False, default=False, server_default=sa.false())
 
     # Relationships
     base_currency = relationship("Currency")
@@ -1308,3 +1339,41 @@ class GoodsReceiptLine(db.Model):
 
     receipt = relationship("GoodsReceipt", back_populates="lines")
     po_line = relationship("PurchaseOrderLine")
+
+
+# ---------------------------------------------------------------------------
+# Indexes (G30)
+# ---------------------------------------------------------------------------
+# Query-shaped indexes for the ledger, reports, workflow queues and audit trail.
+sa.Index('ix_journal_entries_date_posted', JournalEntry.entry_date, JournalEntry.is_posted)
+sa.Index('ix_journal_entries_status', JournalEntry.status)
+sa.Index('ix_journal_entries_source', JournalEntry.source)
+sa.Index('ix_journal_entries_reference_number', JournalEntry.reference_number)
+sa.Index('ix_journal_entry_lines_account_entry', JournalEntryLine.account_id, JournalEntryLine.journal_entry_id)
+sa.Index('ix_audit_logs_table_record', AuditLog.table_name, AuditLog.record_id)
+sa.Index('ix_audit_logs_timestamp', AuditLog.timestamp)
+
+
+def _index_foreign_keys(metadata):
+    """Give every foreign key column an index unless one already starts with it.
+
+    PostgreSQL does not index foreign keys by itself; without these, joins,
+    "lines of this entry" lookups and deletes on the parent scan whole tables.
+    Names are ix_<table>_<column>, shortened to PostgreSQL's 63 characters.
+    """
+    import hashlib
+    for table in metadata.tables.values():
+        leading = {next(iter(ix.columns)).name for ix in table.indexes if len(ix.columns)}
+        leading |= {next(iter(uc.columns)).name for uc in table.constraints
+                    if isinstance(uc, sa.UniqueConstraint) and len(uc.columns)}
+        for column in table.columns:
+            if not column.foreign_keys or column.primary_key or column.name in leading or column.unique:
+                continue
+            name = f'ix_{table.name}_{column.name}'
+            if len(name) > 63:
+                name = name[:54] + '_' + hashlib.sha1(name.encode()).hexdigest()[:8]
+            sa.Index(name, column)
+            leading.add(column.name)
+
+
+_index_foreign_keys(db.Model.metadata)

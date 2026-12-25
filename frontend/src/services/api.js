@@ -1,143 +1,92 @@
-// frontend/src/services/api.js - Enhanced Token Refresh Implementation
+// frontend/src/services/api.js - API client (cookie sessions + CSRF)
+//
+// Authentication lives in httpOnly cookies set by the server
+// (access_token_cookie, refresh_token_cookie). JavaScript never sees or
+// stores a token. State-changing requests echo the readable CSRF cookie
+// (csrf_access_token) in the X-CSRF-TOKEN header (double-submit); the
+// refresh call echoes csrf_refresh_token.
 import axios from "axios";
 import toast from "react-hot-toast";
 
 // -----------------------------
-// Enhanced Token Management
+// Cookies, legacy storage and in-memory session state
 // -----------------------------
-class TokenManager {
-  constructor() {
-    this.refreshPromise = null;
-    this.isRefreshing = false;
-    this.failedQueue = [];
-    this.tokenRefreshBuffer = 5 * 60 * 1000; // 5 minutes buffer before expiry
-  }
+export const CSRF_ACCESS_COOKIE = "csrf_access_token";
+export const CSRF_REFRESH_COOKIE = "csrf_refresh_token";
+const CSRF_HEADER = "X-CSRF-TOKEN";
+const SAFE_METHODS = ["get", "head", "options"];
 
-  // Storage keys
-  get STORAGE_KEYS() {
-    return {
-      ACCESS_TOKEN: "authToken",
-      REFRESH_TOKEN: "refreshToken",
-      TOKEN_EXPIRY: "tokenExpiry",
-      USER: "user",
-    };
-  }
+export const readCookie = (name) => {
+  if (typeof document === "undefined" || !document.cookie) return null;
+  const prefix = `${name}=`;
+  const found = document.cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(prefix));
+  return found ? decodeURIComponent(found.slice(prefix.length)) : null;
+};
 
-  // Get tokens from storage
-  getAccessToken() {
-    return localStorage.getItem(this.STORAGE_KEYS.ACCESS_TOKEN);
-  }
+// Keys written by older versions of the app (tokens in localStorage). They are
+// deleted on startup and never read.
+const LEGACY_STORAGE_KEYS = [
+  "authToken",
+  "refreshToken",
+  "tokenExpiry",
+  "accessToken",
+  "access_token",
+  "refresh_token",
+  "user",
+];
 
-  getRefreshToken() {
-    return localStorage.getItem(this.STORAGE_KEYS.REFRESH_TOKEN);
-  }
-
-  getTokenExpiry() {
-    const expiry = localStorage.getItem(this.STORAGE_KEYS.TOKEN_EXPIRY);
-    return expiry ? parseInt(expiry, 10) : null;
-  }
-
-  // Set tokens with automatic expiry calculation
-  setTokens(accessToken, refreshToken = null, expiresIn = null) {
-    if (!accessToken) {
-      console.error("❌ Cannot set empty access token");
-      return false;
-    }
-
-    localStorage.setItem(this.STORAGE_KEYS.ACCESS_TOKEN, accessToken);
-
-    if (refreshToken) {
-      localStorage.setItem(this.STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
-    }
-
-    if (expiresIn) {
-      // Calculate expiry time with buffer
-      const expiryTime =
-        Date.now() + expiresIn * 1000 - this.tokenRefreshBuffer;
-      localStorage.setItem(
-        this.STORAGE_KEYS.TOKEN_EXPIRY,
-        expiryTime.toString()
-      );
-    }
-
-    console.log("✅ Tokens stored successfully");
-    return true;
-  }
-
-  // Clear all tokens and user data
-  clearTokens() {
-    const keys = Object.values(this.STORAGE_KEYS);
-    keys.forEach((key) => localStorage.removeItem(key));
-
-    // Clear additional auth-related items
-    localStorage.removeItem("securityEvents");
-
-    console.log("🧹 All tokens cleared");
-  }
-
-  // Check if token needs refresh (expired or expiring soon)
-  shouldRefreshToken() {
-    const accessToken = this.getAccessToken();
-    const refreshToken = this.getRefreshToken();
-    const expiry = this.getTokenExpiry();
-
-    // No tokens available
-    if (!accessToken || !refreshToken) {
-      return false;
-    }
-
-    // No expiry info, assume token is still valid
-    if (!expiry) {
-      return false;
-    }
-
-    // Check if token is expired or expiring soon
-    return Date.now() >= expiry;
-  }
-
-  // Validate token format (basic JWT structure check)
-  isValidTokenFormat(token) {
-    if (!token || typeof token !== "string") return false;
-
-    const parts = token.split(".");
-    if (parts.length !== 3) return false;
-
+export const clearLegacyAuthStorage = () => {
+  [window.localStorage, window.sessionStorage].forEach((storage) => {
     try {
-      // Try to decode the payload
-      const payload = JSON.parse(atob(parts[1]));
-      return payload && typeof payload === "object";
+      LEGACY_STORAGE_KEYS.forEach((key) => storage.removeItem(key));
     } catch {
-      return false;
+      // storage unavailable (private mode): nothing to clear
     }
-  }
+  });
+};
 
-  // Add request to refresh queue
-  addToRefreshQueue(resolve, reject) {
-    this.failedQueue.push({ resolve, reject });
-  }
-
-  // Process all queued requests
-  processRefreshQueue(error = null, token = null) {
-    this.failedQueue.forEach(({ resolve, reject }) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(token);
-      }
-    });
-
-    this.failedQueue = [];
-  }
-
-  // Reset refresh state
-  resetRefreshState() {
-    this.isRefreshing = false;
-    this.refreshPromise = null;
-  }
+if (typeof window !== "undefined") {
+  clearLegacyAuthStorage();
 }
 
-// Create token manager instance
-const tokenManager = new TokenManager();
+// Only the access token lifetime is tracked, in memory, to refresh it a little
+// before it runs out. Nothing here is a secret.
+const session = {
+  accessExpiresAt: null, // epoch ms
+  refreshPromise: null, // single-flight refresh
+  authFailureHandled: false,
+};
+const REFRESH_LEEWAY_MS = 60 * 1000;
+
+export const setAccessExpiry = (expiresInSeconds) => {
+  const seconds = Number(expiresInSeconds);
+  session.accessExpiresAt =
+    Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : null;
+};
+
+const setAccessExpiryAt = (epochSeconds) => {
+  const seconds = Number(epochSeconds);
+  session.accessExpiresAt =
+    Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
+};
+
+const resetSessionState = () => {
+  session.accessExpiresAt = null;
+  session.refreshPromise = null;
+};
+
+// Auth endpoints answer 401 for wrong credentials / codes: never refresh on them.
+const AUTH_ENDPOINTS = [
+  "/auth/login",
+  "/auth/login/2fa",
+  "/auth/refresh",
+  "/auth/logout",
+];
+const isAuthEndpoint = (url = "") =>
+  AUTH_ENDPOINTS.some((path) => url === path || url.endsWith(path));
 
 // -----------------------------
 // Axios Configuration
@@ -158,10 +107,10 @@ const API_CONFIG = {
 
 const config = API_CONFIG[process.env.NODE_ENV] || API_CONFIG.development;
 
-// Create main Axios instance
+// Create main Axios instance. withCredentials sends the auth cookies.
 const api = axios.create({
   ...config,
-  withCredentials: false,
+  withCredentials: true,
   headers: {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -169,83 +118,41 @@ const api = axios.create({
 });
 
 // -----------------------------
-// Token Refresh Function
+// Session refresh (single-flight)
 // -----------------------------
-async function refreshTokens() {
-  const refreshToken = tokenManager.getRefreshToken();
+// Every caller that needs a fresh access cookie awaits the same promise, so
+// concurrent 401s trigger one /auth/refresh and are all retried after it.
+function refreshSession() {
+  if (session.refreshPromise) return session.refreshPromise;
 
-  if (!refreshToken) {
-    throw new Error("No refresh token available");
+  const csrfRefresh = readCookie(CSRF_REFRESH_COOKIE);
+  if (!csrfRefresh) {
+    return Promise.reject(new Error("No refresh session"));
   }
 
-  console.log("🔄 Refreshing access token...");
-
-  try {
-    // Create separate axios instance to avoid interceptor loops
-    const refreshApi = axios.create({
-      baseURL: config.baseURL,
+  // Plain axios call: it must not go through the interceptors below.
+  session.refreshPromise = axios
+    .post(`${config.baseURL}/auth/refresh`, null, {
       timeout: 15000,
+      withCredentials: true,
       headers: {
-        "Content-Type": "application/json",
+        Accept: "application/json",
+        [CSRF_HEADER]: csrfRefresh,
       },
+    })
+    .then((response) => {
+      setAccessExpiry(response.data?.expires_in);
+      return true;
+    })
+    .catch((error) => {
+      session.accessExpiresAt = null;
+      throw error;
+    })
+    .finally(() => {
+      session.refreshPromise = null;
     });
 
-    // The backend reads the refresh token from the Authorization header
-    // (@jwt_required(refresh=True)), not from the body.
-    const response = await refreshApi.post("/auth/refresh", null, {
-      headers: { Authorization: `Bearer ${refreshToken}` },
-    });
-
-    const {
-      access_token,
-      refresh_token: newRefreshToken,
-      expires_in,
-    } = response.data;
-
-    if (!access_token) {
-      throw new Error("Invalid refresh response: missing access token");
-    }
-
-    // Validate token format
-    if (!tokenManager.isValidTokenFormat(access_token)) {
-      throw new Error("Invalid access token format received");
-    }
-
-    // Store new tokens
-    const success = tokenManager.setTokens(
-      access_token,
-      newRefreshToken,
-      expires_in
-    );
-    if (!success) {
-      throw new Error("Failed to store new tokens");
-    }
-
-    // Log success
-    logSecurityEvent("TOKEN_REFRESHED", {
-      timestamp: new Date().toISOString(),
-      hasNewRefreshToken: !!newRefreshToken,
-    });
-
-    console.log("✅ Token refresh successful");
-    return access_token;
-  } catch (error) {
-    console.error("❌ Token refresh failed:", error);
-
-    // Log failure
-    logSecurityEvent("TOKEN_REFRESH_FAILED", {
-      error: error.message,
-      timestamp: new Date().toISOString(),
-    });
-
-    // If refresh token is invalid/expired, clear everything
-    if (error.response?.status === 401 || error.response?.status === 403) {
-      console.log("🚪 Refresh token invalid, clearing session");
-      tokenManager.clearTokens();
-    }
-
-    throw error;
-  }
+  return session.refreshPromise;
 }
 
 // -----------------------------
@@ -253,49 +160,36 @@ async function refreshTokens() {
 // -----------------------------
 api.interceptors.request.use(
   async (config) => {
-    const accessToken = tokenManager.getAccessToken();
-
-    // Add access token to request headers
-    if (accessToken) {
-      config.headers.Authorization = `Bearer ${accessToken}`;
-    }
-
-    // Proactive token refresh (optional enhancement)
+    // Proactive refresh shortly before the access cookie expires.
     if (
-      accessToken &&
-      tokenManager.shouldRefreshToken() &&
-      !tokenManager.isRefreshing
+      !isAuthEndpoint(config.url) &&
+      session.accessExpiresAt &&
+      Date.now() >= session.accessExpiresAt - REFRESH_LEEWAY_MS
     ) {
       try {
-        console.log("🔄 Token expiring soon, refreshing proactively...");
-
-        // Don't await this to avoid blocking the request
-        // The response interceptor will handle any 401s if this fails
-        refreshTokens()
-          .then((newToken) => {
-            if (newToken && config.headers) {
-              config.headers.Authorization = `Bearer ${newToken}`;
-            }
-          })
-          .catch((error) => {
-            console.warn("⚠️ Proactive refresh failed:", error.message);
-          });
-      } catch (error) {
-        console.warn("⚠️ Proactive refresh error:", error.message);
+        await refreshSession();
+      } catch {
+        // The 401 handling below takes over if the cookie really expired.
       }
     }
 
-    // Add request metadata for debugging
+    // Double-submit CSRF on state-changing requests. Re-read on every send:
+    // a refresh replaces the cookie, and retried requests must use the new one.
+    const method = (config.method || "get").toLowerCase();
+    if (!SAFE_METHODS.includes(method)) {
+      const csrf = readCookie(CSRF_ACCESS_COOKIE);
+      if (csrf) config.headers[CSRF_HEADER] = csrf;
+    }
+
     config.metadata = {
-      requestId: Math.random().toString(36).substr(2, 9),
+      requestId: Math.random().toString(36).slice(2, 11),
       startTime: Date.now(),
     };
 
     if (process.env.NODE_ENV === "development") {
       console.log(`🚀 API Request [${config.metadata.requestId}]:`, {
-        method: config.method?.toUpperCase(),
+        method: method.toUpperCase(),
         url: config.url,
-        hasAuth: !!config.headers.Authorization,
       });
     }
 
@@ -308,11 +202,10 @@ api.interceptors.request.use(
 );
 
 // -----------------------------
-// Response Interceptor with Enhanced Token Refresh
+// Response Interceptor
 // -----------------------------
 api.interceptors.response.use(
   (response) => {
-    // Log successful responses in development
     if (process.env.NODE_ENV === "development") {
       const requestId = response.config.metadata?.requestId;
       const duration = Date.now() - (response.config.metadata?.startTime || 0);
@@ -333,93 +226,53 @@ api.interceptors.response.use(
       return Promise.reject(new Error("Network error"));
     }
 
-    const { status } = error.response;
+    const { status, data } = error.response;
 
-    // -----------------------------
-    // Enhanced 401 Handling with Token Refresh
-    // -----------------------------
-    if (status === 401 && originalRequest && !originalRequest._retry) {
-      originalRequest._retry = true;
-
-      const refreshToken = tokenManager.getRefreshToken();
-
-      // No refresh token available
-      if (!refreshToken) {
-        console.log("🚪 No refresh token, redirecting to login");
-        handleAuthFailure("no_refresh_token");
-        return Promise.reject(error);
-      }
-
-      // If already refreshing, queue this request
-      if (tokenManager.isRefreshing) {
-        console.log("🔄 Already refreshing, queuing request...");
-
-        return new Promise((resolve, reject) => {
-          tokenManager.addToRefreshQueue(
-            async (newToken) => {
-              if (newToken && originalRequest.headers) {
-                originalRequest.headers.Authorization = `Bearer ${newToken}`;
-              }
-              try {
-                const response = await api(originalRequest);
-                resolve(response);
-              } catch (retryError) {
-                reject(retryError);
-              }
-            },
-            (refreshError) => reject(refreshError)
-          );
-        });
-      }
-
-      // Start refresh process
-      console.log("🔄 Starting token refresh process...");
-      tokenManager.isRefreshing = true;
-
-      try {
-        const newAccessToken = await refreshTokens();
-
-        if (newAccessToken) {
-          // Update the original request with new token
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-          }
-
-          // Process queued requests
-          tokenManager.processRefreshQueue(null, newAccessToken);
-
-          // Reset refresh state
-          tokenManager.resetRefreshState();
-
-          // Retry the original request
-          console.log("🔁 Retrying original request with new token");
-          return api(originalRequest);
-        } else {
-          throw new Error("Token refresh succeeded but no token received");
-        }
-      } catch (refreshError) {
-        console.error("❌ Token refresh process failed:", refreshError);
-
-        // Process queued requests with error
-        tokenManager.processRefreshQueue(refreshError);
-
-        // Reset refresh state
-        tokenManager.resetRefreshState();
-
-        // Handle auth failure
-        handleAuthFailure("token_refresh_failed");
-
-        return Promise.reject(refreshError);
-      }
+    // Requests flagged authRequest (login, 2FA login, logout) report their
+    // own errors and never trigger a refresh.
+    if (originalRequest?.authRequest || isAuthEndpoint(originalRequest?.url)) {
+      return Promise.reject(error);
     }
 
     // -----------------------------
-    // Handle Other Error Status Codes
+    // 401: refresh once, then retry
     // -----------------------------
+    if (status === 401 && originalRequest) {
+      if (!originalRequest._retry) {
+        originalRequest._retry = true;
+        try {
+          await refreshSession();
+        } catch (refreshError) {
+          if (!originalRequest.silentAuthFailure) {
+            handleAuthFailure("token_refresh_failed");
+          }
+          return Promise.reject(error);
+        }
+        return api(originalRequest);
+      }
+      // Still 401 right after a successful refresh: the session is gone.
+      if (!originalRequest.silentAuthFailure) {
+        handleAuthFailure("session_invalid");
+      }
+      return Promise.reject(error);
+    }
+
+    // -----------------------------
+    // 403 two_factor_setup_required: the role needs 2FA and the user has
+    // not set it up. The app shows the (mandatory) setup screen instead of
+    // an "insufficient permissions" toast.
+    // -----------------------------
+    if (status === 403 && data?.code === "two_factor_setup_required") {
+      window.dispatchEvent(
+        new CustomEvent("auth:2fa-required", { detail: { message: data?.message } })
+      );
+      return Promise.reject(error);
+    }
+
     // Phase 4: requests sent with { quiet403: true } handle a 403 themselves
     // (organization-wide figures refused to unit-scoped users), so no toast.
     if (!(status === 403 && originalRequest?.quiet403)) {
-      handleApiError(status, error.response.data, error);
+      handleApiError(status, data, error);
     }
     return Promise.reject(error);
   }
@@ -447,7 +300,7 @@ function handleApiError(status, data, originalError) {
       handleValidationErrors(data);
       break;
     case 429:
-      toast.error("Too many requests. Please try again later.");
+      toast.error(data?.message || "Too many requests. Please try again later.");
       break;
     case 500:
       toast.error(message || "Internal server error. Please try again later.");
@@ -463,7 +316,6 @@ function handleApiError(status, data, originalError) {
       }
   }
 
-  // Log error for debugging
   if (process.env.NODE_ENV === "development") {
     console.error(`❌ API Error [${status}]:`, {
       message,
@@ -475,7 +327,6 @@ function handleApiError(status, data, originalError) {
 
 function handleValidationErrors(data) {
   if (data?.errors && typeof data.errors === "object") {
-    // Handle field-specific validation errors
     Object.entries(data.errors).forEach(([field, messages]) => {
       const errorMessages = Array.isArray(messages) ? messages : [messages];
       errorMessages.forEach((msg) => {
@@ -487,37 +338,32 @@ function handleValidationErrors(data) {
   }
 }
 
+// The session could not be refreshed: drop the client-side auth state and let
+// the app route to the login page (AuthContext listens for auth:logout).
 function handleAuthFailure(reason) {
-  console.log(`🚪 Authentication failed: ${reason}`);
+  if (session.authFailureHandled) return;
+  session.authFailureHandled = true;
 
-  // Log security event
   logSecurityEvent("AUTH_FAILURE", {
     reason,
     timestamp: new Date().toISOString(),
   });
 
-  // Clear all auth data
-  tokenManager.clearTokens();
-
-  // Reset any refresh state
-  tokenManager.resetRefreshState();
-
-  // Show user-friendly message
+  resetSessionState();
   toast.error("Your session has expired. Please login again.");
 
-  // Redirect to login after a short delay
-  setTimeout(() => {
-    // Clear any remaining app state
-    window.dispatchEvent(
-      new CustomEvent("auth:logout", {
-        detail: { reason },
-      })
-    );
-
-    // Redirect
-    window.location.href = "/login";
-  }, 1500);
+  window.dispatchEvent(
+    new CustomEvent("auth:logout", {
+      detail: { reason },
+    })
+  );
 }
+
+// Called after a successful sign-in so a later expiry is reported again.
+const markSignedIn = (expiresIn) => {
+  session.authFailureHandled = false;
+  setAccessExpiry(expiresIn);
+};
 
 function logSecurityEvent(eventType, details) {
   try {
@@ -535,39 +381,55 @@ function logSecurityEvent(eventType, details) {
   }
 }
 
+// A successful login (password step without 2FA, or the 2FA step) sets the
+// cookies and returns { expires_in, user }.
+const completeLogin = (response, username) => {
+  const { expires_in, user } = response.data || {};
+  if (!user) {
+    throw new Error("Invalid login response");
+  }
+  markSignedIn(expires_in);
+  logSecurityEvent("LOGIN_SUCCESS", {
+    username: username || user.username,
+    timestamp: new Date().toISOString(),
+  });
+  return { user, requires2fa: false };
+};
+
 // -----------------------------
 // API Service Endpoints
 // -----------------------------
 export const apiService = {
   // Auth endpoints
   auth: {
+    // -> { user, requires2fa: false } or
+    //    { requires2fa: true, mfaToken, expiresIn } (2FA on: no cookies yet)
     login: async (credentials) => {
-      const response = await api.post("/auth/login", credentials);
-      const { access_token, refresh_token, expires_in, user } = response.data;
-
-      if (!access_token || !user) {
-        throw new Error("Invalid login response");
-      }
-
-      // Store tokens and user data
-      tokenManager.setTokens(access_token, refresh_token, expires_in);
-      localStorage.setItem(
-        tokenManager.STORAGE_KEYS.USER,
-        JSON.stringify(user)
-      );
-
-      logSecurityEvent("LOGIN_SUCCESS", {
-        username: credentials.username,
-        timestamp: new Date().toISOString(),
+      const response = await api.post("/auth/login", credentials, {
+        authRequest: true,
       });
+      if (response.data?.requires_2fa) {
+        return {
+          requires2fa: true,
+          mfaToken: response.data.mfa_token,
+          expiresIn: response.data.expires_in,
+        };
+      }
+      return completeLogin(response, credentials?.username);
+    },
 
-      return { token: access_token, user };
+    // { mfa_token, code } or { mfa_token, recovery_code } -> { user }
+    loginTwoFactor: async (data) => {
+      const response = await api.post("/auth/login/2fa", data, {
+        authRequest: true,
+      });
+      return completeLogin(response);
     },
 
     logout: async () => {
       try {
-        // Call logout endpoint if possible
-        await api.post("/auth/logout");
+        // Clears the httpOnly cookies server-side, even with an expired token.
+        await api.post("/auth/logout", null, { authRequest: true });
       } catch (error) {
         console.warn("Logout API call failed:", error);
       }
@@ -577,14 +439,34 @@ export const apiService = {
         timestamp: new Date().toISOString(),
       });
 
-      tokenManager.clearTokens();
+      resetSessionState();
     },
 
-    refreshToken: () => refreshTokens(),
-    getMe: () => api.get("/auth/me"),
+    refreshSession: () => refreshSession(),
+    // silent: used to restore the session on load; no "session expired" toast.
+    getMe: ({ silent = false } = {}) =>
+      api.get("/auth/me", { silentAuthFailure: silent }).then((response) => {
+        const expiresAt = response.data?.session_info?.token_expires_at;
+        if (expiresAt) setAccessExpiryAt(expiresAt);
+        session.authFailureHandled = false;
+        return response;
+      }),
     changePassword: (data) => api.put("/auth/change-password", data),
     forgotPassword: (data) => api.post("/auth/forgot-password", data),
     resetPassword: (data) => api.post("/auth/reset-password", data),
+
+    // Two-factor authentication (own account)
+    // -> { enabled, enabled_at, required_by_role, setup_pending, recovery_codes_remaining }
+    getTwoFactorStatus: () => api.get("/auth/2fa"),
+    // -> { secret, otpauth_uri, qr_code (data: URI) }
+    setupTwoFactor: () => api.post("/auth/2fa/setup"),
+    // { code } -> { message, recovery_codes, ...status }
+    enableTwoFactor: (data) => api.post("/auth/2fa/enable", data),
+    // { password, code | recovery_code } -> status
+    disableTwoFactor: (data) => api.post("/auth/2fa/disable", data),
+    // { password, code | recovery_code } -> { recovery_codes, ...status }
+    regenerateRecoveryCodes: (data) =>
+      api.post("/auth/2fa/recovery-codes", data),
   },
 
   // Dashboard endpoints
@@ -849,6 +731,13 @@ export const apiService = {
     create: (data) => api.post("/assets", data),
     update: (id, data) => api.put(`/assets/${id}`, data),
     delete: (id) => api.delete(`/assets/${id}`),
+    // Monthly depreciation into the ledger (G21). period = 'YYYY-MM';
+    // omitted = last month.
+    previewDepreciation: (period) =>
+      api.get("/assets/depreciation/preview", { params: period ? { period } : {} }),
+    runDepreciation: (data) => api.post("/assets/depreciation/run", data),
+    discardDepreciationEntry: (entryId) =>
+      api.delete(`/assets/depreciation/entries/${entryId}`),
   },
 
   costCenters: {
@@ -956,6 +845,11 @@ export const apiService = {
     getRoles: () => api.get("/users/roles"),
     createRole: (data) => api.post("/users/roles", data),
     updateRole: (id, data) => api.put(`/users/roles/${id}`, data),
+    // { required: bool } -> { id, name, require_two_factor, users_without_two_factor }
+    setRoleTwoFactor: (id, data) =>
+      api.put(`/users/roles/${id}/two-factor`, data),
+    // Turns the user's 2FA off and ends their sessions
+    resetTwoFactor: (id) => api.post(`/users/${id}/two-factor/reset`),
   },
 
   organization: {
@@ -1067,41 +961,13 @@ export const apiService = {
 // -----------------------------
 // Utility Functions & Exports
 // -----------------------------
-export const tokenUtils = {
-  getAccessToken: () => tokenManager.getAccessToken(),
-  getRefreshToken: () => tokenManager.getRefreshToken(),
-  shouldRefreshToken: () => tokenManager.shouldRefreshToken(),
-  clearTokens: () => tokenManager.clearTokens(),
-  refreshTokens: () => refreshTokens(),
-  isValidTokenFormat: (token) => tokenManager.isValidTokenFormat(token),
-};
-
-// Setup periodic token check (optional)
-export const setupTokenMonitoring = (intervalMinutes = 1) => {
-  return setInterval(() => {
-    if (tokenManager.shouldRefreshToken() && !tokenManager.isRefreshing) {
-      console.log("🔄 Background token refresh triggered");
-      refreshTokens().catch((error) => {
-        console.warn("⚠️ Background refresh failed:", error.message);
-      });
-    }
-  }, intervalMinutes * 60 * 1000);
-};
-
-// Get token debug info
-export const getTokenDebugInfo = () => {
-  const accessToken = tokenManager.getAccessToken();
-  const refreshToken = tokenManager.getRefreshToken();
-  const expiry = tokenManager.getTokenExpiry();
-
-  return {
-    hasAccessToken: !!accessToken,
-    hasRefreshToken: !!refreshToken,
-    tokenExpiry: expiry ? new Date(expiry).toISOString() : null,
-    shouldRefresh: tokenManager.shouldRefreshToken(),
-    isRefreshing: tokenManager.isRefreshing,
-    timeUntilExpiry: expiry ? Math.max(0, expiry - Date.now()) : null,
-  };
+// Session helpers for the auth layer. There are no token getters: the tokens
+// are httpOnly cookies that JavaScript cannot read.
+export const sessionUtils = {
+  refreshSession: () => refreshSession(),
+  hasRefreshCookie: () => !!readCookie(CSRF_REFRESH_COOKIE),
+  clearSessionState: () => resetSessionState(),
+  getAccessExpiry: () => session.accessExpiresAt,
 };
 
 export default api;

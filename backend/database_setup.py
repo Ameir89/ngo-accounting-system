@@ -31,9 +31,10 @@ BASELINE_TABLES = {
 }
 # Baseline tables that later revisions alter: they cannot be recreated from the
 # current models during adoption (the later revision would add columns twice).
-ALTERED_AFTER_BASELINE = {'accounts', 'budgets', 'grants', 'journal_entries', 'journal_entry_lines',
+ALTERED_AFTER_BASELINE = {'accounts', 'audit_logs', 'budgets', 'depreciation_entries', 'fixed_assets',
+                          'grants', 'journal_entries', 'journal_entry_lines',
                           'organization_settings', 'payments', 'projects', 'purchase_order_lines',
-                          'purchase_orders', 'supplier_invoices', 'users'}
+                          'purchase_orders', 'roles', 'supplier_invoices', 'users'}
 
 
 def create_app(database_url=None):

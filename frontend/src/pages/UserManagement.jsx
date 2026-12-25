@@ -7,6 +7,8 @@ import {
   Lock,
   Plus,
   Shield,
+  ShieldCheck,
+  ShieldOff,
   User,
   UserCheck,
   UserX,
@@ -23,7 +25,9 @@ import {
   useCreateRole,
   useCreateUser,
   useResetUserPassword,
+  useResetUserTwoFactor,
   useRoles,
+  useSetRoleTwoFactor,
   useUpdateRole,
   useUpdateUser,
   useUsers,
@@ -90,6 +94,7 @@ const toUserRow = (u) => ({
   created_at: u.account_info?.created_at,
   org_unit_id: u.account_info?.org_unit_id ?? null,
   data_scope: u.account_info?.data_scope || "all",
+  two_factor_enabled: !!(u.two_factor_enabled ?? u.account_info?.two_factor_enabled),
 });
 
 // User Form Component
@@ -596,6 +601,8 @@ const UserManagement = () => {
   const [resetResult, setResetResult] = useState(null);
   const [roleModal, setRoleModal] = useState(null); // { role: null|role }
   const [scopeUser, setScopeUser] = useState(null); // G25 unit / data scope
+  const [userToResetTwoFactor, setUserToResetTwoFactor] = useState(null);
+  const [roleTwoFactorChange, setRoleTwoFactorChange] = useState(null); // { role, required }
   const canManageUnits = hasPermission("org_unit_manage");
   const orgUnitsQuery = useOrgUnits({ enabled: hasPermission("org_unit_read") });
   const unitCode = (id) =>
@@ -625,6 +632,8 @@ const UserManagement = () => {
   const resetPassword = useResetUserPassword();
   const createRole = useCreateRole();
   const updateRole = useUpdateRole();
+  const resetTwoFactor = useResetUserTwoFactor();
+  const setRoleTwoFactor = useSetRoleTwoFactor();
 
   const users = useMemo(
     () => (usersQuery.data?.users || []).map(toUserRow),
@@ -705,6 +714,30 @@ const UserManagement = () => {
     setRoleModal(null);
   };
 
+  const handleResetTwoFactor = async () => {
+    if (!userToResetTwoFactor) return;
+    await resetTwoFactor.mutateAsync(userToResetTwoFactor.id);
+    toast.success(
+      `${userToResetTwoFactor.username}: ${t("two-factor authentication was reset and their sessions were signed out")}`
+    );
+    setUserToResetTwoFactor(null);
+  };
+
+  const handleRoleTwoFactor = async () => {
+    if (!roleTwoFactorChange) return;
+    const { role, required } = roleTwoFactorChange;
+    const response = await setRoleTwoFactor.mutateAsync({ id: role.id, required });
+    const pending = response.data?.users_without_two_factor || 0;
+    toast.success(
+      required
+        ? `${role.name}: ${t("two-factor authentication is now required")}${
+            pending ? ` (${pending} ${t("users still need to set it up")})` : ""
+          }`
+        : `${role.name}: ${t("two-factor authentication is no longer required")}`
+    );
+    setRoleTwoFactorChange(null);
+  };
+
   const closeResetResult = () => {
     setResetResult(null);
     resetPassword.reset(); // drop the response (and its password) from the mutation cache
@@ -780,6 +813,19 @@ const UserManagement = () => {
       ),
     },
     {
+      key: "two_factor_enabled",
+      title: t("2FA"),
+      render: (value) =>
+        value ? (
+          <span className="badge badge-success inline-flex items-center gap-1">
+            <ShieldCheck className="h-3 w-3" />
+            {t("On")}
+          </span>
+        ) : (
+          <span className="badge badge-gray">{t("Off")}</span>
+        ),
+    },
+    {
       key: "is_active",
       title: t("Status"),
       render: (value) =>
@@ -835,6 +881,13 @@ const UserManagement = () => {
       className: "text-orange-600 hover:text-orange-900",
       condition: (user) => canAdmin && !isSelf(user),
     },
+    {
+      key: "reset_two_factor",
+      title: t("Reset two-factor authentication"),
+      icon: <ShieldOff className="h-4 w-4" />,
+      className: "text-red-600 hover:text-red-900",
+      condition: (user) => canAdmin && user.two_factor_enabled && !isSelf(user),
+    },
   ];
 
   const handleRowAction = (action, user) => {
@@ -851,6 +904,9 @@ const UserManagement = () => {
         break;
       case "set_scope":
         setScopeUser(user);
+        break;
+      case "reset_two_factor":
+        setUserToResetTwoFactor(user);
         break;
       default:
         break;
@@ -887,6 +943,37 @@ const UserManagement = () => {
       render: (value) => (
         <span className="text-sm text-gray-700 dark:text-gray-300">{value}</span>
       ),
+    },
+    {
+      key: "require_two_factor",
+      title: t("Require 2FA"),
+      render: (value, role) =>
+        canAdmin ? (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!!value}
+            aria-label={`${t("Require 2FA")}: ${role.name}`}
+            disabled={setRoleTwoFactor.isLoading}
+            onClick={(e) => {
+              e.stopPropagation();
+              setRoleTwoFactorChange({ role, required: !value });
+            }}
+            className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+              value ? "bg-indigo-600" : "bg-gray-300 dark:bg-gray-600"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                value ? "translate-x-6 rtl:-translate-x-6" : "translate-x-1 rtl:-translate-x-1"
+              }`}
+            />
+          </button>
+        ) : (
+          <span className={`badge ${value ? "badge-success" : "badge-gray"}`}>
+            {value ? t("Required") : t("Optional")}
+          </span>
+        ),
     },
   ];
 
@@ -1122,6 +1209,36 @@ const UserManagement = () => {
         confirmText={t("Reset Password")}
         type="warning"
         loading={resetPassword.isLoading}
+      />
+
+      {/* Reset 2FA Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!userToResetTwoFactor}
+        onClose={() => setUserToResetTwoFactor(null)}
+        onConfirm={handleResetTwoFactor}
+        title={t("Reset two-factor authentication")}
+        message={`${t("Turn off two-factor authentication for")} "${userToResetTwoFactor?.username}"? ${t("All their sessions are signed out. If their role requires 2FA they must set it up again at their next sign-in.")}`}
+        confirmText={t("Reset 2FA")}
+        cancelText={t("Cancel")}
+        type="danger"
+        loading={resetTwoFactor.isLoading}
+      />
+
+      {/* Role 2FA requirement Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!roleTwoFactorChange}
+        onClose={() => setRoleTwoFactorChange(null)}
+        onConfirm={handleRoleTwoFactor}
+        title={t("Require 2FA")}
+        message={
+          roleTwoFactorChange?.required
+            ? `${t("Require two-factor authentication for every user with the role")} "${roleTwoFactorChange?.role?.name}"? ${t("Users who have not set it up will have to do so before they can continue working.")}`
+            : `${t("Stop requiring two-factor authentication for the role")} "${roleTwoFactorChange?.role?.name}"? ${t("Users who already turned it on keep it.")}`
+        }
+        confirmText={t("Confirm")}
+        cancelText={t("Cancel")}
+        type="warning"
+        loading={setRoleTwoFactor.isLoading}
       />
 
       {/* Temporary password (shown once) */}
