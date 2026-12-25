@@ -175,6 +175,8 @@ def login():
             },
             'language': user.language,
             'permissions': user_permissions,
+            'org_unit_id': user.org_unit_id,
+            'data_scope': user.data_scope or 'all',
             'last_login': user.last_login.isoformat(),
             'two_factor_enabled': getattr(user, 'two_factor_enabled', False)
         },
@@ -485,7 +487,9 @@ def get_current_user():
                 'created_at': user.created_at.isoformat(),
                 'last_login': user.last_login.isoformat() if user.last_login else None,
                 'two_factor_enabled': getattr(user, 'two_factor_enabled', False)
-            }
+            },
+            'org_unit_id': user.org_unit_id,
+            'data_scope': user.data_scope or 'all'
         },
         'session_info': {
             'current_session_id': session_id,

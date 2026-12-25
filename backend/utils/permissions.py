@@ -12,6 +12,9 @@ privilege:
 - Accountant         prepares transactions (journal drafts, supplier
                      invoices) and reads what is needed for that. Cannot
                      post: a Financial Manager reviews and posts.
+- Program Manager    runs projects (work plan, MEL), raises and approves
+                     purchase requisitions, records goods receipts.
+- Procurement Officer runs quotations and purchase orders and receives goods.
 - Data Entry Clerk   enters journal drafts only.
 - Auditor            read-only access to everything, including the audit log.
 
@@ -31,14 +34,19 @@ PERMISSION_GROUPS = {
                  'voucher_approve', 'advance_read', 'advance_create', 'advance_approve'],
     'attachment': ['attachment_read', 'attachment_upload', 'attachment_delete'],
     'cost_center': ['cost_center_read', 'cost_center_create', 'cost_center_update', 'cost_center_delete'],
-    'project': ['project_read', 'project_create', 'project_update', 'project_delete'],
+    'project': ['project_read', 'project_create', 'project_update', 'project_delete', 'project_close',
+                'mel_update'],
     'budget': ['budget_read', 'budget_create', 'budget_update', 'budget_delete', 'budget_approve'],
     'donor': ['donor_read', 'donor_create', 'donor_update', 'donor_delete'],
-    'grant': ['grant_read', 'grant_create', 'grant_update', 'grant_delete'],
+    'grant': ['grant_read', 'grant_create', 'grant_update', 'grant_delete', 'grant_receive', 'grant_closeout'],
     'currency': ['currency_read', 'currency_create', 'currency_update'],
     'supplier': ['supplier_read', 'supplier_create', 'supplier_update', 'supplier_delete',
                  'supplier_invoice_create', 'supplier_invoice_approve'],
     'purchase_order': ['purchase_order_read', 'purchase_order_create', 'purchase_order_update'],
+    'procurement': ['requisition_read', 'requisition_create', 'requisition_approve', 'rfq_manage',
+                    'goods_receipt_create', 'procurement_policy_manage'],
+    'governance': ['org_unit_read', 'org_unit_manage', 'approval_rule_read', 'approval_rule_manage',
+                   'delegation_manage'],
     'payment': ['payment_read', 'payment_create'],
     'asset': ['asset_read', 'asset_create', 'asset_update', 'asset_delete'],
     'reporting': ['reports_read', 'dashboard_read'],
@@ -61,13 +69,15 @@ _FINANCE_WRITE = [
     'advance_create', 'advance_approve', 'attachment_upload', 'attachment_delete',
     'supplier_invoice_approve',
     'cost_center_create', 'cost_center_update', 'cost_center_delete',
-    'project_create', 'project_update', 'project_delete',
+    'project_create', 'project_update', 'project_delete', 'project_close', 'mel_update',
     'budget_create', 'budget_update', 'budget_delete', 'budget_approve',
     'donor_create', 'donor_update', 'donor_delete',
-    'grant_create', 'grant_update', 'grant_delete',
+    'grant_create', 'grant_update', 'grant_delete', 'grant_receive', 'grant_closeout',
     'currency_create', 'currency_update',
     'supplier_create', 'supplier_update', 'supplier_delete', 'supplier_invoice_create',
     'purchase_order_create', 'purchase_order_update',
+    'requisition_create', 'requisition_approve', 'rfq_manage', 'goods_receipt_create', 'procurement_policy_manage',
+    'delegation_manage',
     'payment_create',
     'asset_create', 'asset_update', 'asset_delete',
     'data_import',
@@ -94,6 +104,28 @@ DEFAULT_ROLES = [
             'payment_read', 'asset_read', 'reports_read', 'dashboard_read',
             'bank_account_read', 'voucher_read', 'voucher_create', 'advance_read', 'advance_create',
             'attachment_read', 'attachment_upload',
+            'requisition_read', 'requisition_create', 'org_unit_read',
+        }),
+    },
+    {
+        'name': 'Program Manager',
+        'description': 'Runs projects: work plan, MEL, purchase requisitions and goods receipts',
+        'permissions': sorted({
+            'project_read', 'project_update', 'mel_update', 'grant_read', 'donor_read', 'budget_read',
+            'account_read', 'cost_center_read', 'currency_read', 'reports_read', 'dashboard_read',
+            'requisition_read', 'requisition_create', 'requisition_approve', 'purchase_order_read',
+            'goods_receipt_create', 'supplier_read', 'org_unit_read', 'delegation_manage',
+            'attachment_read', 'attachment_upload',
+        }),
+    },
+    {
+        'name': 'Procurement Officer',
+        'description': 'Runs quotations, purchase orders and goods receipts',
+        'permissions': sorted({
+            'supplier_read', 'supplier_create', 'supplier_update', 'requisition_read', 'rfq_manage',
+            'purchase_order_read', 'purchase_order_create', 'goods_receipt_create', 'project_read',
+            'account_read', 'currency_read', 'donor_read', 'grant_read', 'budget_read', 'dashboard_read',
+            'org_unit_read', 'attachment_read', 'attachment_upload',
         }),
     },
     {

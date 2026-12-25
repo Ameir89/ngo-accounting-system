@@ -8,12 +8,14 @@ import {
   Database,
   Download,
   Globe,
+  Network,
   Save,
   Shield,
   User,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import GovernanceSettings from '../components/Governance/GovernanceSettings';
 import AccountingPeriodsSettings from '../components/Settings/AccountingPeriodsSettings';
 import ErrorMessage from '../components/UI/ErrorMessage';
 import LoadingSpinner from '../components/UI/LoadingSpinner';
@@ -276,6 +278,13 @@ const POLICY_ACCOUNT_FIELDS = [
   ['fx_loss_account_code', 'FX loss account', 'An expense account for unrealised exchange losses.'],
   ['ap_account_code', 'Accounts payable account', 'A liability account; approved supplier invoices are credited here.'],
   ['advance_account_code', 'Staff advances account', 'An asset account; issued staff advances are debited here.'],
+  // Phase 4 (G22): grant accounting
+  ['restricted_net_assets_code', 'Restricted net assets account', 'An equity account for donor-restricted net assets.'],
+  ['grant_receivable_account_code', 'Grant receivable account', 'An asset account for awarded grant amounts not yet received.'],
+  ['grant_revenue_account_code', 'Grant revenue account', 'A revenue account where restricted grant income is recognized.'],
+  ['release_restricted_account_code', 'Release from restriction (restricted side)', 'A revenue account debited when restricted funds are released.'],
+  ['release_unrestricted_account_code', 'Release from restriction (unrestricted side)', 'A revenue account credited when restricted funds are released.'],
+  ['donor_refund_account_code', 'Donor refund payable account', 'A liability account for unspent funds refundable to the donor at close-out.'],
 ];
 
 const BUDGET_CONTROL_MODES = [
@@ -303,6 +312,21 @@ const policyFormFromSettings = (policies) => ({
   fx_loss_account_code: policies?.fx_loss_account_code || '',
   ap_account_code: policies?.ap_account_code || '',
   advance_account_code: policies?.advance_account_code || '',
+  restricted_net_assets_code: policies?.restricted_net_assets_code || '',
+  grant_receivable_account_code: policies?.grant_receivable_account_code || '',
+  grant_revenue_account_code: policies?.grant_revenue_account_code || '',
+  release_restricted_account_code: policies?.release_restricted_account_code || '',
+  release_unrestricted_account_code: policies?.release_unrestricted_account_code || '',
+  donor_refund_account_code: policies?.donor_refund_account_code || '',
+  // Phase 4 (G24): three-way match. Empty threshold = invoices never need a PO.
+  invoice_po_required_threshold:
+    policies?.invoice_po_required_threshold !== undefined && policies?.invoice_po_required_threshold !== null
+      ? String(policies.invoice_po_required_threshold)
+      : '',
+  match_tolerance_pct:
+    policies?.match_tolerance_pct !== undefined && policies?.match_tolerance_pct !== null
+      ? String(policies.match_tolerance_pct)
+      : '0',
   budget_control_mode: policies?.budget_control_mode || 'warn',
   attachment_required_types: Array.isArray(policies?.attachment_required_types)
     ? policies.attachment_required_types
@@ -348,14 +372,27 @@ const OrganizationSettings = () => {
       toast.error(t('The attachment threshold must be a number of 0 or more'));
       return;
     }
+    const poThreshold = String(form.invoice_po_required_threshold).trim();
+    if (poThreshold && (Number.isNaN(Number(poThreshold)) || Number(poThreshold) < 0)) {
+      toast.error(t('The purchase order threshold must be a number of 0 or more'));
+      return;
+    }
+    const tolerance = String(form.match_tolerance_pct).trim();
+    if (tolerance && (Number.isNaN(Number(tolerance)) || Number(tolerance) < 0 || Number(tolerance) > 100)) {
+      toast.error(t('The match tolerance must be between 0 and 100'));
+      return;
+    }
     const {
       base_currency_id, fiscal_year_start, fiscal_year_end,
       journal_approval_threshold, enforce_segregation_of_duties,
       closing_account_code, fx_gain_account_code, fx_loss_account_code,
       ap_account_code, advance_account_code,
       budget_control_mode, attachment_required_types, attachment_required_threshold,
+      invoice_po_required_threshold, match_tolerance_pct,
       ...rest
     } = form;
+    // Account codes are added below only when filled in.
+    POLICY_ACCOUNT_FIELDS.forEach(([field]) => delete rest[field]);
     const payload = {
       ...rest,
       enforce_segregation_of_duties,
@@ -364,6 +401,8 @@ const OrganizationSettings = () => {
     };
     if (attachmentThreshold) payload.attachment_required_threshold = Number(attachmentThreshold);
     if (threshold) payload.journal_approval_threshold = Number(threshold);
+    payload.invoice_po_required_threshold = poThreshold ? Number(poThreshold) : null;
+    payload.match_tolerance_pct = tolerance ? Number(tolerance) : 0;
     // The server rejects an empty account code, so only send filled-in ones.
     POLICY_ACCOUNT_FIELDS.forEach(([field]) => {
       const code = form[field].trim();
@@ -479,6 +518,33 @@ const OrganizationSettings = () => {
                   <option key={value} value={value}>{t(label)}</option>
                 ))}
               </select>
+            </Field>
+            <Field
+              label={t('Invoices need a purchase order from')}
+              hint={t('Supplier invoices with a base-currency total of at least this need a purchase order and goods receipt (three-way match). Empty = off.')}
+            >
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.invoice_po_required_threshold}
+                onChange={set('invoice_po_required_threshold')}
+                className="form-input mt-1"
+              />
+            </Field>
+            <Field
+              label={t('Match tolerance (%)')}
+              hint={t('How far an invoice price may exceed the purchase order price before approval is refused.')}
+            >
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                value={form.match_tolerance_pct}
+                onChange={set('match_tolerance_pct')}
+                className="form-input mt-1"
+              />
             </Field>
             <Field
               label={t('Attachment threshold')}
@@ -739,6 +805,7 @@ const TAB_COMPONENTS = {
   preferences: PreferencesSettings,
   organization: OrganizationSettings,
   periods: AccountingPeriodsSettings,
+  governance: GovernanceSettings,
   system: SystemSettings,
 };
 
@@ -753,6 +820,7 @@ const Settings = () => {
     { id: 'preferences', name: t('Preferences'), icon: Globe },
     hasPermission('organization_read') && { id: 'organization', name: t('Organization'), icon: Building2 },
     (hasPermission('period_read') || hasPermission('fx_revaluation')) && { id: 'periods', name: t('Accounting Periods'), icon: CalendarRange },
+    (hasPermission('org_unit_read') || hasPermission('approval_rule_read') || hasPermission('delegation_manage')) && { id: 'governance', name: t('Governance'), icon: Network },
     (hasPermission('system_admin') || hasPermission('reports_read')) && { id: 'system', name: t('System'), icon: Database },
   ].filter(Boolean);
 

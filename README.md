@@ -183,6 +183,93 @@ no line can drop below what is already spent or committed.
   Payments need `bank_account_id`, so create the bank accounts first.
 - Unposted entries that were waiting to be posted must now be submitted and approved.
 
+## 🤝 Grants, projects, procurement and governance
+
+**Grants** (`/api/v1/grants/<id>/...`):
+- *Tranches.* Each grant has planned instalments. Receiving one posts Dr bank / Cr grant revenue
+  (`4100`). An `on_award` grant is first recognized in full (Dr `1121` Grants Receivable / Cr revenue),
+  and its tranches then collect the receivable. Receipts can never exceed the grant amount.
+- *Donor budget.* Categories (for example "Personnel" or "Travel") each have a budget in the grant
+  currency, a flexibility % (default 10) and the expense accounts that count against them.
+- *Eligibility rules*, for one grant or for all of a donor's grants: `not_allowed`, `max_amount` or
+  `max_percent` on an account and its sub-accounts.
+- *How the rules are enforced.* They are checked whenever an entry with grant-tagged expense lines is
+  posted, whatever document posts it.
+  - A rule breach is refused.
+  - An account outside the donor budget is refused.
+  - Spending over a category budget beyond its flexibility follows `budget_control_mode` (warning or
+    refusal).
+- *Restricted funds.* Grant revenue is restricted (`donor_restricted` on the account). Spending
+  releases it: Dr `4910` / Cr `4920`, through `POST /grants/<id>/release`, or `/grants/release` for
+  every open grant. At year end, restricted revenue closes to `3200` restricted net assets and
+  everything else to `3100`.
+- *Donor financial report.* `GET /grants/<id>/financial-report` (or `?format=csv`) shows budget vs
+  actual per category, in grant currency and base currency, with a check that the report total equals
+  the ledger.
+- *Closeout* (`POST /grants/<id>/closeout`):
+  - It refuses while entries tagged with the grant are unposted.
+  - It releases what was spent and writes off an award that was never received.
+  - It either refunds the unspent balance (Cr `2130` Refundable to Donors) or retains it (released to
+    unrestricted).
+  - It cancels the remaining planned tranches and closes the grant to postings.
+
+**Projects** (`/api/v1/projects/<id>/...`):
+- *Work plan.* Activities have dates, a planned budget, a person responsible, a status and a progress %.
+  There are also milestones, a logframe (goal > outcome > output > activity) and indicators with
+  baseline, target and dated measurements.
+- *Reports.*
+  - `progress`: per activity, spending (journal lines tagged with the activity) against its budget, its
+    physical progress and the share of its schedule elapsed, with flags (over budget, behind schedule,
+    spending ahead of progress).
+  - `funding`: the share of each grant and of the organization's own funds.
+  - `final-report`.
+- *Closure.* A project closes only when every grant on it is closed out and nothing tagged with it is
+  pending: no unposted entries, no open purchase orders, no open advances and no open requisitions.
+  A closed project takes no postings until it is reopened, which needs a reason.
+
+**Procurement** (`/api/v1/procurement`):
+- *The cycle.* Requisition → approval (by someone other than the requester, with a budget check) → RFQ
+  with quotations → comparison → award, which creates the purchase order → PO approval → goods receipt
+  (GRN) → invoice.
+- *Thresholds* set the method and the minimum number of quotations by estimated value. Organization
+  rules and the rules of every donor funding the requisition apply, and the strictest wins.
+- *Award.* It needs enough valid quotations. Choosing a quotation that is not the lowest needs a written
+  justification. A direct purchase order without an RFQ is allowed only where one quotation is enough.
+- *Three-way match.* Invoice lines may name the PO line they bill and the quantity. On approval, the
+  quantity billed cannot exceed the quantity accepted on goods receipts, and the price cannot exceed the
+  PO price by more than `match_tolerance_pct`. When `invoice_po_required_threshold` is set, invoices from
+  that amount need a purchase order with linked lines.
+
+**Governance** (`/api/v1/governance`):
+- *Organizational units* (branches, offices, departments) form a tree. Users and projects belong to a
+  unit.
+- *Data scope.* A user with `data_scope = 'unit'` sees only the projects of their unit and the units
+  below it, and the grants, budgets, requisitions, orders and journal entries tied to those projects
+  (plus entries they prepared). Organization-wide statements and the dashboard return 403 for them.
+  Existing users keep `all`.
+- *Approval matrix.* Per document type (journal entry, supplier invoice, purchase order, requisition,
+  voucher, advance, budget) and amount band, optionally per unit, a rule names the approving role or
+  user. The most specific unit wins. Where a type has rules, an amount outside every band is refused.
+  Types without rules work as before.
+- *Delegation.* A user can delegate their approval authority to another user for dated periods and
+  chosen document types. Approvals made under a delegation are audited with the person acted for. A
+  delegate can never approve a document prepared by the person they act for.
+
+**Upgrading** (migrations `0005` and `0006`): back up, upgrade, then run `python database_setup.py
+sync-roles`.
+- Accounts `2130`, `4900` (header), `4910` and `4920` are added if their codes are free.
+- **Mark your restricted revenue accounts** (for example `4100` Grant Revenue) as `donor_restricted`. The
+  upgrade does not change existing accounts, and releases need a restricted revenue account.
+- New permissions:
+  - Projects and grants: `project_close`, `mel_update`, `grant_receive`, `grant_closeout`.
+  - Procurement: `requisition_read`, `requisition_create`, `requisition_approve`, `rfq_manage`,
+    `goods_receipt_create`, `procurement_policy_manage`.
+  - Governance: `org_unit_read`, `org_unit_manage`, `approval_rule_read`, `approval_rule_manage`,
+    `delegation_manage`.
+- New roles: Program Manager and Procurement Officer.
+- No approval rules, thresholds or units exist after the upgrade, so behaviour is unchanged until you
+  configure them.
+
 ## 🧪 Tests
 
 ```bash

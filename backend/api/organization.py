@@ -28,6 +28,13 @@ POLICY_ACCOUNT_FIELDS = {
     'fx_loss_account_code': (AccountType.EXPENSE,),
     'ap_account_code': (AccountType.LIABILITY,),
     'advance_account_code': (AccountType.ASSET,),
+    # Grants (G22)
+    'restricted_net_assets_code': (AccountType.EQUITY,),
+    'grant_receivable_account_code': (AccountType.ASSET,),
+    'grant_revenue_account_code': (AccountType.REVENUE,),
+    'release_restricted_account_code': (AccountType.REVENUE,),
+    'release_unrestricted_account_code': (AccountType.REVENUE,),
+    'donor_refund_account_code': (AccountType.LIABILITY,),
 }
 ATTACHMENT_TYPES = ('journal_entry', 'supplier_invoice', 'voucher', 'advance', 'purchase_order')
 
@@ -44,6 +51,10 @@ def _policies(settings):
         'budget_control_mode': settings.budget_control_mode,
         'attachment_required_types': [t for t in (settings.attachment_required_types or '').split(',') if t],
         'attachment_required_threshold': float(settings.attachment_required_threshold or 0),
+        **{field: getattr(settings, field) for field in POLICY_ACCOUNT_FIELDS},
+        'invoice_po_required_threshold': (float(settings.invoice_po_required_threshold)
+                                          if settings.invoice_po_required_threshold is not None else None),
+        'match_tolerance_pct': float(settings.match_tolerance_pct or 0),
     }
 
 
@@ -80,6 +91,26 @@ def _apply_policies(settings, data):
         if threshold < 0:
             return 'attachment_required_threshold cannot be negative'
         settings.attachment_required_threshold = threshold
+    if 'invoice_po_required_threshold' in data:
+        value = data['invoice_po_required_threshold']
+        if value in (None, ''):
+            settings.invoice_po_required_threshold = None
+        else:
+            try:
+                threshold = Decimal(str(value))
+            except Exception:
+                return 'invoice_po_required_threshold must be a number'
+            if threshold < 0:
+                return 'invoice_po_required_threshold cannot be negative'
+            settings.invoice_po_required_threshold = threshold
+    if 'match_tolerance_pct' in data:
+        try:
+            tolerance = Decimal(str(data['match_tolerance_pct'] or 0))
+        except Exception:
+            return 'match_tolerance_pct must be a number'
+        if tolerance < 0 or tolerance > 100:
+            return 'match_tolerance_pct must be between 0 and 100'
+        settings.match_tolerance_pct = tolerance
     for field, types in POLICY_ACCOUNT_FIELDS.items():
         if field in data:
             account = Account.query.filter_by(code=str(data[field] or '')).first()

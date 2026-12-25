@@ -1,6 +1,7 @@
 // frontend/src/pages/Reports.jsx
 import { Calendar, Download, Eye, FileSpreadsheet, FileText } from 'lucide-react';
 import { createContext, useContext, useState } from 'react';
+import { OrgWideScopeNotice } from '../components/Governance/shared';
 import Modal from '../components/UI/Modal';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -19,7 +20,7 @@ const ReportCurrencyContext = createContext(undefined);
 // Amount formatter for report views: signed (negatives keep their minus sign)
 // and in the report's base currency.
 const useReportMoney = () => {
-  const formatCurrency = useReportMoney();
+  const { formatCurrency } = useLanguage();
   const currency = useContext(ReportCurrencyContext);
   return (amount) => formatCurrency(amount, currency);
 };
@@ -120,7 +121,10 @@ const Reports = () => {
   const [report, setReport] = useState(null); // { type, params, data }
 
   const { t, formatDate } = useLanguage();
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
+  // G25: organization-wide reports answer 403 to unit-scoped users.
+  const [scopeDenied, setScopeDenied] = useState(false);
+  const unitScoped = user?.data_scope === 'unit' || scopeDenied;
 
   const selectedReportConfig = reportTypes.find(r => r.id === selectedReport);
   const inputs = selectedReportConfig.inputs;
@@ -143,8 +147,10 @@ const Reports = () => {
       const data = await generateReport.mutateAsync({ reportType: selectedReport, params });
       setReport({ type: selectedReport, params, data });
       setShowPreview(true);
-    } catch {
+    } catch (error) {
       // The api.js interceptor already reported the error
+      // (the page itself needs reports_read, so a 403 here is the data scope)
+      if (error?.response?.status === 403) setScopeDenied(true);
     }
   };
 
@@ -193,6 +199,8 @@ const Reports = () => {
           Generate and export financial reports for your organization
         </p>
       </div>
+
+      {unitScoped && <OrgWideScopeNotice />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Report Selection */}
@@ -340,7 +348,7 @@ const Reports = () => {
                   <div className="flex space-x-3">
                     <button
                       onClick={handleGenerateReport}
-                      disabled={generateReport.isLoading || dateRangeInvalid}
+                      disabled={generateReport.isLoading || dateRangeInvalid || unitScoped}
                       className="btn-primary"
                     >
                       {generateReport.isLoading ? (

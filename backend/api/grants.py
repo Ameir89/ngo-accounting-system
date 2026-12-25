@@ -9,6 +9,7 @@ from models import (
     JournalEntryLine, JournalEntry, Account, AccountType
 )
 from utils.decorators import check_permission
+from services import scope_service
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
@@ -38,6 +39,7 @@ def get_grants():
     
     # Optimized query with joins to reduce N+1 queries
     query = Grant.query.join(Donor).join(Currency).outerjoin(Project)
+    query = scope_service.filter_by_project_column(query, Grant.project_id)
     
     # Apply filters
     # if status:
@@ -110,6 +112,8 @@ def get_grants():
                 'expires_soon': 0 <= days_remaining <= 30
             },
             'status': grant_status,
+            'closed': grant.closed_at is not None,
+            'closed_at': grant.closed_at.isoformat() if grant.closed_at else None,
             'conditions': grant.conditions,
             'description': grant.description,
             'created_at': grant.created_at.isoformat()
@@ -237,7 +241,7 @@ def create_grant():
 @check_permission('grant_read')
 def get_grant(grant_id):
     """Get detailed grant information with utilization analysis"""
-    grant = Grant.query.get_or_404(grant_id)
+    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
     
     # Get detailed utilization data
     utilization_data = FinancialCalculationService.calculate_grant_utilization(grant_id)
@@ -308,8 +312,19 @@ def get_grant(grant_id):
 @check_permission('grant_update')
 def update_grant(grant_id):
     """Update grant information with validation"""
-    grant = Grant.query.get_or_404(grant_id)
-    
+    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
+    if grant.closed_at is not None:
+        return jsonify({'message': f'Grant {grant.grant_number} is closed out and can no longer change'}), 409
+    data_peek = request.get_json(silent=True) or {}
+    if 'amount' in data_peek:
+        from services import grant_service
+        try:
+            new_amount = Decimal(str(data_peek['amount']))
+        except Exception:
+            new_amount = None
+        if new_amount is not None and new_amount < grant_service.received_total(grant):
+            return jsonify({'message': 'The amount cannot be below what has already been received'}), 409
+
     # Store old values for audit
     old_values = {
         'title': grant.title,
@@ -383,7 +398,7 @@ def update_grant(grant_id):
 @check_permission('grant_delete')
 def delete_grant(grant_id):
     """Soft delete grant (only if no transactions exist)"""
-    grant = Grant.query.get_or_404(grant_id)
+    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
     
     # Check if grant has any associated transactions
     if grant.project_id:
@@ -427,7 +442,7 @@ def delete_grant(grant_id):
 @check_permission('grant_read')
 def get_grant_utilization(grant_id):
     """Get comprehensive grant utilization report with timeline analysis"""
-    grant = Grant.query.get_or_404(grant_id)
+    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
     
     scope = grant_scope(grant)
     monthly_data = []

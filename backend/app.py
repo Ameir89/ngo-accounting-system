@@ -46,6 +46,10 @@ from api.audit import audit_bp
 from api.periods import periods_bp
 from api.treasury import treasury_bp
 from api.attachments import attachments_bp
+from api.grant_management import grant_management_bp
+from api.project_management import project_management_bp
+from api.procurement import procurement_bp
+from api.governance import governance_bp
 
 def create_app(config_name=None, config_overrides=None):
     """Application factory pattern with enhanced security.
@@ -171,6 +175,10 @@ def create_app(config_name=None, config_overrides=None):
     app.register_blueprint(periods_bp, url_prefix=api_prefix + '/fiscal-years')
     app.register_blueprint(treasury_bp, url_prefix=api_prefix + '/treasury')
     app.register_blueprint(attachments_bp, url_prefix=api_prefix + '/attachments')
+    app.register_blueprint(grant_management_bp, url_prefix=api_prefix + '/grants')
+    app.register_blueprint(project_management_bp, url_prefix=api_prefix + '/projects')
+    app.register_blueprint(procurement_bp, url_prefix=api_prefix + '/procurement')
+    app.register_blueprint(governance_bp, url_prefix=api_prefix + '/governance')
 
     
     # Enhanced health check endpoint

@@ -9,6 +9,7 @@ from models import (
     JournalEntry, JournalEntryLine, AccountType
 )
 from utils.decorators import check_permission
+from services import scope_service
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from services.financial_calculations import FinancialCalculationService
@@ -193,6 +194,7 @@ def get_budgets():
     status = request.args.get('status')
     
     query = Budget.query
+    query = scope_service.filter_by_project_column(query, Budget.project_id)
     
     if budget_year:
         query = query.filter(Budget.budget_year == budget_year)
@@ -241,7 +243,7 @@ def create_budget():
 @budgets_bp.route('/<int:budget_id>', methods=['GET'])
 @check_permission('budget_read')
 def get_budget(budget_id):
-    budget = db.session.get(Budget, budget_id)
+    budget = scope_service.require_budget_visible(db.session.get(Budget, budget_id))
     if budget is None:
         return jsonify({'message': 'Budget not found'}), 404
     body = _serialize_budget(budget)
@@ -253,7 +255,7 @@ def get_budget(budget_id):
 @check_permission('budget_update')
 def update_budget(budget_id):
     """Edit a draft budget. budget_lines, when given, replace all lines."""
-    budget = db.session.get(Budget, budget_id)
+    budget = scope_service.require_budget_visible(db.session.get(Budget, budget_id))
     if budget is None:
         return jsonify({'message': 'Budget not found'}), 404
     if budget.status != 'draft':
@@ -280,7 +282,7 @@ def update_budget(budget_id):
 @budgets_bp.route('/<int:budget_id>', methods=['DELETE'])
 @check_permission('budget_delete')
 def delete_budget(budget_id):
-    budget = db.session.get(Budget, budget_id)
+    budget = scope_service.require_budget_visible(db.session.get(Budget, budget_id))
     if budget is None:
         return jsonify({'message': 'Budget not found'}), 404
     if budget.status != 'draft':
@@ -295,7 +297,7 @@ def delete_budget(budget_id):
 @check_permission('budget_update')
 def submit_budget(budget_id):
     """Send a draft for approval."""
-    budget = db.session.get(Budget, budget_id)
+    budget = scope_service.require_budget_visible(db.session.get(Budget, budget_id))
     if budget is None:
         return jsonify({'message': 'Budget not found'}), 404
     if budget.status != 'draft':
@@ -314,7 +316,7 @@ def submit_budget(budget_id):
 
 
 def _review(budget_id, approve):
-    budget = db.session.get(Budget, budget_id)
+    budget = scope_service.require_budget_visible(db.session.get(Budget, budget_id))
     if budget is None:
         return jsonify({'message': 'Budget not found'}), 404
     if budget.status != 'submitted':
@@ -328,6 +330,15 @@ def _review(budget_id, approve):
     if not approve and not notes:
         return jsonify({'message': 'A reason is required to reject a budget'}), 400
 
+    if approve:
+        from services import approval_service
+        from services.posting_service import PostingError
+        try:
+            approval_service.authorize('budget', budget.total_budget or 0, g.current_user, 'budgets', budget.id,
+                                       org_unit_id=approval_service.document_unit([budget.project_id]),
+                                       preparer_id=budget.created_by)
+        except PostingError as error:
+            return jsonify({'message': error.message}), error.status
     old_values = _audit_values(budget)
     if approve:
         budget.status = 'approved'
@@ -359,7 +370,7 @@ def reject_budget(budget_id):
 @check_permission('budget_read')
 def get_budget_lines(budget_id):
     """Get budget lines for a specific budget"""
-    budget = Budget.query.get_or_404(budget_id)
+    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     
     budget_lines = BudgetLine.query.filter_by(budget_id=budget_id).join(Account).all()
     
@@ -399,7 +410,7 @@ def get_budget_lines(budget_id):
 @check_permission('budget_read')
 def get_budget_variance_analysis(budget_id):
     """Get detailed variance analysis for a budget"""
-    budget = Budget.query.get_or_404(budget_id)
+    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     
     # Get all budget lines with actual vs budgeted analysis
     budget_lines = BudgetLine.query.filter_by(budget_id=budget_id).join(Account).all()
@@ -465,7 +476,7 @@ def _available_floor(line):
 def get_budget_availability(budget_id):
     """Per line: budgeted, actual, committed (open purchase orders) and available."""
     from services import budget_control
-    budget = Budget.query.get_or_404(budget_id)
+    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     lines = []
     for line in budget.lines:
         status = budget_control.availability(line)
@@ -489,7 +500,7 @@ def _serialize_revision(revision):
 @budgets_bp.route('/<int:budget_id>/revisions', methods=['GET'])
 @check_permission('budget_read')
 def list_budget_revisions(budget_id):
-    Budget.query.get_or_404(budget_id)
+    scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     revisions = BudgetRevision.query.filter_by(budget_id=budget_id).order_by(BudgetRevision.id.desc()).all()
     transfers = BudgetTransfer.query.filter_by(budget_id=budget_id).order_by(BudgetTransfer.id.desc()).all()
     return jsonify({
@@ -509,7 +520,7 @@ def propose_budget_revision(budget_id):
     Another user with budget_approve applies it.
     """
     import json
-    budget = Budget.query.get_or_404(budget_id)
+    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     if budget.status != 'approved':
         return jsonify({'message': 'Only approved budgets are revised; edit a draft directly'}), 409
     if BudgetRevision.query.filter_by(budget_id=budget.id, status='submitted').first():
@@ -607,7 +618,7 @@ def transfer_between_lines(budget_id):
     Body: {from_line_id, to_line_id, amount, reason}. The source line cannot go
     below what is already spent or committed.
     """
-    budget = Budget.query.get_or_404(budget_id)
+    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
     if budget.status != 'approved':
         return jsonify({'message': 'Transfers apply to approved budgets'}), 409
     data = request.get_json(silent=True) or {}

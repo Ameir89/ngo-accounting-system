@@ -9,6 +9,7 @@ from models import (
     SupplierInvoice, Currency, OrganizationSettings
 )
 from utils.decorators import check_permission
+from services import scope_service
 from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import project_actual, budget_actual
@@ -29,6 +30,7 @@ validator = RequestValidator()
     as_of_date={'type': str},
     format={'type': str, 'choices': ['json', 'pdf', 'excel']}
 )
+@scope_service.organization_wide
 def trial_balance():
     """Generate comprehensive trial balance report"""
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
@@ -296,6 +298,7 @@ def build_balance_sheet(as_of_date):
     as_of_date={'type': str},
     comparative={'type': bool}
 )
+@scope_service.organization_wide
 def balance_sheet():
     """Generate balance sheet (statement of financial position)"""
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
@@ -423,6 +426,7 @@ def build_income_statement(period_start, period_end):
     end_date={'type': str, 'required': True},
     comparative={'type': bool}
 )
+@scope_service.organization_wide
 def income_statement():
     """Generate income statement (statement of activities for NGO)"""
     start_date_str = request.args.get('start_date')
@@ -495,6 +499,7 @@ def income_statement():
     start_date={'type': str, 'required': True},
     end_date={'type': str, 'required': True}
 )
+@scope_service.organization_wide
 def cash_flow_statement():
     """Generate cash flow statement"""
     start_date_str = request.args.get('start_date')
@@ -638,6 +643,7 @@ def cash_flow_statement():
 
 @reports_bp.route('/grant-utilization', methods=['GET'])
 @check_permission('reports_read')
+@scope_service.organization_wide
 def grant_utilization_report():
     """Comprehensive grant utilization report"""
     # Get all active grants
@@ -705,6 +711,7 @@ def grant_utilization_report():
     end_date={'type': str},
     project_id={'type': int}
 )
+@scope_service.organization_wide
 def project_financial_summary():
     """Financial summary report by project"""
     start_date_str = request.args.get('start_date')
@@ -779,6 +786,7 @@ def project_financial_summary():
     report_type={'type': str, 'choices': ['receivables', 'payables'], 'required': True},
     as_of_date={'type': str}
 )
+@scope_service.organization_wide
 def aging_analysis():
     """Aging analysis for receivables or payables"""
     report_type = request.args.get('report_type')
@@ -897,6 +905,7 @@ def aging_analysis():
     budget_id={'type': int},
     period={'type': str, 'choices': ['monthly', 'quarterly', 'annual']}
 )
+@scope_service.organization_wide
 def budget_comparison_report():
     """Budget vs actual comparison report"""
     budget_id = request.args.get('budget_id', type=int)
