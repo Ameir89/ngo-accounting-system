@@ -5,6 +5,8 @@ FROM python:3.11-slim
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+# Prometheus metrics shared by all gunicorn workers (see backend/gunicorn.conf.py)
+ENV PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
 # Set work directory
 WORKDIR /app
@@ -38,5 +40,5 @@ HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:5000/health || exit 1
 
 # Run application
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "4", "--timeout", "120", "app:app"]
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "app:app"]
 

@@ -270,6 +270,136 @@ sync-roles`.
 - No approval rules, thresholds or units exist after the upgrade, so behaviour is unchanged until you
   configure them.
 
+## 🛡️ Security, monitoring, background jobs and performance
+
+### Browser sessions: httpOnly cookies with CSRF protection
+- Login sets the access and refresh tokens as **httpOnly** cookies (`Secure` and `SameSite=Lax`). The
+  refresh cookie is sent only to `/api/v1/auth/`. JavaScript never sees a token, so an XSS bug cannot
+  steal one. The tokens are no longer in the login response (`AUTH_TOKENS_IN_BODY=true` brings them back
+  for scripts and integrations).
+- Every POST/PUT/PATCH/DELETE authenticated by cookie must send the readable `csrf_access_token` cookie in
+  the `X-CSRF-TOKEN` header. Refresh sends `csrf_refresh_token`. The frontend does this automatically.
+- `Authorization: Bearer` still works for API clients and wins over cookies.
+- Access tokens last `JWT_ACCESS_MINUTES` (30) and refresh tokens `JWT_REFRESH_DAYS` (7). Logout clears
+  the cookies on the server, even with an expired token.
+- **Serve the app over HTTPS.** The cookies are `Secure`, so login does not work over plain HTTP unless
+  you set `JWT_COOKIE_SECURE=false` (test installs only). The frontend and API must share a host (nginx
+  serves `/` and proxies `/api`), as in `docker-compose.prod.yml`.
+- CORS now allows credentials, and therefore only explicit origins (`CORS_ORIGINS`), never `*`.
+
+### Two-factor authentication (TOTP)
+- **Setup** (Settings → Security). Scan the QR code with an authenticator app and confirm a code. 10
+  single-use recovery codes are then shown once.
+- **Login** is two steps: the password, then a 6-digit code or a recovery code (`POST /auth/login/2fa`
+  with the short-lived `mfa_token` from the first step).
+- **Storage.** Codes cannot be reused. Secrets are encrypted with `TWO_FACTOR_ENCRYPTION_KEY` (a Fernet
+  key; production refuses a malformed one). Recovery codes are stored hashed.
+- **Requirement per role.** Users → Roles → "Require 2FA" (`PUT /users/roles/<id>/two-factor`). Users of
+  that role keep signing in, but get `403 two_factor_setup_required` from every protected endpoint until
+  they set it up. The app takes them to the setup screen.
+  - **Recommended:** require 2FA for Administrator and Financial Manager.
+- **Reset.** An administrator can reset a user's 2FA (lost phone). This also ends their sessions.
+- **Key management.**
+  - **Set `TWO_FACTOR_ENCRYPTION_KEY` before anyone enables 2FA.** Without it the key is derived from
+    `SECRET_KEY`, so rotating `SECRET_KEY` would make every user set up 2FA again.
+  - Keep the key in your secret store and back it up: losing it has the same effect.
+
+### Monitoring
+- **Request IDs.** Every response carries `X-Request-ID` (nginx can pass its own). Error responses
+  contain only that id; the traceback is in the log under the same id. Internal error text is no longer
+  sent to clients.
+- **Logs.** `LOG_FORMAT=json` writes one JSON line per API request: route template, status, duration and
+  user id. Bodies, headers, tokens and query strings are never logged.
+- **Prometheus.** `GET /metrics` serves Prometheus metrics with the header
+  `Authorization: Bearer <METRICS_TOKEN>`. Without a token the endpoint is off.
+  - Metrics: request counts and latency histograms by route template, in-flight requests and
+    background task outcomes.
+  - The Docker image runs gunicorn with `gunicorn.conf.py` and `PROMETHEUS_MULTIPROC_DIR`, so all
+    workers are counted.
+- **Sentry.** Set `SENTRY_DSN` to report errors. Cookies, auth and CSRF headers, request bodies, query
+  strings and user e-mail/IP are stripped before sending.
+
+### Background jobs (Celery)
+`backend/celery_app.py` and `backend/tasks.py`. Run `celery -A celery_app.celery worker` and
+`celery -A celery_app.celery beat` from `backend/`; the compose files do this. The schedule (UTC):
+
+| Job | When | What |
+|---|---|---|
+| `monthly-depreciation` | 1st of the month, 02:00 | depreciation for the month that ended |
+| `daily-backup` | 01:30 | `pg_dump` into `BACKUP_FOLDER`, prune by `BACKUP_RETENTION_DAYS` |
+| `auth-state-cleanup` | hourly | delete expired sessions, lockouts, reset tokens and blocklist rows |
+| `grant-expiry-alerts` | 06:00 | e-mail `ORG_EMAIL` once per grant at 30 and 7 days before its end |
+
+- **Idempotent.** A retried or duplicated run does no harm.
+- **Audit logs are never deleted.**
+- **Identity.** Jobs act as `SYSTEM_TASK_USERNAME` (default: the first active administrator).
+- **Secrets.** The worker and beat need the same secrets as the API (`SECRET_KEY`, `JWT_SECRET_KEY`,
+  `TWO_FACTOR_ENCRYPTION_KEY`).
+
+### Fixed assets in the ledger (G21)
+- **Accounts.** Each asset can name its cost, accumulated depreciation and depreciation expense accounts,
+  plus a cost center and project. Without them the organization defaults are used:
+  `depreciation_expense_account_code` 5500 and `accumulated_depreciation_account_code` 1220.
+- **Monthly charge.**
+  - Straight line, or double declining balance.
+  - Never below the salvage value; the last month takes what is left.
+  - At most once per asset and month, enforced by a unique constraint.
+- **The run.** Fixed Assets → Monthly depreciation, or `POST /assets/depreciation/run {period: "YYYY-MM"}`.
+  It shows a preview first. It creates one journal entry for the month, with source `depreciation`.
+- **Posting.** With `auto_post_depreciation` off (the default) the entry is left **submitted** for
+  approval. On, it is posted at once. Either way every posting check has passed, including the closed
+  period check.
+- **Discarding.** An unposted run can be discarded (`DELETE /assets/depreciation/entries/<id>`), which
+  undoes its charges.
+
+### Performance (G30)
+- **Indexes.** Migration 0008 indexes every foreign key, plus `journal_entries(entry_date, is_posted)`,
+  status, source and reference number, `journal_entry_lines(account_id, journal_entry_id)` and the audit
+  trail.
+- **Per-row queries removed** from these endpoints:
+  - the journal list;
+  - grant utilization (all grants in 3 queries);
+  - the project summary;
+  - the budget comparison;
+  - the dashboard.
+- **Wrong dashboard figures fixed.** The monthly revenue trend joined lines with every account and
+  multiplied the amounts.
+- **Measured.** `backend/scripts/benchmark_reports.py` seeds 100,000 ledger lines on PostgreSQL and times
+  every report. Results are in [docs/performance.md](docs/performance.md): all reports are under 1 s
+  (p95).
+
+### Other changes
+- **Audit column.** `audit_logs.action` is now 50 characters. Actions such as `PASSWORD_RESET_REQUESTED`
+  did not fit in 20, which broke password resets on PostgreSQL.
+- **Validation.** Request bodies of the new endpoints and of asset create/update are checked with schemas
+  (`utils/schemas.py`): 400 with per-field errors.
+- **Error handling.** Posting, dimension and duplicate-data errors are mapped to clear 4xx answers
+  app-wide.
+
+### Dependency audit
+- **Python.** `pip-audit` on the pinned `requirements.txt` found known vulnerabilities in Flask,
+  Werkzeug, PyJWT, cryptography, gunicorn (request smuggling), Pillow, bleach, marshmallow and
+  python-dotenv. They are pinned to fixed versions now.
+- **Pillow.** One Pillow advisory (CVE-2026-137940) has no fixed release yet. Pillow is only used to
+  write QR codes and PDFs from data the server generates.
+- **Frontend.** axios is raised to 1.23 and react-router-dom to 6.30.6.
+- **Remaining react-router advisories** are fixed only in v7: an open redirect when untrusted paths are
+  passed to `<Link>` / `navigate`, plus SSR hydration issues. The app never navigates to a path from the
+  URL and does not use SSR.
+- **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
+  part of the static build that nginx serves.
+- **Repeat before each release:** `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
+
+### Upgrading to Phase 5
+1. `python database_setup.py upgrade` applies migrations 0007 and 0008.
+   - On a large database, building the indexes locks the tables briefly: run it in a quiet window.
+2. Add to the environment: `TWO_FACTOR_ENCRYPTION_KEY`, `METRICS_TOKEN`, optionally `SENTRY_DSN` and
+   `ORG_EMAIL` (see `.env.production.example`).
+3. Serve over HTTPS (see above). Everyone signs in again after the upgrade, because tokens moved to
+   cookies.
+4. Start the `celery` and `celery-beat` services.
+5. Turn on "Require 2FA" for the privileged roles once their users are ready.
+
 ## 🧪 Tests
 
 ```bash
@@ -287,6 +417,7 @@ check that every request in `frontend/src/services/api.js` matches a backend rou
 - [API Documentation](docs/api-documentation.yaml)
 - [Deployment Guide](docs/deployment-guide.md)
 - [Developer Guide](docs/developer-guide.md)
+- [Report performance](docs/performance.md)
 
 ## 🤝 Contributing
 

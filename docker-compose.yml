@@ -56,6 +56,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.backend
     environment:
+      - FLASK_ENV=development
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - DATABASE_URL=postgresql://accounting_user:development_password@postgres:5432/accounting_db
@@ -64,7 +65,7 @@ services:
     depends_on:
       - redis
       - postgres
-    command: celery -A backend.app.celery worker --loglevel=info
+    command: celery -A celery_app.celery worker -B --loglevel=info  # -B: beat inside the worker (dev only)
 
   frontend:
     build:

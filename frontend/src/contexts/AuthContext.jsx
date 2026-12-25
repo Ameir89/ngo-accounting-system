@@ -1,6 +1,12 @@
-// frontend/src/contexts/AuthContext.jsx - Complete Fix
+// frontend/src/contexts/AuthContext.jsx - signed-in user state.
+//
+// The session is a pair of httpOnly cookies managed by the server; this
+// context only keeps the user profile in memory. On load the session is
+// restored with GET /auth/me (the API layer retries a 401 once through
+// /auth/refresh). Nothing about the session is written to browser storage.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { authService, getRoleName } from '../services/auth';
+import { queryClient } from '../services/queryClient';
 
 const AuthContext = createContext();
 
@@ -12,262 +18,175 @@ export const useAuthContext = () => {
   return context;
 };
 
+const USER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isInitialized, setIsInitialized] = useState(false);
   const [error, setError] = useState(null);
-  
-  // Use refs to prevent infinite loops
-  const initializationRef = useRef(false);
-  const autoLogoutCleanupRef = useRef(null);
-  const refreshIntervalRef = useRef(null);
+  // Set when any request answers 403 two_factor_setup_required.
+  const [twoFactorForced, setTwoFactorForced] = useState(false);
 
-  // Simple auth check function without useCallback to avoid dependencies issues
-  const checkAuth = async () => {
-    if (initializationRef.current) {
-      return;
-    }
+  const initializationRef = useRef(false);
+  const userRef = useRef(null);
+  userRef.current = user;
+
+  const clearAuthState = useCallback(() => {
+    setUser(null);
+    setTwoFactorForced(false);
+    queryClient.clear();
+  }, []);
+
+  // Restore the session from the cookies on first load.
+  useEffect(() => {
+    if (initializationRef.current) return;
     initializationRef.current = true;
 
-    try {
-      setError(null);
-      
-      if (authService.isAuthenticated()) {
-        const currentUser = authService.getCurrentUser();
-        const isTokenValid = authService.isTokenValid();
-        
-        if (currentUser && isTokenValid) {
-          try {
-            const refreshedUser = await authService.refreshUserData();
-            setUser(refreshedUser || currentUser);
-          } catch (refreshError) {
-            console.warn('Failed to refresh user data, using cached user:', refreshError);
-            setUser(currentUser);
-          }
-        } else {
-          console.warn('Invalid authentication state, clearing session');
-          authService.clearSession();
-          setUser(null);
-        }
-      } else {
-        setUser(null);
-      }
-    } catch (error) {
-      console.error('Auth check failed:', error);
-      setError(error.message);
-      
-      if (error.response?.status === 401) {
-        authService.clearSession();
-      }
-      setUser(null);
-    } finally {
-      setLoading(false);
-      setIsInitialized(true);
-    }
-  };
+    authService
+      .restoreSession()
+      .then((restored) => setUser(restored))
+      .catch(() => setUser(null))
+      .finally(() => {
+        setLoading(false);
+        setIsInitialized(true);
+      });
+  }, []);
 
-  // Initialize authentication state
+  // Events from the API layer.
   useEffect(() => {
-    if (!isInitialized) {
-      checkAuth();
-    }
-  }, [isInitialized]);
+    const onLogout = () => clearAuthState();
+    const onTwoFactorRequired = () => {
+      if (userRef.current) setTwoFactorForced(true);
+    };
+    window.addEventListener('auth:logout', onLogout);
+    window.addEventListener('auth:2fa-required', onTwoFactorRequired);
+    return () => {
+      window.removeEventListener('auth:logout', onLogout);
+      window.removeEventListener('auth:2fa-required', onTwoFactorRequired);
+    };
+  }, [clearAuthState]);
 
-  // Setup monitoring after initialization
+  // Keep permissions / 2FA status current while signed in.
+  const signedIn = !!user;
   useEffect(() => {
-    if (!isInitialized || !user) return;
+    if (!signedIn) return undefined;
+    const interval = setInterval(() => {
+      authService.refreshUserData().then((fresh) => {
+        if (fresh) setUser(fresh);
+      });
+    }, USER_REFRESH_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [signedIn]);
 
-    try {
-      // Setup auto-logout with a simpler approach
-      if (authService.setupAutoLogout) {
-        autoLogoutCleanupRef.current = authService.setupAutoLogout(30);
-      }
+  // The login response carries a shorter user object than /auth/me.
+  const finishSignIn = useCallback(async (loginUser) => {
+    const fresh = await authService.refreshUserData();
+    const signedInUser = fresh || loginUser;
+    setTwoFactorForced(false);
+    setUser(signedInUser);
+    return signedInUser;
+  }, []);
 
-      // Setup periodic validation
-      refreshIntervalRef.current = setInterval(() => {
-        try {
-          if (authService.isAuthenticated() && authService.isTokenValid()) {
-            authService.refreshUserData().catch(error => {
-              console.warn('Background refresh failed:', error);
-              if (error.response?.status === 401) {
-                handleLogout('token_expired');
-              }
-            });
-          } else {
-            handleLogout('token_invalid');
-          }
-        } catch (error) {
-          console.warn('Token validation error:', error);
-        }
-      }, 5 * 60 * 1000);
-
-      return () => {
-        if (autoLogoutCleanupRef.current) {
-          try {
-            autoLogoutCleanupRef.current();
-            autoLogoutCleanupRef.current = null;
-          } catch (error) {
-            console.warn('Error during cleanup:', error);
-          }
-        }
-        
-        if (refreshIntervalRef.current) {
-          clearInterval(refreshIntervalRef.current);
-          refreshIntervalRef.current = null;
-        }
-      };
-    } catch (error) {
-      console.error('Error setting up auth monitoring:', error);
-      setError('Failed to setup authentication monitoring');
-    }
-  }, [isInitialized, user]); // Simple dependencies
-
-  // Login function
+  /**
+   * Password step. Resolves to { requires2fa: true, mfaToken, expiresIn }
+   * when a second factor is needed, otherwise to { user }.
+   */
   const login = useCallback(async (credentials) => {
+    setError(null);
     try {
-      setLoading(true);
-      setError(null);
-      
-      const { user: userData } = await authService.login(credentials);
-      setUser(userData);
-      
-      return userData;
-    } catch (error) {
-      console.error('Login failed:', error);
-      setError(error.message);
-      setUser(null);
-      throw error;
-    } finally {
-      setLoading(false);
+      const result = await authService.login(credentials);
+      if (result.requires2fa) return result;
+      const signedInUser = await finishSignIn(result.user);
+      return { requires2fa: false, user: signedInUser };
+    } catch (err) {
+      setError(err?.response?.data?.message || err.message);
+      throw err;
     }
-  }, []);
+  }, [finishSignIn]);
 
-  // Logout function
-  const handleLogout = useCallback(async (reason = 'user_initiated') => {
+  /** Code step: { mfa_token, code } or { mfa_token, recovery_code }. */
+  const loginTwoFactor = useCallback(async (data) => {
+    setError(null);
     try {
-      setLoading(true);
-      setError(null);
-      
-      // Cleanup
-      if (autoLogoutCleanupRef.current) {
-        try {
-          autoLogoutCleanupRef.current();
-          autoLogoutCleanupRef.current = null;
-        } catch (error) {
-          console.warn('Error during logout cleanup:', error);
-        }
-      }
-      
-      if (refreshIntervalRef.current) {
-        clearInterval(refreshIntervalRef.current);
-        refreshIntervalRef.current = null;
-      }
-      
-      await authService.logout(reason);
-      setUser(null);
-    } catch (error) {
-      console.error('Logout error:', error);
-      setUser(null);
-    } finally {
-      setLoading(false);
+      const result = await authService.loginTwoFactor(data);
+      const signedInUser = await finishSignIn(result.user);
+      return { user: signedInUser };
+    } catch (err) {
+      setError(err?.response?.data?.message || err.message);
+      throw err;
     }
-  }, []);
+  }, [finishSignIn]);
 
-  // Update user function
+  const handleLogout = useCallback(async () => {
+    setError(null);
+    try {
+      await authService.logout();
+    } finally {
+      clearAuthState();
+    }
+  }, [clearAuthState]);
+
+  // Local update after the user edited their own profile.
   const updateUser = useCallback((userData) => {
-    try {
-      const success = authService.updateUser(userData);
-      if (success) {
-        setUser(prevUser => ({ ...prevUser, ...userData }));
-        return true;
-      }
-      return false;
-    } catch (error) {
-      console.error('Failed to update user:', error);
-      setError('Failed to update user data');
-      return false;
-    }
+    if (!userData || typeof userData !== 'object') return false;
+    setUser((prev) => (prev ? { ...prev, ...userData } : prev));
+    return true;
   }, []);
 
-  // Permission check function
-  const hasPermission = useCallback((permission) => {
-    try {
-      return authService.hasPermission(permission, user);
-    } catch (error) {
-      console.error('Permission check error:', error);
-      return false;
-    }
-  }, [user]);
+  const refreshUserData = useCallback(async () => {
+    const fresh = await authService.refreshUserData();
+    if (fresh) setUser(fresh);
+    return fresh;
+  }, []);
 
-  // Other auth functions with simple implementations
+  // After 2FA was turned on: reload the user and leave the forced setup screen.
+  const completeTwoFactorSetup = useCallback(async () => {
+    const fresh = await authService.refreshUserData();
+    if (fresh) setUser(fresh);
+    setTwoFactorForced(false);
+    queryClient.invalidateQueries();
+    return fresh;
+  }, []);
+
+  const hasPermission = useCallback(
+    (permission) => authService.hasPermission(permission, user),
+    [user]
+  );
+
   const changePassword = useCallback(async (passwordData) => {
+    setError(null);
     try {
-      setError(null);
-      const result = await authService.changePassword(passwordData);
-      return result;
-    } catch (error) {
-      console.error('Password change failed:', error);
-      setError(error.message);
-      throw error;
+      return await authService.changePassword(passwordData);
+    } catch (err) {
+      setError(err.message);
+      throw err;
     }
   }, []);
 
   const requestPasswordReset = useCallback(async (email) => {
+    setError(null);
     try {
-      setError(null);
-      const result = await authService.requestPasswordReset(email);
-      return result;
-    } catch (error) {
-      console.error('Password reset request failed:', error);
-      setError(error.message);
-      throw error;
+      return await authService.requestPasswordReset(email);
+    } catch (err) {
+      setError(err.message);
+      throw err;
     }
   }, []);
 
   const resetPassword = useCallback(async (resetData) => {
+    setError(null);
     try {
-      setError(null);
-      const result = await authService.resetPassword(resetData);
-      return result;
-    } catch (error) {
-      console.error('Password reset failed:', error);
-      setError(error.message);
-      throw error;
+      return await authService.resetPassword(resetData);
+    } catch (err) {
+      setError(err.message);
+      throw err;
     }
   }, []);
 
-  const getSecurityEvents = useCallback((limit = 50) => {
-    try {
-      return authService.getSecurityEvents ? authService.getSecurityEvents(limit) : [];
-    } catch (error) {
-      console.error('Failed to get security events:', error);
-      return [];
-    }
-  }, []);
+  const twoFactorSetupRequired =
+    !!user && (!!user.two_factor_setup_required || twoFactorForced);
 
-  const refreshUserData = useCallback(async () => {
-    try {
-      setError(null);
-      const refreshedUser = await authService.refreshUserData();
-      if (refreshedUser) {
-        setUser(refreshedUser);
-        return refreshedUser;
-      }
-      return null;
-    } catch (error) {
-      console.error('Failed to refresh user data:', error);
-      setError(error.message);
-      
-      if (error.response?.status === 401) {
-        await handleLogout('auth_failed');
-      }
-      
-      throw error;
-    }
-  }, [handleLogout]);
-
-  // Memoize context value
   const contextValue = useMemo(() => ({
     // State
     user,
@@ -275,40 +194,41 @@ export const AuthProvider = ({ children }) => {
     isInitialized,
     error,
     isAuthenticated: !!user,
-    
+    twoFactorSetupRequired,
+
     // Auth actions
     login,
+    loginTwoFactor,
     logout: handleLogout,
     updateUser,
     refreshUserData,
-    
+    completeTwoFactorSetup,
+
     // Permission utilities
     hasPermission,
-    
+
     // Password management
     changePassword,
     requestPasswordReset,
     resetPassword,
-    
-    // Security utilities
-    getSecurityEvents,
-    
-    // Utility functions
+
     clearError: () => setError(null),
   }), [
     user,
     loading,
     isInitialized,
     error,
+    twoFactorSetupRequired,
     login,
+    loginTwoFactor,
     handleLogout,
     updateUser,
     refreshUserData,
+    completeTwoFactorSetup,
     hasPermission,
     changePassword,
     requestPasswordReset,
     resetPassword,
-    getSecurityEvents,
   ]);
 
   return (
@@ -318,36 +238,22 @@ export const AuthProvider = ({ children }) => {
   );
 };
 
-// Simple useAuth hook
+// useAuth with derived values
 export const useAuth = () => {
   const context = useAuthContext();
-  
-  // Additional derived values with useMemo to prevent recalculation
-  const isAdmin = useMemo(() => {
-    return getRoleName(context.user) === 'Administrator';
-  }, [context.user]);
+
+  const isAdmin = useMemo(() => getRoleName(context.user) === 'Administrator', [context.user]);
 
   const userDisplayName = useMemo(() => {
     const { user } = context;
     if (!user) return '';
-    
     const firstName = user.first_name || '';
     const lastName = user.last_name || '';
-    
-    if (firstName && lastName) {
-      return `${firstName} ${lastName}`;
-    } else if (firstName) {
-      return firstName;
-    } else if (lastName) {
-      return lastName;
-    } else {
-      return user.username || user.email || 'User';
-    }
-  }, [context.user]);
+    if (firstName && lastName) return `${firstName} ${lastName}`;
+    return firstName || lastName || user.username || user.email || 'User';
+  }, [context]);
 
-  const userRole = useMemo(() => {
-    return getRoleName(context.user) || 'Guest';
-  }, [context.user]);
+  const userRole = useMemo(() => getRoleName(context.user) || 'Guest', [context.user]);
 
   return useMemo(() => ({
     ...context,
@@ -360,33 +266,14 @@ export const useAuth = () => {
 // Permission-based component wrapper
 export const ProtectedComponent = ({ permission, fallback = null, children }) => {
   const { hasPermission } = useAuth();
-  
-  try {
-    if (!hasPermission(permission)) {
-      return fallback;
-    }
-    
-    return children;
-  } catch (error) {
-    console.error('ProtectedComponent error:', error);
-    return fallback;
-  }
+  return hasPermission(permission) ? children : fallback;
 };
 
 // Role-based component wrapper
 export const RoleProtectedComponent = ({ allowedRoles = [], fallback = null, children }) => {
   const { user } = useAuth();
-  
-  try {
-    if (!user || !allowedRoles.includes(getRoleName(user))) {
-      return fallback;
-    }
-    
-    return children;
-  } catch (error) {
-    console.error('RoleProtectedComponent error:', error);
-    return fallback;
-  }
+  if (!user || !allowedRoles.includes(getRoleName(user))) return fallback;
+  return children;
 };
 
 export default AuthContext;

@@ -12,7 +12,8 @@ from utils.decorators import check_permission
 from services import scope_service
 from utils.request_validator import RequestValidator
 from services.analytics_service import AdvancedAnalyticsService
-from services.actuals_service import project_actual, budget_actual
+from services.actuals_service import project_actual, budget_actual, actual_expenses_map, grant_actuals
+from sqlalchemy.orm import selectinload
 from utils.query_params import parse_bool
 from utils import account_rules
 from services.posting_service import base_currency_code
@@ -641,22 +642,34 @@ def cash_flow_statement():
 # ANALYTICAL REPORTS
 # ============================================================================
 
+def _grant_utilization(grant, total_expenses):
+    utilization_percentage = (total_expenses / grant.amount * 100) if grant.amount > 0 else 0
+    remaining_balance = grant.amount - total_expenses
+    return {
+        'grant_amount': float(grant.amount),
+        'utilized_amount': float(total_expenses),
+        'remaining_balance': float(remaining_balance),
+        'utilization_percentage': float(utilization_percentage),
+        'status': 'over_budget' if remaining_balance < 0 else 'on_track',
+    }
+
+
 @reports_bp.route('/grant-utilization', methods=['GET'])
 @check_permission('reports_read')
 @scope_service.organization_wide
 def grant_utilization_report():
     """Comprehensive grant utilization report"""
     # Get all active grants
-    grants = Grant.query.filter_by(status=GrantStatus.ACTIVE).all()
+    grants = Grant.query.options(selectinload(Grant.donor), selectinload(Grant.project)).filter_by(status=GrantStatus.ACTIVE).all()
     
     grant_utilization_data = []
     total_grants_amount = Decimal('0')
     total_utilized_amount = Decimal('0')
     
+    actuals = grant_actuals(grants)  # every grant in a fixed number of queries (G30)
     for grant in grants:
-        # Calculate utilization for each grant
-        from services.financial_calculations import FinancialCalculationService
-        utilization = FinancialCalculationService.calculate_grant_utilization(grant.id)
+        # Same figures as FinancialCalculationService.calculate_grant_utilization
+        utilization = _grant_utilization(grant, actuals[grant.id])
         
         if utilization:
             grant_data = {
@@ -731,17 +744,22 @@ def project_financial_summary():
     if project_id:
         query = query.filter_by(id=project_id)
     
-    projects = query.all()
+    projects = query.options(selectinload(Project.cost_center)).all()
+    project_ids = [p.id for p in projects]
+    
+    # One grouped query each for actuals and grant funding (no query per project)
+    actuals = actual_expenses_map(JournalEntryLine.project_id, project_ids=project_ids,
+                                  start_date=start_date, end_date=end_date) if project_ids else {}
+    grant_totals = dict(db.session.query(Grant.project_id, func.sum(Grant.amount))
+                        .filter(Grant.project_id.in_(project_ids))
+                        .group_by(Grant.project_id).all()) if project_ids else {}
     
     project_summaries = []
     
     for project in projects:
         # Actual expenditure (services/actuals_service.py)
-        total_expenses = project_actual(project, start_date, end_date)
-        
-        # Get project revenue/grants
-        project_grants = Grant.query.filter_by(project_id=project.id).all()
-        total_grant_amount = sum(grant.amount for grant in project_grants)
+        total_expenses = actuals.get(project.id, Decimal('0'))
+        total_grant_amount = grant_totals.get(project.id) or Decimal('0')
         
         # Calculate budget variance
         budget_variance = float(project.budget_amount or 0) - float(total_expenses)
@@ -920,7 +938,7 @@ def budget_comparison_report():
     
     for budget in budgets:
         # Get budget lines
-        budget_lines = BudgetLine.query.filter_by(budget_id=budget.id).all()
+        budget_lines = BudgetLine.query.options(selectinload(BudgetLine.account), selectinload(BudgetLine.cost_center)).filter_by(budget_id=budget.id).all()
         
         budget_comparison = {
             'budget': {

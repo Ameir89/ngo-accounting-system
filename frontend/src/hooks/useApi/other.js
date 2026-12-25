@@ -180,6 +180,40 @@ export const useDeleteFixedAsset = () =>
     "Fixed asset deleted successfully"
   );
 
+// ===== MONTHLY DEPRECIATION (G21) =====
+// GET /assets/depreciation/preview?period=YYYY-MM
+export const useDepreciationPreview = (period, options = {}) => {
+  return useQuery({
+    queryKey: ["fixed-assets", "depreciation-preview", period],
+    queryFn: () => apiService.fixedAssets.previewDepreciation(period),
+    select: (data) => data.data,
+    enabled: !!period,
+    staleTime: 0,
+    ...options,
+  });
+};
+
+// Run / discard report their own (translated) success messages in the page.
+const useDepreciationMutation = (mutationFn) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => {
+      [["fixed-assets"], ["dashboard"], ["journal-entries"]].forEach((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      );
+    },
+  });
+};
+
+// POST /assets/depreciation/run { period: 'YYYY-MM' }
+export const useRunDepreciation = () =>
+  useDepreciationMutation((period) => apiService.fixedAssets.runDepreciation({ period }));
+
+// DELETE /assets/depreciation/entries/<journal_entry_id> (unposted only)
+export const useDiscardDepreciationEntry = () =>
+  useDepreciationMutation((entryId) => apiService.fixedAssets.discardDepreciationEntry(entryId));
+
 // ===== LOOKUPS (used by forms) =====
 export const useDonors = (params = {}, options = {}) => {
   return useQuery({

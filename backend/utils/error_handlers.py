@@ -55,27 +55,72 @@ def setup_error_handlers(app):
     
     @app.errorhandler(500)
     def internal_error(error):
-        app.logger.error(f'Server Error: {error}')
-        return jsonify({
-            'error': 'Internal Server Error',
-            'message': 'An unexpected error occurred',
-            'status_code': 500
-        }), 500
-    
+        return _internal_error_response(app, getattr(error, 'original_exception', None) or error)
+
+    # Domain errors raised by the services map to their own status codes, so an
+    # endpoint that forgets to catch one still answers with a clear message.
+    from services.posting_service import PostingError
+    from services.dimensions import DimensionError
+    from services.two_factor_service import TwoFactorError
+    from marshmallow import ValidationError
+    from sqlalchemy.exc import IntegrityError
+    from werkzeug.exceptions import HTTPException
+
+    @app.errorhandler(PostingError)
+    def posting_error(error):
+        _rollback()
+        return jsonify({'message': error.message}), error.status
+
+    @app.errorhandler(DimensionError)
+    @app.errorhandler(TwoFactorError)
+    def domain_value_error(error):
+        _rollback()
+        return jsonify({'message': str(error)}), 400
+
+    @app.errorhandler(ValidationError)
+    def schema_error(error):
+        return jsonify({'message': 'Validation failed', 'errors': error.messages}), 400
+
+    @app.errorhandler(IntegrityError)
+    def integrity_error(error):
+        _rollback()
+        app.logger.warning('Integrity error: %s', error.orig.__class__.__name__ if error.orig else error)
+        return jsonify({'message': 'The change conflicts with existing data (duplicate or referenced record)'}), 409
+
     @app.errorhandler(Exception)
     def handle_exception(e):
-        app.logger.error(f'Unhandled Exception: {e}')
-        
-        # Don't leak error details in production
-        if app.debug:
-            return jsonify({
-                'error': 'Exception',
-                'message': str(e),
-                'status_code': 500
-            }), 500
-        else:
-            return jsonify({
-                'error': 'Internal Server Error',
-                'message': 'An unexpected error occurred',
-                'status_code': 500
-            }), 500
+        if isinstance(e, HTTPException):
+            return e  # keeps its status code (and the handlers above)
+        return _internal_error_response(app, e)
+
+
+def _rollback():
+    from models import db
+    try:
+        db.session.rollback()
+    except Exception:  # pragma: no cover - the session may already be unusable
+        pass
+
+
+def _internal_error_response(app, error):
+    """Log the full traceback; tell the client only the request id to quote."""
+    from flask import g
+    _rollback()
+    request_id = g.get('request_id')
+    app.logger.error('Unhandled exception (request %s): %s', request_id, error.__class__.__name__,
+                     exc_info=error if isinstance(error, BaseException) else None)
+    body = {'error': 'Internal Server Error', 'message': 'An unexpected error occurred',
+            'status_code': 500, 'request_id': request_id}
+    if app.debug and isinstance(error, BaseException):
+        body['detail'] = str(error)
+    return jsonify(body), 500
+
+
+def internal_error_reference(error):
+    """For endpoints that catch exceptions themselves: log it and return the
+    request id to put in the response instead of the raw error text (which can
+    contain SQL, file paths or data)."""
+    from flask import current_app, g
+    current_app.logger.error('Request %s failed: %s', g.get('request_id'), error.__class__.__name__,
+                             exc_info=error)
+    return g.get('request_id')

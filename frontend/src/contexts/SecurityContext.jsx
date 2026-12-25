@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useAuthContext } from "./AuthContext";
 
 const SecurityContext = createContext();
 
@@ -48,20 +49,18 @@ export const SecurityProvider = ({ children }) => {
     isActive: true,
   });
 
-  // Simple function to get auth state - no useCallback needed
-  const getAuthState = () => {
-    try {
-      const token = localStorage.getItem("authToken");
-      const user = localStorage.getItem("user");
-      return {
-        isAuthenticated: !!(token && user),
-        user: user ? JSON.parse(user) : null,
-      };
-    } catch (error) {
-      console.error("Error getting auth state:", error);
-      return { isAuthenticated: false, user: null };
-    }
-  };
+  // The session lives in httpOnly cookies; the signed-in user comes from
+  // AuthContext (SecurityProvider is rendered inside AuthProvider).
+  const { user, logout } = useAuthContext();
+  const isAuthenticated = !!user;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
+  const logoutForInactivity = useCallback(
+    () => logoutRef.current("inactivity_timeout"),
+    []
+  );
 
   // FIXED: Define handleActivity as a stable function that doesn't change
   const handleActivity = useRef(() => {
@@ -98,21 +97,20 @@ export const SecurityProvider = ({ children }) => {
     sessionTimeoutRef.current = setTimeout(() => {
       isActiveRef.current = false;
       setSessionInfo((prev) => ({ ...prev, isActive: false }));
-      // Force logout
-      localStorage.removeItem("authToken");
-      localStorage.removeItem("user");
-      window.location.reload();
+      // Inactivity: end the session on the server (clears the cookies)
+      logoutRef.current("inactivity_timeout");
     }, currentTimeout);
   }).current;
 
   // Session timeout monitoring with fixed dependencies
   useEffect(() => {
-    const { isAuthenticated } = getAuthState();
-
     if (!isAuthenticated) {
       // Clear any existing timeouts
       if (sessionTimeoutRef.current) clearTimeout(sessionTimeoutRef.current);
       if (warningTimeoutRef.current) clearTimeout(warningTimeoutRef.current);
+      setSessionInfo((prev) =>
+        prev.warningShown ? { ...prev, warningShown: false } : prev
+      );
       return;
     }
 
@@ -132,6 +130,7 @@ export const SecurityProvider = ({ children }) => {
     });
 
     // Initialize timer
+    isActiveRef.current = true;
     handleActivity();
 
     return () => {
@@ -142,7 +141,7 @@ export const SecurityProvider = ({ children }) => {
         document.removeEventListener(event, handleActivity, true);
       });
     };
-  }, []); // Empty dependency array - handleActivity is stable
+  }, [isAuthenticated, handleActivity]);
 
   // Password strength validation
   const validatePassword = useCallback(
@@ -250,12 +249,8 @@ export const SecurityProvider = ({ children }) => {
       return response;
     } catch (error) {
       // Handle security-related errors
-      if (error.response?.status === 401) {
-        // Unauthorized - force logout
-        localStorage.removeItem("authToken");
-        localStorage.removeItem("user");
-        window.location.href = "/login";
-      }
+      // A 401 that survives the refresh attempt in services/api.js already
+      // ended the session (auth:logout); nothing to clear here.
       throw error;
     }
   }, []);
@@ -263,8 +258,7 @@ export const SecurityProvider = ({ children }) => {
   // Audit logging
   const logSecurityEvent = useCallback(
     (eventType, details = {}) => {
-      // Get user from localStorage instead of using useAuth
-      const { user } = getAuthState();
+      const user = userRef.current;
 
       const securityEvent = {
         timestamp: new Date().toISOString(),
@@ -360,22 +354,26 @@ export const SecurityProvider = ({ children }) => {
       {children}
 
       {/* Session Warning Modal */}
-      {sessionInfo.warningShown && (
-        <SessionWarningModal onExtend={extendSession} />
+      {isAuthenticated && sessionInfo.warningShown && (
+        <SessionWarningModal
+          onExtend={extendSession}
+          onLogout={logoutForInactivity}
+        />
       )}
     </SecurityContext.Provider>
   );
 };
 
 // Session Warning Modal Component
-const SessionWarningModal = ({ onExtend }) => {
+const SessionWarningModal = ({ onExtend, onLogout }) => {
   const [countdown, setCountdown] = useState(300); // 5 minutes
 
   useEffect(() => {
     const interval = setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
-          window.location.reload(); // Force logout
+          clearInterval(interval);
+          onLogout();
           return 0;
         }
         return prev - 1;
@@ -383,7 +381,7 @@ const SessionWarningModal = ({ onExtend }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [onLogout]);
 
   const formatTime = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -406,7 +404,7 @@ const SessionWarningModal = ({ onExtend }) => {
             Extend Session
           </button>
           <button
-            onClick={() => window.location.reload()}
+            onClick={onLogout}
             className="btn-secondary flex-1"
           >
             Logout Now

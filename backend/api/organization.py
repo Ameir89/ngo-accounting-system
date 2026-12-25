@@ -6,6 +6,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from models import db, OrganizationSettings, Currency, JournalEntry, Account, AccountType
 from utils.decorators import check_permission
+from utils.error_handlers import internal_error_reference
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 import os
@@ -35,6 +36,9 @@ POLICY_ACCOUNT_FIELDS = {
     'release_restricted_account_code': (AccountType.REVENUE,),
     'release_unrestricted_account_code': (AccountType.REVENUE,),
     'donor_refund_account_code': (AccountType.LIABILITY,),
+    # Fixed assets (G21)
+    'depreciation_expense_account_code': (AccountType.EXPENSE,),
+    'accumulated_depreciation_account_code': (AccountType.ASSET,),
 }
 ATTACHMENT_TYPES = ('journal_entry', 'supplier_invoice', 'voucher', 'advance', 'purchase_order')
 
@@ -55,6 +59,7 @@ def _policies(settings):
         'invoice_po_required_threshold': (float(settings.invoice_po_required_threshold)
                                           if settings.invoice_po_required_threshold is not None else None),
         'match_tolerance_pct': float(settings.match_tolerance_pct or 0),
+        'auto_post_depreciation': bool(settings.auto_post_depreciation),
     }
 
 
@@ -71,6 +76,8 @@ def _apply_policies(settings, data):
         settings.journal_approval_threshold = threshold
     if 'enforce_segregation_of_duties' in data:
         settings.enforce_segregation_of_duties = parse_bool(data['enforce_segregation_of_duties'])
+    if 'auto_post_depreciation' in data:
+        settings.auto_post_depreciation = parse_bool(data['auto_post_depreciation'])
     if 'budget_control_mode' in data:
         if data['budget_control_mode'] not in ('off', 'warn', 'block'):
             return "budget_control_mode must be 'off', 'warn' or 'block'"
@@ -357,7 +364,7 @@ def update_organization_settings():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update organization settings',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @organization_bp.route('/settings/logo', methods=['POST'])
@@ -438,7 +445,7 @@ def upload_organization_logo():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to upload logo',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @organization_bp.route('/settings/logo', methods=['DELETE'])
@@ -478,7 +485,7 @@ def delete_organization_logo():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to delete logo',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @organization_bp.route('/fiscal-year', methods=['GET'])

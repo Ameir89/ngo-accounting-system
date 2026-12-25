@@ -9,6 +9,7 @@ from models import (
     JournalEntryLine, JournalEntry, Account, AccountType
 )
 from utils.decorators import check_permission
+from utils.error_handlers import internal_error_reference
 from services import scope_service
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
@@ -234,7 +235,7 @@ def create_grant():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to create grant',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @grants_bp.route('/<int:grant_id>', methods=['GET'])
@@ -391,7 +392,7 @@ def update_grant(grant_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update grant',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @grants_bp.route('/<int:grant_id>', methods=['DELETE'])
@@ -435,7 +436,7 @@ def delete_grant(grant_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to delete grant',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @grants_bp.route('/<int:grant_id>/utilization', methods=['GET'])

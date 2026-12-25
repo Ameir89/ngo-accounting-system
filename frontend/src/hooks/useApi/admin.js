@@ -123,6 +123,28 @@ export const useUpdateRole = () => {
   });
 };
 
+// PUT /users/roles/:id/two-factor { required } ->
+// { id, name, require_two_factor, users_without_two_factor }
+export const useSetRoleTwoFactor = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, required }) =>
+      apiService.users.setRoleTwoFactor(id, { required }),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
+  });
+};
+
+// POST /users/:id/two-factor/reset -> { message, user_id }
+export const useResetUserTwoFactor = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id) => apiService.users.resetTwoFactor(id),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
+  });
+};
+
 // ===== AUDIT LOG =====
 // GET /audit/logs -> { audit_logs, pagination, filters_applied }
 export const useAuditLogs = (params = {}, options = {}) =>

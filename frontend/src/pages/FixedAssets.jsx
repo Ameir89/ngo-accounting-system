@@ -1,5 +1,6 @@
 // frontend/src/pages/FixedAssets.jsx
 import {
+  CalendarClock,
   Edit,
   Eye,
   Filter,
@@ -11,7 +12,8 @@ import {
   TrendingDown,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import DepreciationRun from "../components/FixedAssets/DepreciationRun";
 import Modal from "../components/UI/Modal";
 import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -22,7 +24,10 @@ import {
   useFixedAssets,
   useFixedAssetsSummary,
   useUpdateFixedAsset,
+  useCostCenters,
 } from "../hooks/useApi/other";
+import { useAccounts } from "../hooks/useApi/accounts";
+import { useProjects } from "../hooks/useApi/projects";
 import LoadingSpinner from "../components/UI/LoadingSpinner";
 
 const PER_PAGE = 20;
@@ -48,12 +53,14 @@ const FixedAssets = () => {
   const [showDetails, setShowDetails] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingAsset, setEditingAsset] = useState(null);
+  const [showDepreciationRun, setShowDepreciationRun] = useState(false);
 
   const { t, formatCurrency, formatDate } = useLanguage();
   const { hasPermission } = useAuth();
   const canCreate = hasPermission("asset_create");
   const canUpdate = hasPermission("asset_update");
   const canDelete = hasPermission("asset_delete");
+  const canRead = hasPermission("asset_read");
 
   const params = { page: currentPage, per_page: PER_PAGE };
   if (searchTerm) params.search = searchTerm;
@@ -91,6 +98,8 @@ const FixedAssets = () => {
     setEditingAsset(null);
   };
 
+  // Returns field errors ({field: message}) from a 400 'Validation failed'
+  // response so the form can show them inline.
   const handleSubmitAsset = async (payload) => {
     try {
       if (editingAsset) {
@@ -102,8 +111,19 @@ const FixedAssets = () => {
         await createAssetMutation.mutateAsync(payload);
       }
       closeForm();
+      return null;
     } catch (err) {
       // The API layer already shows the error toast
+      const fieldErrors = err?.response?.data?.errors;
+      if (fieldErrors && typeof fieldErrors === "object") {
+        return Object.fromEntries(
+          Object.entries(fieldErrors).map(([field, messages]) => [
+            field,
+            Array.isArray(messages) ? messages.join(" ") : String(messages),
+          ])
+        );
+      }
+      return null;
     }
   };
 
@@ -160,12 +180,20 @@ const FixedAssets = () => {
             Manage your organization's fixed assets and depreciation
           </p>
         </div>
-        {canCreate && (
-          <div className="mt-4 flex space-x-3 md:mt-0 md:ml-4">
-            <button onClick={openCreateForm} className="btn-primary">
-              <Plus className="h-4 w-4 mr-2" />
-              Add Asset
-            </button>
+        {(canCreate || canRead) && (
+          <div className="mt-4 flex gap-3 md:mt-0 md:ms-4">
+            {canRead && (
+              <button onClick={() => setShowDepreciationRun(true)} className="btn-secondary">
+                <CalendarClock className="h-4 w-4 me-2" />
+                {t("Monthly depreciation")}
+              </button>
+            )}
+            {canCreate && (
+              <button onClick={openCreateForm} className="btn-primary">
+                <Plus className="h-4 w-4 mr-2" />
+                Add Asset
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -436,6 +464,18 @@ const FixedAssets = () => {
         )}
       </Modal>
 
+      {/* Monthly depreciation (preview / run / discard) */}
+      <Modal
+        isOpen={showDepreciationRun}
+        onClose={() => setShowDepreciationRun(false)}
+        title={t("Monthly depreciation")}
+        size="xl"
+      >
+        {showDepreciationRun && (
+          <DepreciationRun onClose={() => setShowDepreciationRun(false)} />
+        )}
+      </Modal>
+
       {/* Asset Form Modal */}
       <Modal
         isOpen={showForm}
@@ -479,12 +519,54 @@ const SummaryCard = ({ color, label, value, icon: Icon = Monitor }) => (
   </div>
 );
 
+// Optional ledger links (G21). Empty = null: the accumulated depreciation and
+// expense accounts then fall back to the organization defaults (Settings).
+const LEDGER_FIELDS = [
+  "asset_account_id",
+  "accumulated_depreciation_account_id",
+  "depreciation_expense_account_id",
+  "cost_center_id",
+  "project_id",
+];
+
+const accountLabel = (account) => `${account.code} - ${account.name}`;
+
+// Postable, active accounts of one type for the ledger selects.
+const useLedgerOptions = () => {
+  const { hasPermission } = useAuth();
+  const { data: accountsData } = useAccounts({ per_page: 1000 });
+  const { data: costCentersData } = useCostCenters(
+    { per_page: 100 },
+    { enabled: hasPermission("cost_center_read") }
+  );
+  const { data: projectsData } = useProjects(
+    { per_page: 100 },
+    { enabled: hasPermission("project_read") }
+  );
+  return useMemo(() => {
+    const accounts = (accountsData?.accounts || []).filter(
+      (a) => a.is_active !== false && a.is_postable !== false && !a.is_header
+    );
+    const ofType = (type) =>
+      accounts.filter((a) => String(a.account_type).toLowerCase() === type);
+    return {
+      assetAccounts: ofType("asset"),
+      expenseAccounts: ofType("expense"),
+      costCenters: (costCentersData?.cost_centers || []).filter((c) => c.is_active !== false),
+      projects: (projectsData?.projects || []).filter((p) => p.is_active !== false),
+    };
+  }, [accountsData, costCentersData, projectsData]);
+};
+
 // Asset create/edit form. POST /assets requires name, purchase_date,
 // purchase_cost, useful_life_years. PUT /assets/<id> accepts name, name_ar,
-// description, useful_life_years, salvage_value and is_active only, so the
-// purchase fields and depreciation method are read-only when editing.
+// description, useful_life_years, salvage_value, is_active and the ledger
+// links, so the purchase fields and depreciation method are read-only when
+// editing.
 const AssetForm = ({ asset, onSubmit, onCancel, loading }) => {
+  const { t } = useLanguage();
   const isEdit = !!asset;
+  const options = useLedgerOptions();
   const [values, setValues] = useState(() => ({
     name: asset?.name || "",
     name_ar: asset?.name_ar || "",
@@ -495,6 +577,9 @@ const AssetForm = ({ asset, onSubmit, onCancel, loading }) => {
     depreciation_method: asset?.depreciation_method || "straight_line",
     salvage_value: asset?.salvage_value ?? 0,
     is_active: asset ? !!asset.is_active : true,
+    ...Object.fromEntries(
+      LEDGER_FIELDS.map((field) => [field, asset?.[field] ? String(asset[field]) : ""])
+    ),
   }));
   const [errors, setErrors] = useState({});
 
@@ -522,7 +607,7 @@ const AssetForm = ({ asset, onSubmit, onCancel, loading }) => {
     return Object.keys(next).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
@@ -532,19 +617,47 @@ const AssetForm = ({ asset, onSubmit, onCancel, loading }) => {
       description: values.description.trim() || null,
       useful_life_years: parseInt(values.useful_life_years, 10),
       salvage_value: parseFloat(values.salvage_value || 0),
+      // On edit only the links the user changed are sent, so a link to an
+      // account that is no longer listed (inactive, header) is kept as it is.
+      ...Object.fromEntries(
+        LEDGER_FIELDS.filter(
+          (field) => !isEdit || values[field] !== (asset?.[field] ? String(asset[field]) : "")
+        ).map((field) => [field, values[field] ? Number(values[field]) : null])
+      ),
     };
 
-    if (isEdit) {
-      onSubmit({ ...common, is_active: values.is_active });
-    } else {
-      onSubmit({
-        ...common,
-        purchase_date: values.purchase_date,
-        purchase_cost: parseFloat(values.purchase_cost),
-        depreciation_method: values.depreciation_method,
-      });
-    }
+    const serverErrors = isEdit
+      ? await onSubmit({ ...common, is_active: values.is_active })
+      : await onSubmit({
+          ...common,
+          purchase_date: values.purchase_date,
+          purchase_cost: parseFloat(values.purchase_cost),
+          depreciation_method: values.depreciation_method,
+        });
+    if (serverErrors) setErrors(serverErrors);
   };
+
+  const ledgerSelect = (field, label, items, renderLabel, emptyLabel, hint) => (
+    <div>
+      <label className={labelClass}>{label}</label>
+      <select
+        className={`form-select ${errors[field] ? "border-red-500" : ""}`}
+        value={values[field]}
+        onChange={(e) => setField(field, e.target.value)}
+      >
+        <option value="">{emptyLabel}</option>
+        {items.map((item) => (
+          <option key={item.id} value={String(item.id)}>
+            {renderLabel(item)}
+          </option>
+        ))}
+      </select>
+      {hint && !errors[field] && (
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      )}
+      {fieldError(field)}
+    </div>
+  );
 
   const fieldError = (name) =>
     errors[name] ? <p className="mt-1 text-sm text-red-600">{errors[name]}</p> : null;
@@ -673,6 +786,54 @@ const AssetForm = ({ asset, onSubmit, onCancel, loading }) => {
           changed after an asset is created.
         </p>
       )}
+
+      <div>
+        <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-1">
+          {t("Ledger accounts")}
+        </h4>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+          {t("Optional. Monthly depreciation debits the expense account and credits the accumulated depreciation account; empty uses the organization defaults from Settings.")}
+        </p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {ledgerSelect(
+            "asset_account_id",
+            t("Asset account"),
+            options.assetAccounts,
+            accountLabel,
+            t("None")
+          )}
+          {ledgerSelect(
+            "accumulated_depreciation_account_id",
+            t("Accumulated depreciation account"),
+            options.assetAccounts,
+            accountLabel,
+            t("Organization default"),
+            t("An asset (contra) account, usually 1220.")
+          )}
+          {ledgerSelect(
+            "depreciation_expense_account_id",
+            t("Depreciation expense account"),
+            options.expenseAccounts,
+            accountLabel,
+            t("Organization default"),
+            t("An expense account, usually 5500.")
+          )}
+          {ledgerSelect(
+            "cost_center_id",
+            t("Cost center"),
+            options.costCenters,
+            (c) => (c.code ? `${c.code} - ${c.name}` : c.name),
+            t("None")
+          )}
+          {ledgerSelect(
+            "project_id",
+            t("Project"),
+            options.projects,
+            (p) => (p.code ? `${p.code} - ${p.name}` : p.name),
+            t("None")
+          )}
+        </div>
+      </div>
 
       <div>
         <label className={labelClass}>Description</label>

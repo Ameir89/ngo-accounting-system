@@ -6,6 +6,8 @@ from sqlalchemy import or_, func, and_
 from datetime import datetime, date, timedelta
 from models import db, User, Role, AuditLog
 from utils.decorators import check_permission
+from utils.error_handlers import internal_error_reference
+from utils.schemas import use_schema, RoleTwoFactorSchema
 from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from utils.validators import validate_email, validate_password
@@ -103,7 +105,8 @@ def get_users():
                 'created_at': user.created_at.isoformat(),
                 'last_login': user.last_login.isoformat() if user.last_login else None,
                 'org_unit_id': user.org_unit_id,
-                'data_scope': user.data_scope or 'all'
+                'data_scope': user.data_scope or 'all',
+                'two_factor_enabled': bool(user.two_factor_enabled)
             },
             'statistics': {
                 'login_count_30d': login_count,
@@ -236,7 +239,7 @@ def create_user():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to create user',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @users_bp.route('/<int:user_id>', methods=['GET'])
@@ -307,7 +310,8 @@ def get_user(user_id):
                 'created_at': user.created_at.isoformat(),
                 'last_login': user.last_login.isoformat() if user.last_login else None,
                 'org_unit_id': user.org_unit_id,
-                'data_scope': user.data_scope or 'all'
+                'data_scope': user.data_scope or 'all',
+                'two_factor_enabled': bool(user.two_factor_enabled)
             }
         },
         'activity': {
@@ -431,7 +435,7 @@ def update_user(user_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update user',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @users_bp.route('/<int:user_id>/change-password', methods=['POST'])
@@ -495,7 +499,7 @@ def change_user_password(user_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to change password',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @users_bp.route('/<int:user_id>/reset-password', methods=['POST'])
@@ -528,7 +532,7 @@ def reset_user_password(user_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to reset password',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @users_bp.route('/<int:user_id>/activity', methods=['GET'])
@@ -746,6 +750,7 @@ def get_roles():
             'permission_count': len(role_permissions),
             'user_count': user_count,
             'is_admin_role': '*' in role_permissions,
+            'require_two_factor': bool(role.require_two_factor),
             'created_at': role.created_at.isoformat()
         })
     
@@ -777,7 +782,8 @@ def create_role():
         role = Role(
             name=data['name'],
             description=data.get('description', ''),
-            permissions=json.dumps(permissions)
+            permissions=json.dumps(permissions),
+            require_two_factor=bool(data.get('require_two_factor', False))
         )
         
         db.session.add(role)
@@ -800,7 +806,7 @@ def create_role():
         db.session.rollback()
         return jsonify({
             'message': 'Failed to create role',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
 
 @users_bp.route('/roles/<int:role_id>', methods=['PUT'])
@@ -865,8 +871,52 @@ def update_role(role_id):
         db.session.rollback()
         return jsonify({
             'message': 'Failed to update role',
-            'error': str(e)
+            'request_id': internal_error_reference(e)
         }), 500
+
+@users_bp.route('/roles/<int:role_id>/two-factor', methods=['PUT'])
+@check_permission('user_admin')
+@use_schema(RoleTwoFactorSchema)
+def set_role_two_factor(role_id):
+    """Require (or stop requiring) 2FA for a role. Works for Administrator too.
+
+    Users of the role who have not turned 2FA on keep signing in, but every
+    permission-protected endpoint answers 403 two_factor_setup_required until
+    they do.
+    """
+    role = db.session.get(Role, role_id)
+    if role is None:
+        return jsonify({'message': 'Role not found'}), 404
+    data = request.validated_data
+    old = bool(role.require_two_factor)
+    role.require_two_factor = data['required']
+    log_audit_trail('roles', role.id, 'UPDATE', old_values={'require_two_factor': old},
+                    new_values={'require_two_factor': role.require_two_factor})
+    db.session.commit()
+    pending = User.query.filter_by(role_id=role.id, is_active=True, two_factor_enabled=False).count()
+    return jsonify({'id': role.id, 'name': role.name, 'require_two_factor': role.require_two_factor,
+                    'users_without_two_factor': pending if role.require_two_factor else 0})
+
+
+@users_bp.route('/<int:user_id>/two-factor/reset', methods=['POST'])
+@check_permission('user_admin')
+def reset_user_two_factor(user_id):
+    """Turn 2FA off for a user who lost their device, and end their sessions."""
+    from services import two_factor_service
+    user = db.session.get(User, user_id)
+    if user is None:
+        return jsonify({'message': 'User not found'}), 404
+    was_enabled = bool(user.two_factor_enabled)
+    two_factor_service.disable(user)
+    revoke_user_sessions(user.id)
+    revoke_all_user_tokens(user.id, commit=False)
+    log_audit_trail('users', user.id, 'TWO_FACTOR_RESET',
+                    old_values={'two_factor_enabled': was_enabled},
+                    new_values={'two_factor_enabled': False, 'reset_by': g.current_user.id})
+    db.session.commit()
+    return jsonify({'message': 'Two-factor authentication reset; the user must set it up again',
+                    'user_id': user.id})
+
 
 @users_bp.route('/analytics', methods=['GET'])
 @check_permission('user_read')

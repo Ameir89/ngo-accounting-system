@@ -15,8 +15,54 @@ class Config:
     
     # JWT Configuration
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY')
-    JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=8)
-    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=30)
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=int(os.environ.get('JWT_ACCESS_MINUTES', '30')))
+    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=int(os.environ.get('JWT_REFRESH_DAYS', '7')))
+
+    # Browser sessions use httpOnly cookies, so JavaScript (and any XSS) never
+    # sees a token. Requests authenticated by cookie must echo the readable
+    # csrf_access_token / csrf_refresh_token cookie in the X-CSRF-TOKEN header
+    # (double-submit). A Bearer header is still accepted for API clients and is
+    # checked first: the browser never adds it on its own, so it needs no CSRF
+    # check, and an explicit header is never overridden by a stale cookie.
+    JWT_TOKEN_LOCATION = ['headers', 'cookies']
+    JWT_COOKIE_SECURE = os.environ.get('JWT_COOKIE_SECURE', 'true').lower() == 'true'
+    JWT_COOKIE_SAMESITE = os.environ.get('JWT_COOKIE_SAMESITE', 'Lax')
+    JWT_COOKIE_CSRF_PROTECT = True
+    JWT_CSRF_IN_COOKIES = True
+    JWT_CSRF_CHECK_FORM = False
+    JWT_SESSION_COOKIE = False  # cookies last as long as their token
+    JWT_ACCESS_COOKIE_PATH = '/api/'
+    JWT_REFRESH_COOKIE_PATH = '/api/v1/auth/'
+    JWT_ACCESS_CSRF_COOKIE_PATH = '/'
+    JWT_REFRESH_CSRF_COOKIE_PATH = '/'
+    # Also return tokens in the JSON body (scripts, integrations). Off by
+    # default: a token the page can read is a token an XSS can steal.
+    AUTH_TOKENS_IN_BODY = os.environ.get('AUTH_TOKENS_IN_BODY', 'false').lower() == 'true'
+
+    # Two-factor authentication. TOTP secrets are encrypted at rest with
+    # TWO_FACTOR_ENCRYPTION_KEY (a Fernet key), or a key derived from
+    # SECRET_KEY when it is not set: rotating SECRET_KEY then requires users
+    # to set up 2FA again, so set a dedicated key in production.
+    TWO_FACTOR_ENCRYPTION_KEY = os.environ.get('TWO_FACTOR_ENCRYPTION_KEY')
+    TWO_FACTOR_ISSUER = os.environ.get('TWO_FACTOR_ISSUER', 'NGO Accounting')
+    MFA_TOKEN_MAX_AGE = 300  # seconds between the password step and the code step
+
+    # Monitoring
+    SENTRY_DSN = os.environ.get('SENTRY_DSN')
+    SENTRY_ENVIRONMENT = os.environ.get('SENTRY_ENVIRONMENT')
+    SENTRY_TRACES_SAMPLE_RATE = float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '0'))
+    # /metrics (Prometheus) needs "Authorization: Bearer <METRICS_TOKEN>";
+    # without a token configured the endpoint is disabled.
+    METRICS_TOKEN = os.environ.get('METRICS_TOKEN')
+    LOG_FORMAT = os.environ.get('LOG_FORMAT', 'text')  # 'json' for log shippers
+
+    # Background jobs (Celery). Without a broker, tasks run inline.
+    CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL') or os.environ.get('REDIS_URL')
+    CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND')
+    CELERY_TASK_ALWAYS_EAGER = os.environ.get('CELERY_TASK_ALWAYS_EAGER', 'false').lower() == 'true'
+    # Scheduled jobs act as this user (default: the first active administrator)
+    SYSTEM_TASK_USERNAME = os.environ.get('SYSTEM_TASK_USERNAME')
+    ORG_EMAIL = os.environ.get('ORG_EMAIL')  # where grant expiry alerts are sent
     
     # CORS Configuration
     CORS_ORIGINS = [
@@ -74,6 +120,8 @@ def _is_weak_secret(value):
 class DevelopmentConfig(Config):
     """Development configuration"""
     DEBUG = True
+    # The dev server runs over plain HTTP
+    JWT_COOKIE_SECURE = os.environ.get('JWT_COOKIE_SECURE', 'false').lower() == 'true'
 
     @classmethod
     def init_app(cls, app):
@@ -102,6 +150,18 @@ class ProductionConfig(Config):
                 + ". Generate them with: python -c \"import secrets; print(secrets.token_urlsafe(64))\""
             )
 
+        # A malformed 2FA key would break every 2FA login: refuse to start instead
+        key = app.config.get('TWO_FACTOR_ENCRYPTION_KEY')
+        if key:
+            try:
+                from cryptography.fernet import Fernet
+                Fernet(key.encode() if isinstance(key, str) else key)
+            except (ValueError, TypeError):
+                raise RuntimeError(
+                    "Refusing to start in production: TWO_FACTOR_ENCRYPTION_KEY is not a valid Fernet key. "
+                    "Generate one with: python -c \"from cryptography.fernet import Fernet; "
+                    "print(Fernet.generate_key().decode())\"")
+
         # Log to syslog in production
         import logging
         from logging.handlers import SysLogHandler
@@ -117,6 +177,12 @@ class TestingConfig(Config):
     SECRET_KEY = 'testing-secret-key-not-for-production-use-0123456789'
     JWT_SECRET_KEY = 'testing-jwt-secret-key-not-for-production-use-0123456789'
     RATELIMIT_STORAGE_URI = 'memory://'
+    JWT_COOKIE_SECURE = False
+    # Existing API tests authenticate with Bearer tokens from the login body
+    AUTH_TOKENS_IN_BODY = True
+    CELERY_TASK_ALWAYS_EAGER = True
+    CELERY_BROKER_URL = None
+    METRICS_TOKEN = 'testing-metrics-token'
 
 config = {
     'development': DevelopmentConfig,
