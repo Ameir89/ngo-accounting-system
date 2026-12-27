@@ -16,13 +16,13 @@ entry tagged with it is waiting for review and no purchase document or
 advance for it is still open. A closed project takes no postings
 (grant_service.check_entry).
 """
-from datetime import date, datetime
+from datetime import date
+from utils.clock import utcnow
 from decimal import Decimal
 
-from sqlalchemy import func
 
-from models import (db, Account, Grant, Indicator, JournalEntryLine, ProjectActivity, ProjectMilestone,
-                    PurchaseOrder, StaffAdvance)
+from models import (Account, Grant, Indicator, JournalEntryLine, ProjectActivity, ProjectMilestone, PurchaseOrder,
+                    StaffAdvance)
 from services import grant_service
 from services import posting_service as posting
 from services.actuals_service import actual_expenses_by, actual_expenses_map, grant_actual, project_actual
@@ -214,7 +214,7 @@ def close(project, user, notes=None):
     old = project.status
     project.status = 'closed'
     project.is_active = False
-    project.closed_at = datetime.utcnow()
+    project.closed_at = utcnow()
     project.closed_by = user.id
     project.closure_notes = notes
     for activity in ProjectActivity.query.filter_by(project_id=project.id).all():

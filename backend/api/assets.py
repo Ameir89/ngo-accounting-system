@@ -1,10 +1,9 @@
 # Fixed assets API
 # backend/api/assets.py - Fixed Assets Management API
 from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
+from utils.clock import utcnow
 from sqlalchemy import or_, func
-from datetime import datetime, date
-from decimal import Decimal
+from datetime import date
 from models import db, FixedAsset, DepreciationEntry, AssetDepreciationMethod, CostCenter, Project, JournalEntry
 from services import depreciation_service as depreciation
 from services.posting_service import PostingError
@@ -173,7 +172,7 @@ def create_asset():
 @use_schema(AssetUpdateSchema)
 def update_asset(asset_id):
     """Update an existing asset"""
-    asset = FixedAsset.query.get_or_404(asset_id)
+    asset = db.get_or_404(FixedAsset, asset_id)
     
     old_values = {
         'name': asset.name,
@@ -228,7 +227,7 @@ def update_asset(asset_id):
 @check_permission('asset_delete')
 def delete_asset(asset_id):
     """Delete an asset (soft delete)"""
-    asset = FixedAsset.query.get_or_404(asset_id)
+    asset = db.get_or_404(FixedAsset, asset_id)
     
     # Check if asset has depreciation entries
     if asset.depreciation_entries:
@@ -252,7 +251,7 @@ def delete_asset(asset_id):
 @check_permission('asset_read')
 def get_asset_depreciation(asset_id):
     """Get depreciation history for an asset"""
-    asset = FixedAsset.query.get_or_404(asset_id)
+    asset = db.get_or_404(FixedAsset, asset_id)
     
     depreciation_entries = DepreciationEntry.query.filter_by(
         asset_id=asset_id
@@ -286,7 +285,7 @@ def get_asset_depreciation(asset_id):
 @check_permission('asset_read')
 def calculate_depreciation(asset_id):
     """Calculate depreciation for an asset"""
-    asset = FixedAsset.query.get_or_404(asset_id)
+    asset = db.get_or_404(FixedAsset, asset_id)
     data = request.get_json()
     
     periods = data.get('periods', 12)  # Default to 12 months
@@ -313,7 +312,7 @@ def calculate_depreciation(asset_id):
         'periods_calculated': periods,
         'total_depreciation_for_period': float(monthly_depreciation),
         'remaining_depreciable_amount': float(remaining_depreciable),
-        'calculated_at': datetime.utcnow().isoformat()
+        'calculated_at': utcnow().isoformat()
     })
 
 @assets_bp.route('/summary', methods=['GET'])
@@ -360,7 +359,7 @@ def get_assets_summary():
         'depreciation_rate': (float(total_accumulated_depreciation) / float(total_cost) * 100) if total_cost > 0 else 0,
         'assets_by_method': {method.value: count for method, count in method_counts},
         'assets_by_age': age_ranges,
-        'generated_at': datetime.utcnow().isoformat()
+        'generated_at': utcnow().isoformat()
     })
 
 

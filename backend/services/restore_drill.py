@@ -17,6 +17,7 @@ The drill database must not be the application database: run_drill() compares
 host, port and database name and refuses when they match.
 """
 import os
+from utils.clock import utcnow
 import shutil
 import tempfile
 from datetime import datetime
@@ -52,13 +53,13 @@ def run_drill(target_url, source_url=None, folder=None, upload_folder=None, make
     if source_url and _same_database(source_url, target_url):
         raise RestoreError('The drill database is the application database; use a separate database')
     folder = folder or backup_folder()
-    started_at = datetime.utcnow()
+    started_at = utcnow()
 
     backup_seconds = None
     if make_new_backup:
-        t0 = datetime.utcnow()
+        t0 = utcnow()
         create_backup(source_url, folder=folder, upload_folder=upload_folder)
-        backup_seconds = round((datetime.utcnow() - t0).total_seconds(), 2)
+        backup_seconds = round((utcnow() - t0).total_seconds(), 2)
 
     latest = next((b for b in list_backups(folder) if b['manifest']), None)
     if latest is None:

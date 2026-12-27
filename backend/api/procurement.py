@@ -11,14 +11,13 @@ RFQs          GET /rfqs, GET /rfqs/<id>, POST /rfqs/<id>/quotations,
 Receipts      GET/POST /purchase-orders/<id>/receipts, GET /purchase-orders/<id>/matching
 Orders        GET /purchase-orders (all suppliers)
 """
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, g, jsonify, request
 
-from models import (db, Account, BudgetLine, Currency, Donor, Grant, OrgUnit, ProcurementThreshold, Project,
-                    PurchaseOrder, PurchaseRequisition, PurchaseRequisitionLine, Quotation, RequestForQuotation,
-                    Supplier)
+from models import (db, Account, BudgetLine, Currency, Donor, OrgUnit, ProcurementThreshold, Project, PurchaseOrder,
+                    PurchaseRequisition, PurchaseRequisitionLine, Quotation, RequestForQuotation, Supplier)
 from services import procurement_service as procurement
 from services import posting_service as posting
 from services import scope_service
@@ -26,7 +25,7 @@ from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 from utils.decorators import check_permission
 from utils.numbering import next_number
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 
 procurement_bp = Blueprint('procurement', __name__)
 
@@ -44,7 +43,7 @@ def _date(value, field, required=False):
             raise PostingError(f'{field} is required (YYYY-MM-DD)')
         return None
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
+        return parse_date(str(value))
     except ValueError:
         raise PostingError(f'{field} must use YYYY-MM-DD')
 

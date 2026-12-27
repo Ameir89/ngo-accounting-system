@@ -7,6 +7,7 @@ points at a PostgreSQL server where the user may create databases (CI sets
 it), and are skipped otherwise.
 """
 import io
+from utils.clock import utcnow
 import json
 import os
 import shutil
@@ -44,7 +45,7 @@ def _write_backup(folder, stamp='20261201_013000', created_at=None, uploads=None
             archive.addfile(info, io.BytesIO(data))
     manifest = {
         'manifest_version': 1,
-        'created_at': (created_at or datetime.utcnow()).isoformat() + 'Z',
+        'created_at': (created_at or utcnow()).isoformat() + 'Z',
         'database': {'file': f'backup_{stamp}.dump', 'size_bytes': os.path.getsize(stem + '.dump'),
                      'sha256': sha256_file(stem + '.dump')},
         'uploads': {'file': f'backup_{stamp}_uploads.tar.gz', 'size_bytes': 0,
@@ -199,7 +200,8 @@ def test_drill_refuses_the_application_database():
 
 def test_restore_refuses_tools_older_than_the_dump(tmp_path, monkeypatch):
     path = _write_backup(tmp_path)
-    manifest = json.loads(open(path, encoding='utf-8').read())
+    with open(path, encoding='utf-8') as handle:
+        manifest = json.load(handle)
     manifest['tools'] = {'pg_dump': 18, 'server': 15}
     with open(path, 'w', encoding='utf-8') as handle:
         json.dump(manifest, handle)

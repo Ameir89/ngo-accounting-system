@@ -19,7 +19,7 @@ a cent or two apart; the difference is put on the largest line of the short
 side so the entry balances in both currencies.
 """
 from flask import g
-from datetime import datetime
+from utils.clock import utcnow
 from decimal import Decimal, ROUND_HALF_UP
 
 from models import (db, Account, AccountingPeriod, Currency, ExchangeRate, FiscalYear,
@@ -232,7 +232,7 @@ def post_entry(entry, user, system=False, allow_closed_period=False):
     validate_for_posting(entry, allow_closed_period=allow_closed_period)
     entry.is_posted = True
     entry.status = STATUS_POSTED
-    entry.posted_at = datetime.utcnow()
+    entry.posted_at = utcnow()
     entry.posted_by = user.id
     log_audit_trail('journal_entries', entry.id, 'POST',
                     old_values={'is_posted': False},
@@ -312,7 +312,7 @@ def create_system_entry(entry_date, description, lines, user, source, reference_
             validate_for_posting(entry, allow_closed_period=allow_closed_period)
             entry.status = STATUS_SUBMITTED
             entry.submitted_by = user.id
-            entry.submitted_at = datetime.utcnow()
+            entry.submitted_at = utcnow()
         return entry
 
     prefix = f"JE{entry_date.strftime('%Y%m')}"

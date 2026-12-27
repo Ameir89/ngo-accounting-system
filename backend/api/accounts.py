@@ -1,10 +1,9 @@
 # Chart of accounts API
 
 # backend/api/accounts.py
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask import Blueprint, request, jsonify
 from sqlalchemy import or_
-from models import db, Account, AccountType, User
+from models import db, Account, AccountType
 from utils.decorators import check_permission
 from services.audit_service import log_audit_trail
 from utils import account_rules
@@ -147,7 +146,7 @@ def create_account():
     # Calculate level based on parent
     level = 0
     if data.get('parent_id'):
-        parent = Account.query.get(data['parent_id'])
+        parent = db.session.get(Account, data['parent_id'])
         if parent:
             level = parent.level + 1
         else:
@@ -185,7 +184,7 @@ def create_account():
 @check_permission('account_update')
 def update_account(account_id):
     """Update an existing account"""
-    account = Account.query.get_or_404(account_id)
+    account = db.get_or_404(Account, account_id)
     old_values = {
         'name': account.name,
         'name_ar': account.name_ar,
@@ -231,7 +230,7 @@ def update_account(account_id):
 @check_permission('account_delete')
 def delete_account(account_id):
     """Delete an account (soft delete)"""
-    account = Account.query.get_or_404(account_id)
+    account = db.get_or_404(Account, account_id)
     
     # Check if account has children
     if account.children:

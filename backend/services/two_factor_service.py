@@ -18,12 +18,12 @@
   ``mfa_token`` (itsdangerous), so the client never handles a user id.
 """
 import base64
+from utils.clock import utcnow
 import hashlib
 import io
 import json
 import secrets
 import time
-from datetime import datetime
 
 import pyotp
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
@@ -224,7 +224,7 @@ def enable(user, code, now=None):
     user.two_factor_secret = user.two_factor_pending_secret
     user.two_factor_pending_secret = None
     user.two_factor_enabled = True
-    user.two_factor_enabled_at = datetime.utcnow()
+    user.two_factor_enabled_at = utcnow()
     user.two_factor_last_step = step
     codes = _new_recovery_codes()
     _store_recovery_codes(user, codes)

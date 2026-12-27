@@ -1,0 +1,12 @@
+# backend/.coveragerc - coverage of the application code (CI fails below 70%,
+# the G09 target of the assessment). Tests and migrations are not counted.
+[run]
+source = .
+omit =
+    tests/*
+    migrations/*
+    scripts/*
+
+[report]
+skip_empty = true
+show_missing = false

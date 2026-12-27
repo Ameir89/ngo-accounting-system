@@ -1,12 +1,11 @@
 # backend/api/currencies.py - Currency Management API
 from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
-from sqlalchemy import or_
-from datetime import datetime, date
+from datetime import date
 from decimal import Decimal
 from models import db, Currency, ExchangeRate
 from utils.decorators import check_permission
 from services.audit_service import log_audit_trail
+from utils.query_params import parse_date, parse_decimal
 
 currencies_bp = Blueprint('currencies', __name__)
 
@@ -109,7 +108,7 @@ def create_currency():
 @check_permission('currency_read')
 def get_exchange_rates(currency_id):
     """Get exchange rate history for a currency"""
-    currency = Currency.query.get_or_404(currency_id)
+    currency = db.get_or_404(Currency, currency_id)
     
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
@@ -118,10 +117,10 @@ def get_exchange_rates(currency_id):
     query = ExchangeRate.query.filter_by(currency_id=currency_id)
     
     if start_date:
-        query = query.filter(ExchangeRate.rate_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
+        query = query.filter(ExchangeRate.rate_date >= parse_date(start_date))
     
     if end_date:
-        query = query.filter(ExchangeRate.rate_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
+        query = query.filter(ExchangeRate.rate_date <= parse_date(end_date))
     
     exchange_rates = query.order_by(ExchangeRate.rate_date.desc()).limit(limit).all()
     
@@ -148,7 +147,7 @@ def get_exchange_rates(currency_id):
 @check_permission('currency_update')
 def add_exchange_rate(currency_id):
     """Add a new exchange rate for a currency"""
-    currency = Currency.query.get_or_404(currency_id)
+    currency = db.get_or_404(Currency, currency_id)
     data = request.get_json()
     
     # Validate required fields
@@ -156,10 +155,11 @@ def add_exchange_rate(currency_id):
         return jsonify({'message': 'Rate and rate_date are required'}), 400
     
     # Validate rate is positive
-    if float(data['rate']) <= 0:
+    rate_value = parse_decimal(data['rate'], 'rate')
+    if rate_value <= 0:
         return jsonify({'message': 'Exchange rate must be positive'}), 400
     
-    rate_date = datetime.strptime(data['rate_date'], '%Y-%m-%d').date()
+    rate_date = parse_date(data['rate_date'])
     
     # Check if rate already exists for this date
     existing_rate = ExchangeRate.query.filter_by(
@@ -170,7 +170,7 @@ def add_exchange_rate(currency_id):
     if existing_rate:
         # Update existing rate
         old_rate = float(existing_rate.rate)
-        existing_rate.rate = Decimal(str(data['rate']))
+        existing_rate.rate = rate_value
         
         log_audit_trail('exchange_rates', existing_rate.id, 'UPDATE', 
                        old_values={'rate': old_rate}, 
@@ -183,7 +183,7 @@ def add_exchange_rate(currency_id):
         exchange_rate = ExchangeRate(
             currency_id=currency_id,
             rate_date=rate_date,
-            rate=Decimal(str(data['rate']))
+            rate=rate_value
         )
         
         db.session.add(exchange_rate)
@@ -204,7 +204,7 @@ def add_exchange_rate(currency_id):
         'id': rate_id,
         'currency_code': currency.code,
         'rate_date': rate_date.isoformat(),
-        'rate': float(data['rate']),
+        'rate': float(rate_value),
         'message': f'Exchange rate {action} successfully'
     }), 201 if action == 'created' else 200
 
@@ -219,13 +219,13 @@ def convert_currency():
         if field not in data:
             return jsonify({'message': f'{field} is required'}), 400
     
-    amount = Decimal(str(data['amount']))
-    from_currency = Currency.query.get_or_404(data['from_currency_id'])
-    to_currency = Currency.query.get_or_404(data['to_currency_id'])
+    amount = parse_decimal(data['amount'], 'amount')
+    from_currency = db.get_or_404(Currency, data['from_currency_id'])
+    to_currency = db.get_or_404(Currency, data['to_currency_id'])
     
     conversion_date = data.get('conversion_date')
     if conversion_date:
-        conversion_date = datetime.strptime(conversion_date, '%Y-%m-%d').date()
+        conversion_date = parse_date(conversion_date)
     else:
         conversion_date = date.today()
     
@@ -295,7 +295,7 @@ def revalue_foreign_balances():
 
     data = request.get_json(silent=True) or {}
     try:
-        as_of_date = (datetime.strptime(data['as_of_date'], '%Y-%m-%d').date()
+        as_of_date = (parse_date(data['as_of_date'])
                       if data.get('as_of_date') else date.today())
     except (TypeError, ValueError):
         return jsonify({'message': 'Invalid as_of_date format. Use YYYY-MM-DD'}), 400

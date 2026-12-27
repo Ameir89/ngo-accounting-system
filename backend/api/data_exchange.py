@@ -1,17 +1,14 @@
 # backend/api/data_exchange.py - Data Import/Export API
 from flask import current_app, Blueprint, request, jsonify, send_file, g
-from flask_jwt_extended import jwt_required
 from werkzeug.utils import secure_filename
-import os
-import tempfile
-from datetime import datetime, date
-from models import db
+from datetime import date
 from utils.decorators import check_permission
 from services.data_exchange_service import DataExchangeService
 from services.report_generator import EnhancedReportGenerator
 from services import scope_service
 from utils.request_validator import RequestValidator
 from utils.error_handlers import internal_error_reference
+from utils.query_params import parse_date
 
 data_exchange_bp = Blueprint('data_exchange', __name__)
 validator = RequestValidator()
@@ -118,7 +115,7 @@ def export_trial_balance():
     if not as_of_date:
         as_of_date = date.today()
     else:
-        as_of_date = datetime.strptime(as_of_date, '%Y-%m-%d').date()
+        as_of_date = parse_date(as_of_date)
     
     try:
         if export_format == 'pdf':
@@ -311,7 +308,7 @@ def parallel_run_compare():
     if not legacy_file or not legacy_file.filename:
         return jsonify({'message': 'Upload the legacy trial balance as legacy_file'}), 400
     try:
-        as_of_date = datetime.strptime(request.form.get('as_of_date', ''), '%Y-%m-%d').date()
+        as_of_date = parse_date(request.form.get('as_of_date', ''))
     except ValueError:
         return jsonify({'message': 'as_of_date is required (YYYY-MM-DD)'}), 400
     try:
@@ -354,12 +351,12 @@ def export_financial_statements():
     if not end_date:
         end_date = date.today()
     else:
-        end_date = datetime.strptime(end_date, '%Y-%m-%d').date()
+        end_date = parse_date(end_date)
     
     if not start_date:
         start_date = end_date.replace(month=1, day=1)  # Start of year
     else:
-        start_date = datetime.strptime(start_date, '%Y-%m-%d').date()
+        start_date = parse_date(start_date)
     
     try:
         # Create a comprehensive financial package

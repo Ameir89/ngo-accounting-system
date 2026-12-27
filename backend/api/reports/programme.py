@@ -1,8 +1,9 @@
 # backend/api/reports/programme.py
 """Grant utilization and project financial summary."""
 from flask import request, jsonify
+from utils.clock import utcnow
 from sqlalchemy import func
-from datetime import datetime, date
+from datetime import date
 from decimal import Decimal
 from models import db, JournalEntryLine, Grant, GrantStatus, Project
 from utils.decorators import check_permission
@@ -10,6 +11,7 @@ from services import scope_service
 from services.actuals_service import actual_expenses_map, grant_actuals
 from sqlalchemy.orm import selectinload
 from .blueprint import reports_bp, validator
+from utils.query_params import parse_date
 
 
 def _grant_utilization(grant, total_expenses):
@@ -74,7 +76,7 @@ def grant_utilization_report():
     return jsonify({
         'report_info': {
             'report_name': 'Grant Utilization Report',
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'total_grants': len(grant_utilization_data)
         },
         'summary': {
@@ -105,9 +107,9 @@ def project_financial_summary():
     start_date = None
     end_date = None
     if start_date_str:
-        start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+        start_date = parse_date(start_date_str)
     if end_date_str:
-        end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        end_date = parse_date(end_date_str)
     
     # Build base query
     query = Project.query.filter_by(is_active=True)
@@ -162,7 +164,7 @@ def project_financial_summary():
         'report_info': {
             'report_name': 'Project Financial Summary',
             'period': f"{start_date_str or 'All'} to {end_date_str or 'All'}",
-            'generated_at': datetime.utcnow().isoformat()
+            'generated_at': utcnow().isoformat()
         },
         'projects': project_summaries,
         'total_projects': len(project_summaries)

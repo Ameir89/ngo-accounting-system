@@ -14,7 +14,7 @@ revealed) and are left out of lists.
 """
 from flask import abort, g, has_request_context, jsonify
 
-from models import db, Budget, JournalEntry, JournalEntryLine, OrgUnit, Project
+from models import db, JournalEntry, JournalEntryLine, OrgUnit, Project
 
 
 def current_user():

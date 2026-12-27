@@ -1,16 +1,16 @@
 
 # backend/services/analytics_service.py
 
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
+from utils.clock import utcnow
 from decimal import Decimal
-from sqlalchemy import func, extract, and_, or_, case
+from sqlalchemy import func, extract, and_, or_
 from models import (
     GrantStatus, db, Account, JournalEntry, JournalEntryLine, AccountType, 
-    Grant, Project, Donor, Budget, BudgetLine, FixedAsset
+    Grant
 )
-import json
 
-from services.actuals_service import grant_actual, grant_actuals
+from services.actuals_service import grant_actuals
 
 class AdvancedAnalyticsService:
     """Service for generating advanced analytics and KPIs"""
@@ -54,7 +54,7 @@ class AdvancedAnalyticsService:
             'project_performance': project_data,
             'kpis': kpis,
             'alerts': alerts,
-            'generated_at': datetime.utcnow().isoformat()
+            'generated_at': utcnow().isoformat()
         }
     
     @staticmethod

@@ -11,7 +11,6 @@ TB_URL = '/api/v1/reports/trial-balance'
 def test_trial_balance_only_posted_entries_up_to_date(client, login, create_entry):
     headers = login()
     today = date.today()
-    revenue = balanced_lines(1000, '1111', '4100')
     create_entry(balanced_lines(1000, '1111', '4100'), today - timedelta(days=5), post=True, headers=headers)
     create_entry(balanced_lines(500, '1111', '4100'), today - timedelta(days=1), post=False, headers=headers)
     create_entry(balanced_lines(300, '1111', '4100'), today + timedelta(days=10), post=True, headers=headers)

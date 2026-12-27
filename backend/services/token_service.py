@@ -5,6 +5,7 @@ Database storage (not process memory) makes revocation consistent across
 Gunicorn workers and restarts.
 """
 import time
+from utils.clock import utcnow
 from datetime import datetime, timezone
 
 ISSUED_AT_CLAIM = 'iat_us'  # microseconds since the epoch, UTC
@@ -39,7 +40,7 @@ def revoke_token(jwt_payload, commit=True):
 
 def revoke_all_user_tokens(user_id, commit=True):
     """Invalidate every token issued to the user up to now."""
-    now = datetime.utcnow()
+    now = utcnow()
     revocation = db.session.get(UserTokenRevocation, int(user_id))
     if revocation:
         revocation.revoked_before = now
@@ -79,6 +80,6 @@ def is_token_revoked(jwt_payload):
 
 def purge_expired_tokens():
     """Delete blocklist rows whose token has expired anyway. Returns the count."""
-    count = TokenBlocklist.query.filter(TokenBlocklist.expires_at < datetime.utcnow()).delete()
+    count = TokenBlocklist.query.filter(TokenBlocklist.expires_at < utcnow()).delete()
     db.session.commit()
     return count

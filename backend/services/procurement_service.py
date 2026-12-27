@@ -19,14 +19,15 @@ Three-way match, when an invoice is approved:
   quantity accepted on goods receipts, and its unit price may not exceed the
   PO price by more than match_tolerance_pct.
 """
-from datetime import date, datetime
+from datetime import date
+from utils.clock import utcnow
 from decimal import Decimal
 
 from sqlalchemy import func
 
 from models import (db, Grant, GoodsReceipt, GoodsReceiptLine, ProcurementThreshold, PurchaseOrder,
-                    PurchaseOrderLine, PurchaseRequisition, Quotation, QuotationLine, RequestForQuotation,
-                    SupplierInvoice, SupplierInvoiceLine)
+                    PurchaseOrderLine, Quotation, QuotationLine, RequestForQuotation, SupplierInvoice,
+                    SupplierInvoiceLine)
 from services import approval_service, budget_control
 from services import posting_service as posting
 from services.audit_service import log_audit_trail
@@ -95,7 +96,7 @@ def submit(pr, user):
         raise PostingError('A requisition needs at least one line')
     pr.estimated_total = pr_total(pr)
     pr.status = 'submitted'
-    pr.submitted_at = datetime.utcnow()
+    pr.submitted_at = utcnow()
     pr.review_notes = None
     log_audit_trail('purchase_requisitions', pr.id, 'SUBMIT', new_values={'status': 'submitted'},
                     user_id=user.id, commit=False)
@@ -115,7 +116,7 @@ def approve(pr, user, notes=None):
          for l in pr.lines])
     pr.status = 'approved'
     pr.approved_by = user.id
-    pr.approved_at = datetime.utcnow()
+    pr.approved_at = utcnow()
     pr.review_notes = notes
     log_audit_trail('purchase_requisitions', pr.id, 'APPROVE', new_values={'status': 'approved'},
                     user_id=user.id, commit=False)
@@ -257,7 +258,7 @@ def award(rfq, quotation, user, justification=None):
     rfq.status = 'awarded'
     rfq.selection_justification = justification or 'Lowest valid quotation'
     rfq.awarded_by = user.id
-    rfq.awarded_at = datetime.utcnow()
+    rfq.awarded_at = utcnow()
     log_audit_trail('requests_for_quotation', rfq.id, 'AWARD', new_values={
         'quotation_id': quotation.id, 'po_number': po.po_number, 'justification': rfq.selection_justification},
         user_id=user.id, commit=False)

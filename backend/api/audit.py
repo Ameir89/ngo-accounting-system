@@ -1,8 +1,8 @@
 # backend/api/audit.py - Audit Trail Management API
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
+from flask import Blueprint, request, jsonify
+from utils.clock import utcnow
 from sqlalchemy import or_, func, and_, desc
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta
 from models import db, AuditLog, User
 from utils.decorators import check_permission
 from utils.request_validator import RequestValidator
@@ -10,6 +10,11 @@ import json
 
 audit_bp = Blueprint('audit', __name__)
 validator = RequestValidator()
+
+
+def _day(value):
+    """func.date() gives a date on PostgreSQL and a 'YYYY-MM-DD' string on SQLite."""
+    return value.isoformat() if hasattr(value, 'isoformat') else str(value)
 
 @audit_bp.route('/logs', methods=['GET'])
 @check_permission('audit_read')
@@ -157,7 +162,7 @@ def get_audit_logs():
 @check_permission('audit_read')
 def get_audit_log_detail(log_id):
     """Get detailed information about a specific audit log entry"""
-    audit_log = AuditLog.query.get_or_404(log_id)
+    audit_log = db.get_or_404(AuditLog, log_id)
     
     # Parse JSON values
     old_values = None
@@ -249,7 +254,7 @@ def get_audit_log_detail(log_id):
 def get_audit_analytics():
     """Get comprehensive audit trail analytics"""
     days = request.args.get('days', 30, type=int)
-    start_date = datetime.utcnow() - timedelta(days=days)
+    start_date = utcnow() - timedelta(days=days)
     
     # Overall activity statistics
     total_actions = AuditLog.query.filter(AuditLog.timestamp >= start_date).count()
@@ -321,7 +326,7 @@ def get_audit_analytics():
         'period_info': {
             'days': days,
             'start_date': start_date.isoformat(),
-            'end_date': datetime.utcnow().isoformat()
+            'end_date': utcnow().isoformat()
         },
         'overview': {
             'total_actions': total_actions,
@@ -351,7 +356,7 @@ def get_audit_analytics():
         'trends': {
             'daily_activity': [
                 {
-                    'date': day.date.isoformat() if hasattr(day.date, 'isoformat') else str(day.date),
+                    'date': _day(day.date),
                     'count': day.count
                 }
                 for day in daily_activity
@@ -367,7 +372,7 @@ def get_audit_analytics():
                 for login in failed_logins_by_ip
             ]
         },
-        'generated_at': datetime.utcnow().isoformat()
+        'generated_at': utcnow().isoformat()
     })
 
 @audit_bp.route('/user-activity/<int:user_id>', methods=['GET'])
@@ -378,10 +383,10 @@ def get_audit_analytics():
 )
 def get_user_activity_summary(user_id):
     """Get detailed activity summary for a specific user"""
-    user = User.query.get_or_404(user_id)
+    user = db.get_or_404(User, user_id)
     days = request.args.get('days', 30, type=int)
     summary_only = request.args.get('summary_only', False)
-    start_date = datetime.utcnow() - timedelta(days=days)
+    start_date = utcnow() - timedelta(days=days)
     
     # Basic activity statistics
     total_actions = AuditLog.query.filter(
@@ -466,13 +471,13 @@ def get_user_activity_summary(user_id):
         'period_info': {
             'days': days,
             'start_date': start_date.isoformat(),
-            'end_date': datetime.utcnow().isoformat()
+            'end_date': utcnow().isoformat()
         },
         'activity_summary': {
             'total_actions': total_actions,
             'daily_average': round(total_actions / days, 2) if days > 0 else 0,
             'login_statistics': login_stats,
-            'most_active_day': max(daily_activity, key=lambda x: x.count).date.isoformat() if daily_activity else None
+            'most_active_day': _day(max(daily_activity, key=lambda x: x.count).date) if daily_activity else None
         },
         'activity_breakdown': {
             'actions_by_type': [
@@ -502,7 +507,7 @@ def get_user_activity_summary(user_id):
     if not summary_only:
         summary_data['daily_activity'] = [
             {
-                'date': day.date.isoformat(),
+                'date': _day(day.date),
                 'count': day.count
             }
             for day in daily_activity
@@ -515,9 +520,9 @@ def get_user_activity_summary(user_id):
 def get_security_alerts():
     """Get security alerts based on audit trail analysis"""
     # Define time periods for analysis
-    last_hour = datetime.utcnow() - timedelta(hours=1)
-    last_24h = datetime.utcnow() - timedelta(hours=24)
-    last_week = datetime.utcnow() - timedelta(days=7)
+    last_hour = utcnow() - timedelta(hours=1)
+    last_24h = utcnow() - timedelta(hours=24)
+    last_week = utcnow() - timedelta(days=7)
     
     alerts = []
     
@@ -641,7 +646,7 @@ def get_security_alerts():
             'medium': len([a for a in alerts if a['severity'] == 'medium']),
             'low': len([a for a in alerts if a['severity'] == 'low'])
         },
-        'generated_at': datetime.utcnow().isoformat()
+        'generated_at': utcnow().isoformat()
     })
 
 @audit_bp.route('/export', methods=['GET'])
@@ -752,7 +757,7 @@ def export_audit_logs():
                 'export_info': {
                     'period': f"{start_date_str} to {end_date_str}",
                     'total_records': len(export_data),
-                    'exported_at': datetime.utcnow().isoformat()
+                    'exported_at': utcnow().isoformat()
                 },
                 'audit_logs': export_data
             }, indent=2),

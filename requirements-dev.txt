@@ -1,0 +1,8 @@
+# requirements-dev.txt - tests, lint and the dependency audit (CI and
+# developers). The Docker image does not install these.
+-r requirements.txt
+
+pytest==9.0.3
+pytest-cov==5.0.0
+flake8==7.3.0
+pip-audit==2.10.1

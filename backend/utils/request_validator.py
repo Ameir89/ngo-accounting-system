@@ -1,9 +1,7 @@
 # backend/utils/request_validator.py
-import logging
 from marshmallow import Schema, fields, validate, ValidationError
 from flask import request, jsonify
 from functools import wraps
-import re
 
 class RequestValidator:
     """Request validation using Marshmallow schemas"""

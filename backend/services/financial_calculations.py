@@ -2,8 +2,7 @@
 
 # backend/services/financial_calculations.py
 from decimal import Decimal
-from models import db, Grant, JournalEntryLine, JournalEntry
-from sqlalchemy import func
+from models import db, Grant
 
 class FinancialCalculationService:
     @staticmethod
@@ -41,7 +40,7 @@ class FinancialCalculationService:
     @staticmethod
     def calculate_grant_utilization(grant_id):
         """Calculate grant utilization and remaining balance"""
-        grant = Grant.query.get(grant_id)
+        grant = db.session.get(Grant, grant_id)
         if not grant:
             return None
         

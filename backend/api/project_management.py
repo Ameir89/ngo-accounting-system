@@ -10,7 +10,7 @@ Reports      GET /<id>/progress, GET /<id>/funding, GET /<id>/final-report
 
 Activities (work plan) stay in api/projects.py.
 """
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, g, jsonify, request
@@ -22,7 +22,7 @@ from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 from services.scope_service import require_project_visible
 from utils.decorators import check_permission
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 
 project_management_bp = Blueprint('project_management', __name__)
 
@@ -46,7 +46,7 @@ def _date(value, field, required=False):
             raise BadRequest(f'{field} is required (YYYY-MM-DD)')
         return None
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
+        return parse_date(str(value))
     except ValueError:
         raise BadRequest(f'{field} must use YYYY-MM-DD')
 

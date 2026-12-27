@@ -7,8 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from models import (db, Account, AccountType, Currency, ExchangeRate, JournalEntry, JournalEntryLine,
-                    OrganizationSettings)
+from models import (db, Account, AccountType, Currency, ExchangeRate, JournalEntry, OrganizationSettings)
 from tests.conftest import account_id, balanced_lines, entry_payload
 
 API = '/api/v1'
