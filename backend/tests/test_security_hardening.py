@@ -35,6 +35,14 @@ def _ok(response, status=200):
     return response.get_json()
 
 
+def _assert_download(response):
+    """A file download succeeded; close it so the streamed file handle is released."""
+    try:
+        assert response.status_code == 200
+    finally:
+        response.close()
+
+
 def _user(username):
     return User.query.filter_by(username=username).one()
 
@@ -164,7 +172,7 @@ def test_attachments_follow_the_data_scope(client, login):
     listed = _ok(client.get(f"{API}/attachments?entity_type=journal_entry&entity_id={entries['north']['id']}",
                             headers=scoped))
     assert [a['filename'] for a in listed['attachments']] == ['north.pdf']
-    assert client.get(f"{API}/attachments/{attachments['north']['id']}/download", headers=scoped).status_code == 200
+    _assert_download(client.get(f"{API}/attachments/{attachments['north']['id']}/download", headers=scoped))
     # The other unit's entry and file are not revealed
     assert client.get(f"{API}/attachments?entity_type=journal_entry&entity_id={entries['south']['id']}",
                       headers=scoped).status_code == 404
@@ -174,8 +182,7 @@ def test_attachments_follow_the_data_scope(client, login):
         'file': (io.BytesIO(b'%PDF-1.4 x'), 'x.pdf')})
     assert upload.status_code == 404
     # An organization-wide user still sees both
-    assert client.get(f"{API}/attachments/{attachments['south']['id']}/download",
-                      headers=manager).status_code == 200
+    _assert_download(client.get(f"{API}/attachments/{attachments['south']['id']}/download", headers=manager))
 
 
 # ============================================================ gap 5: reversals

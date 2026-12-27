@@ -19,16 +19,25 @@ jobs:
         with:
           python-version: '3.11'   # same as docker/Dockerfile.backend
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
-      - name: Run tests
+      # Undefined names, unused imports and variables (pyflakes rules)
+      - name: Lint
+        working-directory: backend
+        run: flake8 --select=F --exclude=migrations .
+
+      # Coverage of the application code (backend/.coveragerc); the job fails
+      # below 70 %, the G09 acceptance criterion of the assessment.
+      - name: Run tests with coverage
         working-directory: backend
         env:
           DATABASE_URL: 'sqlite:///:memory:'
-        run: python -m pytest
+        run: python -m pytest --cov --cov-report=term --cov-fail-under=70
 
   migrations:
     name: Migrations on PostgreSQL
@@ -49,10 +58,12 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
       - name: Upgrade, downgrade and adopt on PostgreSQL
         working-directory: backend
@@ -104,3 +115,31 @@ jobs:
           npm run build
           # The Content-Security-Policy allows no inline script
           if grep -q '<script>' build/index.html; then echo "inline <script> in build/index.html"; exit 1; fi
+
+  # Known vulnerabilities in what is deployed (Phase 9). pip-audit checks the
+  # pinned Python packages; npm audit checks the libraries shipped to the
+  # browser (build tooling such as react-scripts is a devDependency).
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages
+        run: |
+          pip install pip-audit==2.10.1
+          # CVE-2026-137940 (Pillow) has no fixed release yet; Pillow only renders server-generated QR
+          # codes and PDFs (security guide, section 11). Remove the exception once a fix is released.
+          pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Frontend runtime packages
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=critical

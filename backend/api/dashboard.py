@@ -3,9 +3,8 @@ import logging
 from types import SimpleNamespace
 
 from flask import Blueprint, current_app, request, jsonify
-from flask_jwt_extended import jwt_required
-from datetime import datetime, date, timedelta
-from sqlalchemy import func, extract, and_
+from datetime import date, timedelta
+from sqlalchemy import func, extract
 from models import (
     db, Account, AccountType, JournalEntry, JournalEntryLine, 
     Grant, GrantStatus, Project, Supplier, FixedAsset, User
@@ -16,6 +15,7 @@ from utils import ttl_cache
 from services import scope_service
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import actual_expenses, actual_expenses_by
+from utils.query_params import parse_date
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +32,14 @@ def get_dashboard_overview():
         start_date_str = request.args.get('start_date')
 
         try:
-            end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date() if end_date_str else date.today()
+            end_date = parse_date(end_date_str) if end_date_str else date.today()
         except ValueError:
-            return jsonify({'message': f'Invalid end_date format. Use YYYY-MM-DD.'}), 400
+            return jsonify({'message': 'Invalid end_date format. Use YYYY-MM-DD.'}), 400
 
         try:
-            start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date() if start_date_str else end_date.replace(day=1)
+            start_date = parse_date(start_date_str) if start_date_str else end_date.replace(day=1)
         except ValueError:
-            return jsonify({'message': f'Invalid start_date format. Use YYYY-MM-DD.'}), 400
+            return jsonify({'message': 'Invalid start_date format. Use YYYY-MM-DD.'}), 400
 
         def build():
             analytics = AdvancedAnalyticsService()
@@ -65,42 +65,6 @@ def get_dashboard_overview():
         logger.error(f"Dashboard overview error: {str(e)}", exc_info=True)
         return jsonify({'message': 'Failed to generate dashboard overview', 'request_id': internal_error_reference(e)}), 500
 
-# @dashboard_bp.route('/overview', methods=['GET'])
-# @check_permission('dashboard_read')
-# def get_dashboard_overview():
-#     """Get comprehensive dashboard overview"""
-#     # Get date range (default to current month)
-#     end_date = request.args.get('end_date')
-#     start_date = request.args.get('start_date')
-    
-#     if not end_date:
-#         end_date = date.today()
-#     else:
-#         end_date = datetime.strptime(end_date, '%Y-%m-%d').date()
-    
-#     if not start_date:
-#         start_date = end_date.replace(day=1)  # First day of month
-#     else:
-#         start_date = datetime.strptime(start_date, '%Y-%m-%d').date()
-    
-#     # Use analytics service for comprehensive data
-#     analytics = AdvancedAnalyticsService()
-#     dashboard_data = analytics.get_financial_dashboard_data(start_date, end_date)
-    
-#     # Add quick stats
-#     quick_stats = {
-#         'total_accounts': Account.query.filter_by(is_active=True).count(),
-#         'total_projects': Project.query.filter_by(is_active=True).count(),
-#         'active_grants': Grant.query.filter_by(status=GrantStatus.ACTIVE).count(),
-#         'total_suppliers': Supplier.query.filter_by(is_active=True).count(),
-#         'total_assets': FixedAsset.query.filter_by(is_active=True).count(),
-#         'total_users': User.query.filter_by(is_active=True).count()
-#     }
-    
-#     dashboard_data['quick_stats'] = quick_stats
-    
-#     return jsonify(dashboard_data)
-
 @dashboard_bp.route('/financial-summary', methods=['GET'])
 @check_permission('dashboard_read')
 @scope_service.organization_wide
@@ -110,7 +74,7 @@ def get_financial_summary():
     if not as_of_date:
         as_of_date = date.today()
     else:
-        as_of_date = datetime.strptime(as_of_date, '%Y-%m-%d').date()
+        as_of_date = parse_date(as_of_date)
     
     # Calculate account balances by type
     account_balances = db.session.query(
@@ -211,12 +175,12 @@ def get_expense_breakdown_chart():
     if not end_date:
         end_date = date.today()
     else:
-        end_date = datetime.strptime(end_date, '%Y-%m-%d').date()
+        end_date = parse_date(end_date)
     
     if not start_date:
         start_date = end_date.replace(month=1, day=1)  # Start of year
     else:
-        start_date = datetime.strptime(start_date, '%Y-%m-%d').date()
+        start_date = parse_date(start_date)
     
     # Get expenses by account
     expenses = [SimpleNamespace(name=row[0], amount=row.actual)

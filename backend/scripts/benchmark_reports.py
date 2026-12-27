@@ -27,7 +27,7 @@ import random
 import statistics
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +36,7 @@ os.environ.setdefault('DATABASE_URL', 'sqlite:///:memory:')  # app.py builds a m
 
 from sqlalchemy import event, insert, text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
+from utils.clock import utcnow  # noqa: E402
 
 PASSWORD = 'Bench!Passw0rd-2026'
 YEAR = 2026
@@ -153,7 +154,7 @@ def seed(db, line_count, seed_value=2026):
             'description': f'Bench entry {entry_id}', 'entry_type': 'MANUAL',
             'reference_number': f'REF{entry_id % 5000}', 'total_debit': amount, 'total_credit': amount,
             'currency_id': currency.id, 'exchange_rate': 1, 'is_posted': True, 'created_by': admin.id,
-            'created_at': datetime.utcnow(), 'posted_at': datetime.utcnow(), 'posted_by': admin.id,
+            'created_at': utcnow(), 'posted_at': utcnow(), 'posted_by': admin.id,
             'status': 'posted', 'source': 'manual',
         })
         for number, (account, dr, cr) in enumerate(((debit, amount, 0), (credit, 0, amount)), start=1):

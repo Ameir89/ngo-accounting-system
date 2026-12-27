@@ -35,15 +35,16 @@ are converted at the grant's funding rate (weighted average rate of the
 tranches received, else the latest stored rate).
 """
 from collections import defaultdict
-from datetime import date, datetime
+from utils.clock import utcnow
+from datetime import date
 from decimal import Decimal
 
 from sqlalchemy import func
 
-from models import (db, Account, AccountType, CostEligibilityRule, Grant, GrantStatus, GrantTranche,
-                    JournalEntry, JournalEntryLine, Project)
+from models import (db, Account, AccountType, CostEligibilityRule, Grant, GrantStatus, JournalEntry,
+                    JournalEntryLine, Project)
 from services import posting_service as posting
-from services.actuals_service import actual_expenses_by, grant_actual, grant_scope, monthly_actuals
+from services.actuals_service import actual_expenses_by, grant_scope, monthly_actuals
 from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 
@@ -591,7 +592,7 @@ def closeout(grant, close_date, treatment, user, notes=None):
             tranche.status = 'cancelled'
             cancelled.append(tranche.tranche_number)
     grant.status = GrantStatus.COMPLETED
-    grant.closed_at = datetime.utcnow()
+    grant.closed_at = utcnow()
     grant.closed_by = user.id
     grant.closeout_treatment = treatment
     grant.closeout_notes = notes

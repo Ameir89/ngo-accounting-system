@@ -9,7 +9,7 @@ import pytest
 
 from models import (db, Account, AccountType, Budget, BudgetLine, Currency, Donor, Grant, JournalEntry,
                     OrganizationSettings, Project, ProjectActivity, Supplier)
-from tests.conftest import account_id, balanced_lines, entry_payload
+from tests.conftest import account_id, entry_payload
 
 API = '/api/v1'
 DAY = date(2026, 5, 10)
@@ -289,6 +289,7 @@ def test_attachment_upload_list_download_and_lock(client, login, bank):
     assert listed['required'] is True and listed['attachments'][0]['filename'] == 'quote.pdf'
     download = client.get(f"{API}/attachments/{attachment['id']}/download", headers=manager)
     assert download.status_code == 200 and download.data == b'%PDF-1.4 evidence'
+    download.close()
 
     _ok(client.post(f"{API}/suppliers/invoices/{invoice['id']}/approve", headers=manager))
     assert client.delete(f"{API}/attachments/{attachment['id']}", headers=manager).status_code == 409

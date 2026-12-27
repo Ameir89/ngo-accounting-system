@@ -2,8 +2,8 @@
 
 # backend/models.py
 from flask_sqlalchemy import SQLAlchemy
+from utils.clock import utcnow
 from flask_login import UserMixin
-from datetime import datetime, date
 from sqlalchemy import Column, Integer, String, DateTime, Date,  Boolean, Text, ForeignKey, Enum, Numeric
 from sqlalchemy.orm import relationship
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -45,7 +45,7 @@ class Role(db.Model):
     name = Column(String(50), unique=True, nullable=False)
     description = Column(Text)
     permissions = Column(Text)  # JSON string of permissions
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Users with this role must turn on two-factor authentication before they
     # can use any permission-protected endpoint.
     require_two_factor = Column(Boolean, nullable=False, default=False, server_default=sa.false())
@@ -66,7 +66,7 @@ class User(db.Model, UserMixin):
     is_active = Column(Boolean, default=True)
     language = Column(String(10), default='en')
     role_id = Column(Integer, ForeignKey('roles.id'), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     last_login = Column(DateTime)
     # Organizational unit and data scope (G25): 'all' sees every unit's data,
     # 'unit' only the data of the user's unit and the units below it
@@ -105,7 +105,7 @@ class Account(db.Model):
     level = Column(Integer, default=0)
     is_active = Column(Boolean, default=True)
     description = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Classification (G03). normal_balance is 'debit' or 'credit'; NULL means
     # "the usual side for the account type" (see utils.account_rules).
     normal_balance = Column(String(6))
@@ -141,7 +141,7 @@ class CostCenter(db.Model):
     name_ar = Column(String(100))
     description = Column(Text)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     projects = relationship("Project", back_populates="cost_center")
@@ -160,7 +160,7 @@ class Project(db.Model):
     budget_amount = Column(Numeric(15, 2))
     is_active = Column(Boolean, default=True)
     cost_center_id = Column(Integer, ForeignKey('cost_centers.id'))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Lifecycle (G23): planning, active, on_hold, closed. A closed project takes no postings.
     status = Column(String(20), nullable=False, default='active', server_default='active')
     org_unit_id = Column(Integer, ForeignKey('org_units.id', name='fk_project_org_unit'))
@@ -185,7 +185,7 @@ class Currency(db.Model):
     symbol = Column(String(5))
     is_base_currency = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     exchange_rates = relationship("ExchangeRate", back_populates="currency")
@@ -198,7 +198,7 @@ class ExchangeRate(db.Model):
     currency_id = Column(Integer, ForeignKey('currencies.id'), nullable=False)
     rate_date = Column(Date, nullable=False)
     rate = Column(Numeric(10, 6), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     currency = relationship("Currency", back_populates="exchange_rates")
@@ -219,7 +219,7 @@ class JournalEntry(db.Model):
     exchange_rate = Column(Numeric(10, 6), default=1)
     is_posted = Column(Boolean, default=False)
     created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     posted_at = Column(DateTime)
     # Workflow (G12): draft -> submitted -> approved -> posted (rejected goes back to draft)
     status = Column(String(20), nullable=False, default='draft', server_default='draft')
@@ -281,7 +281,7 @@ class Donor(db.Model):
     phone = Column(String(20))
     address = Column(Text)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     grants = relationship("Grant", back_populates="donor")
@@ -302,7 +302,7 @@ class Grant(db.Model):
     status = Column(Enum(GrantStatus), default=GrantStatus.ACTIVE)
     conditions = Column(Text)
     description = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Advanced grant management (G22)
     # on_receipt: revenue is recorded when a tranche is received.
     # on_award: the whole grant is recorded as revenue and a receivable when it
@@ -341,7 +341,7 @@ class Supplier(db.Model):
     tax_number = Column(String(50))
     payment_terms = Column(String(50))
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     purchase_orders = relationship("PurchaseOrder", back_populates="supplier")
@@ -359,7 +359,7 @@ class PurchaseOrder(db.Model):
     currency_id = Column(Integer, ForeignKey('currencies.id'), nullable=False)
     status = Column(String(20), default='pending')
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     project_id = Column(Integer, ForeignKey('projects.id', name='fk_po_project'))
     created_by = Column(Integer, ForeignKey('users.id', name='fk_po_created_by_users'))
     # Procurement trail (G24)
@@ -405,7 +405,7 @@ class SupplierInvoice(db.Model):
     # draft -> pending (approved & posted, unpaid) -> partial -> paid; draft -> cancelled
     status = Column(String(20), default='pending')
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     exchange_rate = Column(Numeric(10, 6), nullable=False, default=1, server_default='1')
     purchase_order_id = Column(Integer, ForeignKey('purchase_orders.id', name='fk_invoice_po'))
     journal_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_invoice_journal_entry'))
@@ -456,7 +456,7 @@ class Payment(db.Model):
     payment_method = Column(String(50))
     reference_number = Column(String(50))
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     bank_account_id = Column(Integer, ForeignKey('bank_accounts.id', name='fk_payment_bank_account'))
     exchange_rate = Column(Numeric(10, 6), nullable=False, default=1, server_default='1')
     journal_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_payment_journal_entry'))
@@ -483,7 +483,7 @@ class FixedAsset(db.Model):
     salvage_value = Column(Numeric(15, 2), default=0)
     accumulated_depreciation = Column(Numeric(15, 2), default=0)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Ledger links (G21). The cost account holds the asset; depreciation is
     # debited to the expense account and credited to the accumulated
     # depreciation (contra) account. NULL expense/accumulated accounts fall
@@ -519,7 +519,7 @@ class DepreciationEntry(db.Model):
     depreciation_amount = Column(Numeric(15, 2), nullable=False)
     journal_entry_id = Column(Integer, ForeignKey('journal_entries.id'))
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     
     # Relationships
     asset = relationship("FixedAsset", back_populates="depreciation_entries")
@@ -539,7 +539,7 @@ class Budget(db.Model):
     end_date = Column(Date, nullable=False)
     total_budget = Column(Numeric(15, 2), default=0)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Workflow: draft -> submitted -> approved (or back to draft when rejected).
     # Only drafts can be edited or deleted.
     status = Column(String(20), nullable=False, default='draft', server_default='draft')
@@ -587,7 +587,7 @@ class AuditLog(db.Model):
     action = Column(String(50), nullable=False)  # INSERT, UPDATE, DELETE, LOGIN_SUCCESS, ...
     old_values = Column(Text)  # JSON string of old values
     new_values = Column(Text)  # JSON string of new values
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime, default=utcnow)
     ip_address = Column(String(45))
     user_agent = Column(String(200))
     
@@ -609,7 +609,7 @@ class TokenBlocklist(db.Model):
     token_type = Column(String(10), nullable=False)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     expires_at = Column(DateTime, nullable=False)  # rows can be purged after this
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class UserTokenRevocation(db.Model):
@@ -632,8 +632,8 @@ class UserSession(db.Model):
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
     ip_address = Column(String(45))
     user_agent = Column(String(200))
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    last_activity = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
+    last_activity = Column(DateTime, nullable=False, default=utcnow)
     expires_at = Column(DateTime, nullable=False)
     revoked_at = Column(DateTime)
 
@@ -646,7 +646,7 @@ class LoginAttempt(db.Model):
     kind = Column(String(20), nullable=False)  # 'login' or 'reset'
     ip_address = Column(String(45), nullable=False)
     username = Column(String(100))
-    attempted_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    attempted_at = Column(DateTime, nullable=False, default=utcnow, index=True)
 
 
 class IpLockout(db.Model):
@@ -664,7 +664,7 @@ class PasswordResetToken(db.Model):
     token_hash = Column(String(64), primary_key=True)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
     ip_address = Column(String(45))
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=utcnow)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime)
 
@@ -688,8 +688,8 @@ class OrganizationSettings(db.Model):
     default_language = Column(String(10), default='en')
     date_format = Column(String(20), default='DD/MM/YYYY')
     time_zone = Column(String(50), default='UTC')
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     # Accounting policies (Phase 3)
     # Entries whose base total reaches this amount need approval before posting.
     # 0 = every manual entry needs approval.
@@ -746,7 +746,7 @@ class FiscalYear(db.Model):
     closing_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_fiscal_years_closing_entry'))
     closed_by = Column(Integer, ForeignKey('users.id', name='fk_fiscal_years_closed_by_users'))
     closed_at = Column(DateTime)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     periods = relationship("AccountingPeriod", back_populates="fiscal_year",
                            order_by="AccountingPeriod.period_number", cascade="all, delete-orphan")
@@ -782,7 +782,7 @@ class ProjectActivity(db.Model):
     code = Column(String(20), nullable=False)
     name = Column(String(200), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     # Work plan (G23)
     description = Column(Text)
     start_date = Column(Date)
@@ -809,7 +809,7 @@ class BudgetRevision(db.Model):
     changes = Column(Text, nullable=False)
     snapshot = Column(Text)
     created_by = Column(Integer, ForeignKey('users.id', name='fk_br_created_by_users'), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     reviewed_by = Column(Integer, ForeignKey('users.id', name='fk_br_reviewed_by_users'))
     reviewed_at = Column(DateTime)
     review_notes = Column(Text)
@@ -826,7 +826,7 @@ class BudgetTransfer(db.Model):
     amount = Column(Numeric(15, 2), nullable=False)
     reason = Column(Text, nullable=False)
     created_by = Column(Integer, ForeignKey('users.id', name='fk_bt_created_by_users'), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class BankAccount(db.Model):
@@ -840,7 +840,7 @@ class BankAccount(db.Model):
     account_number = Column(String(50))
     currency_id = Column(Integer, ForeignKey('currencies.id', name='fk_bank_account_currency'), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     account = relationship("Account")
     currency = relationship("Currency")
@@ -866,7 +866,7 @@ class Voucher(db.Model):
     created_by = Column(Integer, ForeignKey('users.id', name='fk_voucher_created_by_users'), nullable=False)
     approved_by = Column(Integer, ForeignKey('users.id', name='fk_voucher_approved_by_users'))
     approved_at = Column(DateTime)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     bank_account = relationship("BankAccount")
     lines = relationship("VoucherLine", back_populates="voucher", cascade="all, delete-orphan",
@@ -903,7 +903,7 @@ class BankStatement(db.Model):
     closing_balance = Column(Numeric(15, 2), nullable=False)
     filename = Column(String(200))
     imported_by = Column(Integer, ForeignKey('users.id', name='fk_bs_imported_by_users'), nullable=False)
-    imported_at = Column(DateTime, default=datetime.utcnow)
+    imported_at = Column(DateTime, default=utcnow)
 
     bank_account = relationship("BankAccount")
     lines = relationship("BankStatementLine", back_populates="statement", cascade="all, delete-orphan",
@@ -950,7 +950,7 @@ class StaffAdvance(db.Model):
     created_by = Column(Integer, ForeignKey('users.id', name='fk_advance_created_by_users'), nullable=False)
     approved_by = Column(Integer, ForeignKey('users.id', name='fk_advance_approved_by_users'))
     issued_at = Column(DateTime)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     bank_account = relationship("BankAccount")
     issue_entry = relationship("JournalEntry", foreign_keys=[issue_entry_id])
@@ -971,7 +971,7 @@ class Attachment(db.Model):
     sha256 = Column(String(64), nullable=False)
     description = Column(String(200))
     uploaded_by = Column(Integer, ForeignKey('users.id', name='fk_attachment_uploaded_by_users'), nullable=False)
-    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_at = Column(DateTime, default=utcnow)
 
 
 # ============================================================ Phase 4, batch A
@@ -997,7 +997,7 @@ class GrantTranche(db.Model):
     bank_account_id = Column(Integer, ForeignKey('bank_accounts.id', name='fk_tranche_bank_account'))
     journal_entry_id = Column(Integer, ForeignKey('journal_entries.id', name='fk_tranche_journal_entry'))
     received_by = Column(Integer, ForeignKey('users.id', name='fk_tranche_received_by_users'))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     grant = relationship("Grant", backref=sa.orm.backref("tranches", order_by="GrantTranche.tranche_number"))
     bank_account = relationship("BankAccount")
@@ -1051,7 +1051,7 @@ class CostEligibilityRule(db.Model):
     description = Column(String(300))
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
     created_by = Column(Integer, ForeignKey('users.id', name='fk_rule_created_by_users'))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     donor = relationship("Donor")
     grant = relationship("Grant")
@@ -1071,7 +1071,7 @@ class ProjectMilestone(db.Model):
     status = Column(String(20), nullable=False, default='pending', server_default='pending')  # pending, achieved, cancelled
     achieved_date = Column(Date)
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     project = relationship("Project")
     activity = relationship("ProjectActivity")
@@ -1113,7 +1113,7 @@ class Indicator(db.Model):
     means_of_verification = Column(Text)
     frequency = Column(String(20))  # monthly, quarterly, annual
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     project = relationship("Project")
     logframe_item = relationship("LogframeItem")
@@ -1130,7 +1130,7 @@ class IndicatorMeasurement(db.Model):
     value = Column(Numeric(15, 2), nullable=False)
     notes = Column(Text)
     recorded_by = Column(Integer, ForeignKey('users.id', name='fk_measurement_recorded_by_users'))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     indicator = relationship("Indicator", back_populates="measurements")
 
@@ -1151,7 +1151,7 @@ class OrgUnit(db.Model):
     parent_id = Column(Integer, ForeignKey('org_units.id', name='fk_org_unit_parent'))
     head_user_id = Column(Integer, ForeignKey('users.id', name='fk_org_unit_head_users'))
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     parent = relationship("OrgUnit", remote_side=[id], backref="children")
     head = relationship("User", foreign_keys=[head_user_id])
@@ -1172,7 +1172,7 @@ class ApprovalRule(db.Model):
     approver_user_id = Column(Integer, ForeignKey('users.id', name='fk_approval_rule_user'))
     description = Column(String(200))
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     org_unit = relationship("OrgUnit")
     approver_role = relationship("Role")
@@ -1192,7 +1192,7 @@ class Delegation(db.Model):
     reason = Column(String(300))
     is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
     created_by = Column(Integer, ForeignKey('users.id', name='fk_delegation_created_by'))
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     revoked_at = Column(DateTime)
 
     delegator = relationship("User", foreign_keys=[delegator_id])
@@ -1238,7 +1238,7 @@ class PurchaseRequisition(db.Model):
     approved_by = Column(Integer, ForeignKey('users.id', name='fk_pr_approved_by'))
     approved_at = Column(DateTime)
     review_notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     project = relationship("Project")
     currency = relationship("Currency")
@@ -1279,7 +1279,7 @@ class RequestForQuotation(db.Model):
     awarded_by = Column(Integer, ForeignKey('users.id', name='fk_rfq_awarded_by'))
     awarded_at = Column(DateTime)
     created_by = Column(Integer, ForeignKey('users.id', name='fk_rfq_created_by'), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     requisition = relationship("PurchaseRequisition", backref="rfqs")
     quotations = relationship("Quotation", back_populates="rfq", cascade="all, delete-orphan",
@@ -1300,7 +1300,7 @@ class Quotation(db.Model):
     delivery_days = Column(Integer)
     notes = Column(Text)
     status = Column(String(20), nullable=False, default='received', server_default='received')  # received, selected, rejected
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     rfq = relationship("RequestForQuotation", back_populates="quotations")
     supplier = relationship("Supplier")
@@ -1331,7 +1331,7 @@ class GoodsReceipt(db.Model):
     receipt_date = Column(Date, nullable=False)
     received_by = Column(Integer, ForeignKey('users.id', name='fk_grn_received_by'), nullable=False)
     notes = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     purchase_order = relationship("PurchaseOrder", backref="goods_receipts")
     lines = relationship("GoodsReceiptLine", back_populates="receipt", cascade="all, delete-orphan")

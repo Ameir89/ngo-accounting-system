@@ -16,7 +16,8 @@ Year-end close (year_end_close permission):
     3. every period of the year is locked and the year is marked closed.
 """
 import calendar
-from datetime import date, datetime, timedelta
+from utils.clock import utcnow
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy import func
@@ -101,7 +102,7 @@ def set_period_status(period, new_status, user):
     old = period.status
     period.status = new_status
     period.closed_by = user.id if new_status != 'open' else None
-    period.closed_at = datetime.utcnow() if new_status != 'open' else None
+    period.closed_at = utcnow() if new_status != 'open' else None
     log_audit_trail('accounting_periods', period.id, 'STATUS',
                     old_values={'status': old}, new_values={'status': new_status},
                     user_id=user.id, commit=False)
@@ -192,10 +193,10 @@ def close_fiscal_year(year, user):
     for period in year.periods:
         period.status = 'locked'
         period.closed_by = period.closed_by or user.id
-        period.closed_at = period.closed_at or datetime.utcnow()
+        period.closed_at = period.closed_at or utcnow()
     year.status = 'closed'
     year.closed_by = user.id
-    year.closed_at = datetime.utcnow()
+    year.closed_at = utcnow()
     log_audit_trail('fiscal_years', year.id, 'CLOSE',
                     new_values={'surplus': str(surplus),
                                 'closing_entry': entry.entry_number if entry else None},

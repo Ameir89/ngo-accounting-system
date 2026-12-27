@@ -18,12 +18,12 @@ Statements imported as JSON lines or a CSV file (date, description,
            within 5 days) or by hand.
 """
 import csv
+from utils.clock import utcnow
 import io
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy import func
 
 from models import (db, Account, AccountType, BankAccount, BankStatement, BankStatementLine, CostCenter,
                     Currency, JournalEntry, JournalEntryLine, Project, StaffAdvance, Voucher, VoucherLine)
@@ -34,6 +34,7 @@ from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 from utils.decorators import check_permission
 from utils.numbering import next_number
+from utils.query_params import parse_date
 
 treasury_bp = Blueprint('treasury', __name__)
 
@@ -48,7 +49,7 @@ def _failed(error):
 
 def _date(value, field):
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
+        return parse_date(str(value))
     except (TypeError, ValueError):
         raise PostingError(f'{field} must be a date (YYYY-MM-DD)')
 
@@ -193,7 +194,7 @@ def create_bank_account():
 @treasury_bp.route('/bank-accounts/<int:bank_id>', methods=['PUT'])
 @check_permission('bank_account_manage')
 def update_bank_account(bank_id):
-    bank = BankAccount.query.get_or_404(bank_id)
+    bank = db.get_or_404(BankAccount, bank_id)
     data = request.get_json(silent=True) or {}
     for field in ('name', 'bank_name', 'account_number'):
         if field in data:
@@ -279,14 +280,14 @@ def create_voucher():
 @treasury_bp.route('/vouchers/<int:voucher_id>', methods=['GET'])
 @check_permission('voucher_read')
 def get_voucher(voucher_id):
-    return jsonify(_serialize_voucher(Voucher.query.get_or_404(voucher_id)))
+    return jsonify(_serialize_voucher(db.get_or_404(Voucher, voucher_id)))
 
 
 @treasury_bp.route('/vouchers/<int:voucher_id>/approve', methods=['POST'])
 @check_permission('voucher_approve')
 def approve_voucher(voucher_id):
     """Approve and post a draft voucher."""
-    voucher = Voucher.query.get_or_404(voucher_id)
+    voucher = db.get_or_404(Voucher, voucher_id)
     try:
         if voucher.status != 'draft':
             raise PostingError(f'Only draft vouchers can be approved; this voucher is {voucher.status}', 409)
@@ -316,7 +317,7 @@ def approve_voucher(voucher_id):
     voucher.status = 'posted'
     voucher.journal_entry_id = entry.id
     voucher.approved_by = g.current_user.id
-    voucher.approved_at = datetime.utcnow()
+    voucher.approved_at = utcnow()
     log_audit_trail('vouchers', voucher.id, 'APPROVE', old_values={'status': 'draft'},
                     new_values={'status': 'posted', 'entry': entry.entry_number}, commit=False)
     db.session.commit()
@@ -328,7 +329,7 @@ def approve_voucher(voucher_id):
 @treasury_bp.route('/vouchers/<int:voucher_id>/cancel', methods=['POST'])
 @check_permission('voucher_create')
 def cancel_voucher(voucher_id):
-    voucher = Voucher.query.get_or_404(voucher_id)
+    voucher = db.get_or_404(Voucher, voucher_id)
     if voucher.status != 'draft':
         return jsonify({'message': 'Only draft vouchers can be cancelled; reverse the posted entry instead'}), 409
     voucher.status = 'cancelled'
@@ -399,7 +400,7 @@ def _parse_statement_rows(rows):
 def import_statement(bank_id):
     """Import a statement: JSON {statement_date, opening_balance, closing_balance, lines:[...]}
     or multipart with a CSV `file` and the same fields as form values."""
-    bank = BankAccount.query.get_or_404(bank_id)
+    bank = db.get_or_404(BankAccount, bank_id)
     try:
         if request.files.get('file'):
             upload = request.files['file']
@@ -436,7 +437,7 @@ def import_statement(bank_id):
 @treasury_bp.route('/bank-accounts/<int:bank_id>/statements', methods=['GET'])
 @check_permission('bank_account_read')
 def list_statements(bank_id):
-    BankAccount.query.get_or_404(bank_id)
+    db.get_or_404(BankAccount, bank_id)
     statements = BankStatement.query.filter_by(bank_account_id=bank_id).order_by(
         BankStatement.statement_date.desc()).all()
     return jsonify({'statements': [_serialize_statement(s, with_lines=False) for s in statements]})
@@ -445,7 +446,7 @@ def list_statements(bank_id):
 @treasury_bp.route('/statements/<int:statement_id>', methods=['GET'])
 @check_permission('bank_account_read')
 def get_statement(statement_id):
-    return jsonify(_serialize_statement(BankStatement.query.get_or_404(statement_id)))
+    return jsonify(_serialize_statement(db.get_or_404(BankStatement, statement_id)))
 
 
 def _matched_ids():
@@ -456,7 +457,7 @@ def _matched_ids():
 @treasury_bp.route('/statements/<int:statement_id>/auto-match', methods=['POST'])
 @check_permission('bank_reconcile')
 def auto_match(statement_id):
-    statement = BankStatement.query.get_or_404(statement_id)
+    statement = db.get_or_404(BankStatement, statement_id)
     bank = statement.bank_account
     taken = _matched_ids()
     candidates = [(line, entry) for line, entry in
@@ -475,7 +476,7 @@ def auto_match(statement_id):
         options.sort(key=lambda o: (o[0], o[1].id))
         best = options[0][1]
         statement_line.matched_line_id = best.id
-        statement_line.matched_at = datetime.utcnow()
+        statement_line.matched_at = utcnow()
         statement_line.matched_by = g.current_user.id
         taken.add(best.id)
         matched += 1
@@ -488,7 +489,7 @@ def auto_match(statement_id):
 @treasury_bp.route('/statement-lines/<int:line_id>/match', methods=['POST'])
 @check_permission('bank_reconcile')
 def match_line(line_id):
-    statement_line = BankStatementLine.query.get_or_404(line_id)
+    statement_line = db.get_or_404(BankStatementLine, line_id)
     bank = statement_line.statement.bank_account
     data = request.get_json(silent=True) or {}
     try:
@@ -506,7 +507,7 @@ def match_line(line_id):
     except PostingError as error:
         return _failed(error)
     statement_line.matched_line_id = ledger_line.id
-    statement_line.matched_at = datetime.utcnow()
+    statement_line.matched_at = utcnow()
     statement_line.matched_by = g.current_user.id
     db.session.commit()
     return jsonify({'id': statement_line.id, 'matched_line_id': ledger_line.id})
@@ -515,7 +516,7 @@ def match_line(line_id):
 @treasury_bp.route('/statement-lines/<int:line_id>/unmatch', methods=['POST'])
 @check_permission('bank_reconcile')
 def unmatch_line(line_id):
-    statement_line = BankStatementLine.query.get_or_404(line_id)
+    statement_line = db.get_or_404(BankStatementLine, line_id)
     statement_line.matched_line_id = None
     statement_line.matched_at = None
     statement_line.matched_by = None
@@ -532,7 +533,7 @@ def reconciliation(bank_id):
     adjusted ledger    = ledger balance + statement items not in the ledger
     The account is reconciled when both agree.
     """
-    bank = BankAccount.query.get_or_404(bank_id)
+    bank = db.get_or_404(BankAccount, bank_id)
     try:
         as_of = _date(request.args['as_of_date'], 'as_of_date') if request.args.get('as_of_date') else date.today()
     except PostingError as error:
@@ -650,14 +651,14 @@ def create_advance():
 @treasury_bp.route('/advances/<int:advance_id>', methods=['GET'])
 @check_permission('advance_read')
 def get_advance(advance_id):
-    return jsonify(_serialize_advance(StaffAdvance.query.get_or_404(advance_id)))
+    return jsonify(_serialize_advance(db.get_or_404(StaffAdvance, advance_id)))
 
 
 @treasury_bp.route('/advances/<int:advance_id>/approve', methods=['POST'])
 @check_permission('advance_approve')
 def approve_advance(advance_id):
     """Approve and pay out: Dr advances, Cr bank."""
-    advance = StaffAdvance.query.get_or_404(advance_id)
+    advance = db.get_or_404(StaffAdvance, advance_id)
     data = request.get_json(silent=True) or {}
     try:
         if advance.status != 'draft':
@@ -685,7 +686,7 @@ def approve_advance(advance_id):
     advance.status = 'issued'
     advance.issue_entry_id = entry.id
     advance.approved_by = g.current_user.id
-    advance.issued_at = datetime.utcnow()
+    advance.issued_at = utcnow()
     log_audit_trail('staff_advances', advance.id, 'ISSUE', new_values={'entry': entry.entry_number}, commit=False)
     db.session.commit()
     return jsonify(_serialize_advance(advance))
@@ -739,7 +740,7 @@ def _advance_movement(advance, kind):
 @check_permission('advance_create')
 def settle_advance(advance_id):
     """Account for spending: body {date, lines:[{account_id, amount, ...dimensions}]}."""
-    advance = StaffAdvance.query.get_or_404(advance_id)
+    advance = db.get_or_404(StaffAdvance, advance_id)
     try:
         warnings = _advance_movement(advance, 'settle')
     except PostingError as error:
@@ -754,7 +755,7 @@ def settle_advance(advance_id):
 @check_permission('advance_create')
 def refund_advance(advance_id):
     """Unspent cash returned: body {date, amount}."""
-    advance = StaffAdvance.query.get_or_404(advance_id)
+    advance = db.get_or_404(StaffAdvance, advance_id)
     try:
         _advance_movement(advance, 'refund')
     except PostingError as error:

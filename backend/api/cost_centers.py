@@ -1,7 +1,6 @@
 # backend/api/cost_centers.py - Cost Center Management API
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
-from sqlalchemy import or_, func
+from flask import Blueprint, request, jsonify
+from sqlalchemy import or_
 from models import db, CostCenter, Project
 from utils.decorators import check_permission
 from services.audit_service import log_audit_trail
@@ -113,7 +112,7 @@ def create_cost_center():
 @check_permission('cost_center_update')
 def update_cost_center(cost_center_id):
     """Update an existing cost center"""
-    cost_center = CostCenter.query.get_or_404(cost_center_id)
+    cost_center = db.get_or_404(CostCenter, cost_center_id)
     
     old_values = {
         'name': cost_center.name,
@@ -154,7 +153,7 @@ def update_cost_center(cost_center_id):
 @check_permission('cost_center_delete')
 def delete_cost_center(cost_center_id):
     """Delete a cost center (soft delete)"""
-    cost_center = CostCenter.query.get_or_404(cost_center_id)
+    cost_center = db.get_or_404(CostCenter, cost_center_id)
     
     # Check if cost center has active projects
     active_projects = Project.query.filter_by(cost_center_id=cost_center_id, is_active=True).count()
@@ -179,7 +178,7 @@ def delete_cost_center(cost_center_id):
 @check_permission('cost_center_read')
 def get_cost_center_projects(cost_center_id):
     """Get all projects for a cost center"""
-    cost_center = CostCenter.query.get_or_404(cost_center_id)
+    cost_center = db.get_or_404(CostCenter, cost_center_id)
     
     projects = Project.query.filter_by(cost_center_id=cost_center_id).order_by(Project.code).all()
     

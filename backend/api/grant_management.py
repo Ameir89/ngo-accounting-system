@@ -13,7 +13,7 @@ Closeout     GET /<id>/closeout-preview, POST /<id>/closeout
 """
 import csv
 import io
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, Response, g, jsonify, request
@@ -25,7 +25,7 @@ from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 from services.scope_service import require_grant_visible
 from utils.decorators import check_permission
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 
 grant_management_bp = Blueprint('grant_management', __name__)
 
@@ -46,7 +46,7 @@ def _date(value, field, required=True):
             raise BadRequest(f'{field} is required (YYYY-MM-DD)')
         return None
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
+        return parse_date(str(value))
     except ValueError:
         raise BadRequest(f'{field} must use YYYY-MM-DD')
 
@@ -446,7 +446,10 @@ def list_donor_rules():
 @check_permission('grant_update')
 def create_donor_rule():
     data = request.get_json(silent=True) or {}
-    donor = db.session.get(Donor, int(data.get('donor_id') or 0)) if data.get('donor_id') else None
+    try:
+        donor = db.session.get(Donor, int(data.get('donor_id') or 0)) if data.get('donor_id') else None
+    except (TypeError, ValueError):
+        donor = None
     if donor is None:
         return jsonify({'message': 'donor_id is required'}), 400
     return _save_new_rule(data, donor_id=donor.id)

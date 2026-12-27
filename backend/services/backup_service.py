@@ -26,6 +26,7 @@ signed (HMAC-SHA256). The plaintext dump only exists until it is encrypted.
 BACKUP_REQUIRE_ENCRYPTION=true refuses to make a backup without a key.
 """
 import hashlib
+from utils.clock import utcnow, utc_from_timestamp
 import json
 import os
 import re
@@ -90,7 +91,7 @@ def run_database_backup(database_url=None, folder=None, retention_days=None, tim
 
     folder = folder or backup_folder()
     os.makedirs(folder, exist_ok=True)
-    created_at = created_at or datetime.utcnow()
+    created_at = created_at or utcnow()
     output_file = os.path.join(folder, f"{BACKUP_PREFIX}{created_at.strftime('%Y%m%d_%H%M%S')}{BACKUP_SUFFIX}")
     command, env = _pg_dump_command(database_url, output_file, snapshot)
 
@@ -209,7 +210,7 @@ def create_backup(database_url=None, folder=None, upload_folder=None, retention_
         raise BackupError('BACKUP_REQUIRE_ENCRYPTION is set but BACKUP_ENCRYPTION_KEY is not configured')
     folder = folder or backup_folder()
     os.makedirs(folder, exist_ok=True)
-    created_at = datetime.utcnow()
+    created_at = utcnow()
 
     engine = create_engine(database_url, isolation_level='REPEATABLE READ', pool_pre_ping=True)
     try:
@@ -284,7 +285,7 @@ def list_backups(folder=None):
             except (OSError, ValueError):
                 manifest = None
         entries.append({'file': name, 'manifest': manifest,
-                        'modified_at': datetime.utcfromtimestamp(os.path.getmtime(os.path.join(folder, name)))
+                        'modified_at': utc_from_timestamp(os.path.getmtime(os.path.join(folder, name)))
                         .isoformat() + 'Z'})
     return entries
 

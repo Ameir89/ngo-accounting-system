@@ -1,6 +1,6 @@
 # backend/api/organization.py - Organization Settings Management API
-from flask import Blueprint, request, jsonify, g, current_app
-from flask_jwt_extended import jwt_required
+from flask import Blueprint, request, jsonify, current_app
+from utils.clock import utcnow
 from datetime import datetime, date, timedelta
 from decimal import Decimal
 from sqlalchemy import text
@@ -12,6 +12,7 @@ from services.audit_service import log_audit_trail
 from services import session_service as _sessions
 import os
 from werkzeug.utils import secure_filename
+from utils.query_params import parse_date
 
 organization_bp = Blueprint('organization', __name__)
 validator = RequestValidator()
@@ -138,7 +139,7 @@ def get_organization_settings():
         return jsonify({'message': 'Organization settings not found'}), 404
     
     # Get base currency information
-    base_currency = Currency.query.get(settings.base_currency_id) if settings.base_currency_id else None
+    base_currency = db.session.get(Currency, settings.base_currency_id) if settings.base_currency_id else None
     
     # Get available currencies
     available_currencies = Currency.query.filter_by(is_active=True).order_by(Currency.code).all()
@@ -270,7 +271,7 @@ def update_organization_settings():
     
     # Update financial settings
     if 'base_currency_id' in data:
-        currency = Currency.query.get(data['base_currency_id'])
+        currency = db.session.get(Currency, data['base_currency_id'])
         if not currency or not currency.is_active:
             return jsonify({'message': 'Invalid base currency'}), 400
         
@@ -290,7 +291,7 @@ def update_organization_settings():
     if 'fiscal_year_start' in data:
         if data['fiscal_year_start']:
             try:
-                fiscal_start = datetime.strptime(data['fiscal_year_start'], '%Y-%m-%d').date()
+                fiscal_start = parse_date(data['fiscal_year_start'])
                 settings.fiscal_year_start = fiscal_start
             except ValueError:
                 return jsonify({'message': 'Invalid fiscal year start date format. Use YYYY-MM-DD'}), 400
@@ -298,7 +299,7 @@ def update_organization_settings():
     if 'fiscal_year_end' in data:
         if data['fiscal_year_end']:
             try:
-                fiscal_end = datetime.strptime(data['fiscal_year_end'], '%Y-%m-%d').date()
+                fiscal_end = parse_date(data['fiscal_year_end'])
                 # Validate that fiscal year end is after fiscal year start
                 if settings.fiscal_year_start and fiscal_end <= settings.fiscal_year_start:
                     return jsonify({'message': 'Fiscal year end must be after fiscal year start'}), 400
@@ -337,7 +338,7 @@ def update_organization_settings():
         return jsonify({'message': policy_error}), 400
     
     try:
-        settings.updated_at = datetime.utcnow()
+        settings.updated_at = utcnow()
         db.session.commit()
         
         new_values = {
@@ -408,7 +409,7 @@ def upload_organization_logo():
         
         # Generate secure filename
         filename = secure_filename(file.filename)
-        timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+        timestamp = utcnow().strftime('%Y%m%d_%H%M%S')
         filename = f"logo_{timestamp}_{filename}"
         file_path = os.path.join(upload_folder, filename)
         
@@ -418,7 +419,7 @@ def upload_organization_logo():
         # Update settings with logo URL
         old_logo_url = settings.logo_url
         settings.logo_url = f"/uploads/logos/{filename}"
-        settings.updated_at = datetime.utcnow()
+        settings.updated_at = utcnow()
         
         db.session.commit()
         
@@ -470,7 +471,7 @@ def delete_organization_logo():
         
         # Update settings
         settings.logo_url = None
-        settings.updated_at = datetime.utcnow()
+        settings.updated_at = utcnow()
         
         db.session.commit()
         
@@ -689,7 +690,7 @@ def get_system_health():
         'application': {
             'status': 'healthy',
             'version': '1.0.0',  # This would come from your app configuration
-            'uptime_check': datetime.utcnow().isoformat()
+            'uptime_check': utcnow().isoformat()
         }
     }
     
@@ -703,5 +704,5 @@ def get_system_health():
     return jsonify({
         'overall_status': overall_status,
         'health_checks': health_status,
-        'checked_at': datetime.utcnow().isoformat()
+        'checked_at': utcnow().isoformat()
     })

@@ -5,8 +5,9 @@ Everything is stored in the database so that all Gunicorn workers see the same
 state and nothing is lost on restart.
 """
 import hashlib
+from utils.clock import utcnow
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from flask import current_app, has_app_context
 
@@ -61,7 +62,7 @@ def _normalized(username):
 def get_lockout(ip_address):
     """Return locked_until if the IP is locked now, else None."""
     lock = db.session.get(IpLockout, ip_address)
-    if lock and lock.locked_until > datetime.utcnow():
+    if lock and lock.locked_until > utcnow():
         return lock.locked_until
     return None
 
@@ -72,7 +73,7 @@ def get_account_lockout(username):
     if not name:
         return None
     limit = _setting('LOGIN_MAX_FAILURES_PER_ACCOUNT', MAX_FAILURES_PER_ACCOUNT)
-    now = datetime.utcnow()
+    now = utcnow()
     recent = [row.attempted_at for row in LoginAttempt.query.filter(
         LoginAttempt.kind == 'login',
         LoginAttempt.username == name,
@@ -88,7 +89,7 @@ def record_failed_login(ip_address, username=None):
     """Record a failure and lock the IP once its limit is reached (the
     account lock follows from the attempts themselves).
     Commits, so the attempt is kept even if the request then fails."""
-    now = datetime.utcnow()
+    now = utcnow()
     db.session.add(LoginAttempt(kind='login', ip_address=ip_address,
                                 username=_normalized(username), attempted_at=now))
     db.session.flush()
@@ -128,7 +129,7 @@ def unlock_account(username):
 def create_session(user_id, ip_address, user_agent):
     """Open a session, closing the oldest ones beyond MAX_SESSIONS_PER_USER.
     Does not commit."""
-    now = datetime.utcnow()
+    now = utcnow()
     active = active_sessions_query(user_id).order_by(UserSession.created_at.asc()).all()
     for old in active[:max(0, len(active) - MAX_SESSIONS_PER_USER + 1)]:
         old.revoked_at = now
@@ -149,7 +150,7 @@ def active_sessions_query(user_id):
     return UserSession.query.filter(
         UserSession.user_id == int(user_id),
         UserSession.revoked_at.is_(None),
-        UserSession.expires_at > datetime.utcnow(),
+        UserSession.expires_at > utcnow(),
     )
 
 
@@ -169,13 +170,13 @@ def is_session_revoked(session_id):
 
 
 def touch_session(session):
-    session.last_activity = datetime.utcnow()
+    session.last_activity = utcnow()
 
 
 def revoke_session(session_id, commit=False):
     session = db.session.get(UserSession, session_id) if session_id else None
     if session and session.revoked_at is None:
-        session.revoked_at = datetime.utcnow()
+        session.revoked_at = utcnow()
     if commit:
         db.session.commit()
     return session
@@ -183,7 +184,7 @@ def revoke_session(session_id, commit=False):
 
 def revoke_user_sessions(user_id, except_session_id=None):
     """Close every open session of the user. Returns how many. Does not commit."""
-    now = datetime.utcnow()
+    now = utcnow()
     count = 0
     for session in active_sessions_query(user_id).all():
         if session.id != except_session_id:
@@ -199,7 +200,7 @@ def _hash_token(token):
 
 
 def reset_requests_exceeded(ip_address):
-    since = datetime.utcnow() - timedelta(hours=1)
+    since = utcnow() - timedelta(hours=1)
     count = LoginAttempt.query.filter(
         LoginAttempt.kind == 'reset',
         LoginAttempt.ip_address == ip_address,
@@ -215,7 +216,7 @@ def record_reset_request(ip_address):
 def create_reset_token(user_id, ip_address):
     """Return the plain token (sent by email); only its hash is stored.
     Earlier unused tokens of the user stop working. Does not commit."""
-    now = datetime.utcnow()
+    now = utcnow()
     PasswordResetToken.query.filter(
         PasswordResetToken.user_id == user_id,
         PasswordResetToken.used_at.is_(None),
@@ -236,7 +237,7 @@ def find_reset_token(token):
     row = db.session.get(PasswordResetToken, _hash_token(token or ''))
     if row is None or row.used_at is not None:
         return None, 'invalid'
-    if row.expires_at <= datetime.utcnow():
+    if row.expires_at <= utcnow():
         return row, 'expired'
     return row, None
 
@@ -245,7 +246,7 @@ def find_reset_token(token):
 
 def purge_expired_auth_state():
     """Delete rows that no longer matter. Returns the number deleted."""
-    now = datetime.utcnow()
+    now = utcnow()
     deleted = 0
     deleted += LoginAttempt.query.filter(LoginAttempt.attempted_at < now - timedelta(days=1)).delete()
     deleted += IpLockout.query.filter(IpLockout.locked_until < now).delete()

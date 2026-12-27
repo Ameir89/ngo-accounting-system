@@ -1,6 +1,5 @@
 # backend/api/periods.py
 """Fiscal years and accounting periods (G10). See services.period_service."""
-from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 
@@ -8,13 +7,14 @@ from models import db, AccountingPeriod, Account, FiscalYear
 from services import period_service
 from services.posting_service import PostingError
 from utils.decorators import check_permission
+from utils.query_params import parse_date
 
 periods_bp = Blueprint('periods', __name__)
 
 
 def _date(value, field):
     try:
-        return datetime.strptime(value, '%Y-%m-%d').date()
+        return parse_date(value)
     except (TypeError, ValueError):
         raise PostingError(f'{field} must be a date (YYYY-MM-DD)')
 
@@ -80,14 +80,14 @@ def create_fiscal_year():
 @periods_bp.route('/<int:year_id>', methods=['GET'])
 @check_permission('period_read')
 def get_fiscal_year(year_id):
-    return jsonify(_serialize_year(FiscalYear.query.get_or_404(year_id)))
+    return jsonify(_serialize_year(db.get_or_404(FiscalYear, year_id)))
 
 
 @periods_bp.route('/<int:year_id>/closing-preview', methods=['GET'])
 @check_permission('period_read')
 def closing_preview(year_id):
     """The closing entry the year-end close would post, without posting it."""
-    year = FiscalYear.query.get_or_404(year_id)
+    year = db.get_or_404(FiscalYear, year_id)
     try:
         lines, surplus = period_service.closing_lines(year)
     except PostingError as error:
@@ -110,7 +110,7 @@ def closing_preview(year_id):
 @periods_bp.route('/<int:year_id>/close', methods=['POST'])
 @check_permission('year_end_close')
 def close_fiscal_year(year_id):
-    year = FiscalYear.query.get_or_404(year_id)
+    year = db.get_or_404(FiscalYear, year_id)
     try:
         entry, surplus = period_service.close_fiscal_year(year, g.current_user)
     except PostingError as error:
@@ -124,7 +124,7 @@ def close_fiscal_year(year_id):
 
 
 def _change_period(period_id, status):
-    period = AccountingPeriod.query.get_or_404(period_id)
+    period = db.get_or_404(AccountingPeriod, period_id)
     try:
         period_service.set_period_status(period, status, g.current_user)
     except PostingError as error:

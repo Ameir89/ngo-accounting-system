@@ -1,21 +1,16 @@
 # backend/services/report_generator.py
 
 import io
-import json
-from datetime import datetime, date
-from decimal import Decimal
-from reportlab.lib.pagesizes import letter, A4
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+from datetime import datetime
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
-from reportlab.pdfgen import canvas
+from reportlab.lib.enums import TA_CENTER
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from openpyxl.chart import BarChart, Reference
-from models import db, Account, JournalEntry, JournalEntryLine, AccountType
-from sqlalchemy import func, and_
+from openpyxl.chart import BarChart
 
 class EnhancedReportGenerator:
     def __init__(self, organization_name="NGO Organization", organization_name_ar="منظمة خيرية"):

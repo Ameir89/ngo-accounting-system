@@ -34,7 +34,7 @@ docker-compose exec backend python database_setup.py create
 cd backend
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r ../requirements.txt
+pip install -r ../requirements.txt      # development and tests: ../requirements-dev.txt
 python database_setup.py create
 python app.py
 
@@ -390,7 +390,7 @@ sync-roles`.
   URL and does not use SSR.
 - **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
   part of the static build that nginx serves.
-- **Repeat before each release:** `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
+- **CI runs both** (the `audit` job, Phase 9); run them by hand before each release too: `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
 
 ### Upgrading to Phase 5
 1. `python database_setup.py upgrade` applies migrations 0007 and 0008.
@@ -468,17 +468,34 @@ Also: the deploy script's Redis check authenticates (it failed with `NOAUTH`), a
 2. Older, unsigned backups restore with `scripts/restore_backup.py --allow-unsigned` while a key is configured.
 3. Tokens issued before the upgrade keep working until they expire. No migration.
 
+## 🧹 Code health (Phase 9)
+
+| Before | Now |
+|---|---|
+| Dead files: an old config, an unused endpoint module, a report scheduler that could not import, an unused security manager and helpers, old frontend screens, empty scripts and placeholder docs | Removed, along with commented-out code and about 37 files' unused imports. CI lints for undefined names and unused imports (`flake8 --select=F`) |
+| A malformed date, amount or JSON body could answer 500 | `utils/query_params.parse_date` / `parse_decimal` raise `InputError`, answered as 400 with a clear message; a JSON body that is not an object is refused with 400. A test sends malformed input to every `/api/v1` route and allows no 500 |
+| `pytest.ini` hid every `DeprecationWarning` and `UserWarning` | Warnings are shown; a deprecation raised from the project's own code fails the run. `datetime.utcnow()` is replaced by `utils/clock.utcnow()`, `Model.query.get()` by `db.session.get()` / `db.get_or_404()` |
+| Coverage not measured | Measured in CI (`pytest --cov`, `.coveragerc`); the build fails under 70% |
+| Dependency audits by hand | A CI `audit` job runs `pip-audit` and `npm audit --omit=dev` |
+| `requirements.txt` mixed production, test and unused packages | Production pins only (the Docker image installs these); `requirements-dev.txt` adds pytest, pytest-cov, flake8, pip-audit. Unused packages removed. `react-scripts` moved to `devDependencies`; `recharts` upgraded (3.5 shipped `eslint` as a runtime dependency) |
+| `api/users.py` and `api/suppliers.py` (about 1000 lines each) | Packages `api/users/` and `api/suppliers/`; same URLs, methods and endpoint names, pinned by a test |
+
+Also: the users' activity filter now includes the whole end day, and the audit's user-activity summary no longer fails on SQLite.
+
+### Upgrading to Phase 9
+No migration and no new settings. Developers install `requirements-dev.txt` instead of `requirements.txt`.
+
 ## 🧪 Tests
 
 ```bash
 cd backend
-python -m pytest
+python -m pytest                                    # with coverage: python -m pytest --cov
 
 cd frontend
 npm run test:ci
 ```
 
-CI (`.github/workflows/ci.yml`) runs the backend tests, the migrations and a real backup/restore on
+CI (`.github/workflows/ci.yml`) runs a lint, the backend tests with a 70% coverage floor, a dependency audit, the migrations and a real backup/restore on
 PostgreSQL 15 (`MIGRATION_TEST_DATABASE_URL`, `RESTORE_TEST_DATABASE_URL`), the frontend unit tests and a
 frontend production build on pushes to `main` and on pull requests. The backend tests also
 check that every request in `frontend/src/services/api.js` matches a backend route.
@@ -486,7 +503,6 @@ check that every request in `frontend/src/services/api.js` matches a backend rou
 ## 📚 Documentation
 
 - [User Manual](docs/user-manual.md)
-- [API Documentation](docs/api-documentation.yaml)
 - [Deployment Guide](docs/deployment-guide.md)
 - [Developer Guide](docs/developer-guide.md)
 - [Security Guide](docs/security-guide.md)

@@ -1,13 +1,15 @@
 # backend/api/reports/aging.py
 """Accounts payable aging."""
 from flask import request, jsonify
+from utils.clock import utcnow
 from sqlalchemy import func, and_
-from datetime import datetime, date
+from datetime import date
 from decimal import Decimal
 from models import db, Account, AccountType, JournalEntry, JournalEntryLine, SupplierInvoice
 from utils.decorators import check_permission
 from services import scope_service
 from .blueprint import reports_bp, validator
+from utils.query_params import parse_date
 
 
 @reports_bp.route('/aging-analysis', methods=['GET'])
@@ -23,7 +25,7 @@ def aging_analysis():
     as_of_date_str = request.args.get('as_of_date', date.today().isoformat())
     
     try:
-        as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
+        as_of_date = parse_date(as_of_date_str)
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
     
@@ -65,7 +67,7 @@ def aging_analysis():
             'report_info': {
                 'report_name': 'Accounts Receivable Aging',
                 'as_of_date': as_of_date.isoformat(),
-                'generated_at': datetime.utcnow().isoformat()
+                'generated_at': utcnow().isoformat()
             },
             'aging_analysis': aging_data
         })
@@ -118,7 +120,7 @@ def aging_analysis():
             'report_info': {
                 'report_name': 'Accounts Payable Aging',
                 'as_of_date': as_of_date.isoformat(),
-                'generated_at': datetime.utcnow().isoformat()
+                'generated_at': utcnow().isoformat()
             },
             'aging_summary': aging_summary,
             'detailed_aging': aging_data,

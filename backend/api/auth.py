@@ -1,22 +1,20 @@
 # backend/api/auth.py - Enhanced Authentication API with Security
-from flask import Blueprint, request, jsonify, g, current_app
+from flask import Blueprint, request, jsonify, current_app
+from utils.clock import utcnow
 from flask_jwt_extended import (
     create_access_token, create_refresh_token, jwt_required,
     get_jwt_identity, get_jwt, verify_jwt_in_request,
     set_access_cookies, set_refresh_cookies, unset_jwt_cookies
 )
 from werkzeug.security import check_password_hash, generate_password_hash
-from datetime import datetime, timedelta
-import secrets
+from datetime import timedelta
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import smtplib
 import json
-import ipaddress
-import time
 
-from models import db, User, Role, AuditLog
-from utils.validators import validate_email, validate_password
+from models import db, User
+from utils.validators import validate_password
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.rate_limit import limiter
@@ -57,7 +55,7 @@ def _locked_response(ip_address, username):
         }), 429
     account_lock = sessions.get_account_lockout(username)
     if account_lock:
-        minutes = max(1, int((account_lock - datetime.utcnow()).total_seconds() // 60) + 1)
+        minutes = max(1, int((account_lock - utcnow()).total_seconds() // 60) + 1)
         return jsonify({
             'message': 'Account temporarily locked due to multiple failed attempts',
             'code': 'account_locked',
@@ -78,7 +76,7 @@ def get_client_info(request):
     return {
         'ip_address': client_ip,
         'user_agent': user_agent,
-        'timestamp': datetime.utcnow()
+        'timestamp': utcnow()
     }
 
 def _issue_login(user, client_info, method='password'):
@@ -90,7 +88,7 @@ def _issue_login(user, client_info, method='password'):
     sessions.clear_failed_logins(client_info['ip_address'], user.username)
     session = sessions.create_session(user.id, client_info['ip_address'], client_info['user_agent'])
     session_id = session.id
-    user.last_login = datetime.utcnow()
+    user.last_login = utcnow()
     db.session.commit()
 
     additional_claims = {
@@ -142,8 +140,8 @@ def _issue_login(user, client_info, method='password'):
         },
         'session_info': {
             'session_id': session_id,
-            'expires_at': (datetime.utcnow() + timedelta(seconds=access_seconds)).isoformat(),
-            'created_at': datetime.utcnow().isoformat()
+            'expires_at': (utcnow() + timedelta(seconds=access_seconds)).isoformat(),
+            'created_at': utcnow().isoformat()
         }
     }
     if current_app.config.get('AUTH_TOKENS_IN_BODY'):
@@ -275,7 +273,7 @@ def refresh_token():
     body = {
         'token_type': 'Bearer',
         'expires_in': int(current_app.config['JWT_ACCESS_TOKEN_EXPIRES'].total_seconds()),
-        'refreshed_at': datetime.utcnow().isoformat()
+        'refreshed_at': utcnow().isoformat()
     }
     if current_app.config.get('AUTH_TOKENS_IN_BODY'):
         body['access_token'] = new_access_token
@@ -297,7 +295,7 @@ def logout():
     except Exception:
         jwt_claims = None
 
-    body = {'message': 'Logged out successfully', 'logged_out_at': datetime.utcnow().isoformat()}
+    body = {'message': 'Logged out successfully', 'logged_out_at': utcnow().isoformat()}
     if jwt_claims:
         current_user_id = get_jwt_identity()
         session_id = jwt_claims.get('session_id')
@@ -330,7 +328,7 @@ def logout_all_sessions():
     return jsonify({
         'message': 'All sessions logged out successfully',
         'sessions_terminated': session_count,
-        'logged_out_at': datetime.utcnow().isoformat()
+        'logged_out_at': utcnow().isoformat()
     })
 
 @auth_bp.route('/change-password', methods=['POST', 'PUT'])
@@ -339,7 +337,7 @@ def logout_all_sessions():
 def change_password():
     """Enhanced password change with security validation"""
     current_user_id = get_jwt_identity()
-    user = User.query.get(current_user_id)
+    user = db.session.get(User, current_user_id)
     
     if not user:
         return jsonify({'message': 'User not found'}), 404
@@ -377,7 +375,7 @@ def change_password():
     # invalid: the user logs in again with the new password.
     user.password = generate_password_hash(data['new_password'])
     user.must_change_password = False
-    user.password_changed_at = datetime.utcnow()
+    user.password_changed_at = utcnow()
     sessions_terminated = sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
@@ -392,7 +390,7 @@ def change_password():
     return jsonify({
         'message': 'Password changed successfully',
         'sessions_terminated': sessions_terminated,
-        'changed_at': datetime.utcnow().isoformat()
+        'changed_at': utcnow().isoformat()
     })
 
 @auth_bp.route('/forgot-password', methods=['POST'])
@@ -477,7 +475,7 @@ def reset_password():
     # Update password
     user = db.session.get(User, token_row.user_id)
     if not user or not user.is_active:
-        token_row.used_at = datetime.utcnow()
+        token_row.used_at = utcnow()
         db.session.commit()
         return jsonify({'message': 'User not found or inactive'}), 400
     
@@ -488,8 +486,8 @@ def reset_password():
     # Update password, consume the token and end every session (one transaction)
     user.password = generate_password_hash(data['new_password'])
     user.must_change_password = False
-    user.password_changed_at = datetime.utcnow()
-    token_row.used_at = datetime.utcnow()
+    user.password_changed_at = utcnow()
+    token_row.used_at = utcnow()
     sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
@@ -503,7 +501,7 @@ def reset_password():
     return jsonify({
         'message': 'Password reset successfully',
         'instructions': 'Please log in with your new password. All existing sessions have been terminated.',
-        'reset_at': datetime.utcnow().isoformat()
+        'reset_at': utcnow().isoformat()
     })
 
 @auth_bp.route('/me', methods=['GET'])
@@ -644,7 +642,7 @@ def send_password_change_notification(email, first_name):
         If you did not make this change, please contact your administrator immediately.
         
         Security Details:
-        - Time: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC
+        - Time: {utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC
         - All other sessions have been terminated for security
         
         Best regards,
@@ -737,7 +735,7 @@ def send_password_reset_confirmation(email, first_name):
         Your password has been successfully reset for your {current_app.config.get('ORG_NAME', 'NGO Accounting')} account.
         
         Security Details:
-        - Reset completed: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC
+        - Reset completed: {utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC
         - All existing sessions have been terminated
         
         You can now log in with your new password.

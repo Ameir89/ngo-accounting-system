@@ -1,6 +1,5 @@
 # backend/api/donors.py - Donor Management API
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
+from flask import Blueprint, request, jsonify
 from sqlalchemy import or_, func
 from models import GrantStatus, db, Donor, Grant
 from utils.decorators import check_permission
@@ -105,7 +104,7 @@ def create_donor():
 @check_permission('donor_update')
 def update_donor(donor_id):
     """Update an existing donor"""
-    donor = Donor.query.get_or_404(donor_id)
+    donor = db.get_or_404(Donor, donor_id)
     
     old_values = {
         'name': donor.name,
@@ -152,7 +151,7 @@ def update_donor(donor_id):
 @check_permission('donor_delete')
 def delete_donor(donor_id):
     """Delete a donor (soft delete)"""
-    donor = Donor.query.get_or_404(donor_id)
+    donor = db.get_or_404(Donor, donor_id)
     
     # Check if donor has active grants
     active_grants = Grant.query.filter_by(donor_id=donor_id, status=GrantStatus.ACTIVE).count()
@@ -176,7 +175,7 @@ def delete_donor(donor_id):
 @check_permission('donor_read')
 def get_donor_grants(donor_id):
     """Get all grants for a specific donor"""
-    donor = Donor.query.get_or_404(donor_id)
+    donor = db.get_or_404(Donor, donor_id)
     
     grants = Grant.query.filter_by(donor_id=donor_id).order_by(Grant.start_date.desc()).all()
     

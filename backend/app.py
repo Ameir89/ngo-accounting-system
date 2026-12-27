@@ -1,16 +1,11 @@
 # Enhanced Flask application with comprehensive security
 # backend/app.py
-from flask import Flask, request, jsonify, g
-from flask_cors import CORS
-from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
-from flask_marshmallow import Marshmallow
+from flask import Flask, request, jsonify
+from utils.clock import utcnow
+from flask_jwt_extended import JWTManager
 from flask_talisman import Talisman
 from flask_migrate import Migrate
-from datetime import datetime, timedelta
 import os
-from functools import wraps
-import json
-import logging
 
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations')
 from sqlalchemy import text
@@ -20,9 +15,7 @@ from utils.cors_config import setup_cors
 from utils.rate_limit import limiter
 from services.token_service import is_token_revoked
 from config import config
-from models import db, User, Role
-from utils.security import SecurityManager
-from utils.request_validator import RequestValidator
+from models import db
 from utils.error_handlers import setup_error_handlers
 from utils.observability import init_observability
 
@@ -136,32 +129,6 @@ def create_app(config_name=None, config_overrides=None):
         app.logger.info("Revoked JWT used for sub=%s", jwt_payload.get('sub'))
         return jsonify({'message': 'Token has been revoked'}), 401
 
-    # # Handle OPTIONS requests for all routes
-    # @app.before_request
-    # def handle_preflight():
-    #     if request.method == "OPTIONS":
-    #         response = jsonify()
-    #         response.headers.add("Access-Control-Allow-Origin", "*")
-    #         response.headers.add('Access-Control-Allow-Headers', "*")
-    #         response.headers.add('Access-Control-Allow-Methods', "*")
-    #         return response
-    
-    # # Request preprocessing
-    # @app.before_request
-    # def before_request():
-    #     # Security checks
-    #     if not security_manager.is_request_allowed(request):
-    #         return jsonify({'message': 'Request blocked by security policy'}), 403
-        
-    #     # Rate limiting for sensitive endpoints
-    #     if request.endpoint and any(sensitive in request.endpoint for sensitive in ['auth', 'admin']):
-    #         # Apply stricter rate limiting
-    #         pass
-        
-    #     # Log requests for audit
-    #     if request.method in ['POST', 'PUT', 'DELETE']:
-    #         app.logger.info(f"API Request: {request.method} {request.path} from {request.remote_addr}")
-    
     # Register blueprints with version prefix
     api_prefix = '/api/v1'
     
@@ -199,7 +166,7 @@ def create_app(config_name=None, config_overrides=None):
     @app.route('/api/v1/health')  # the frontend calls it under the API prefix
     def health_check():
         import secrets as _secrets
-        now = datetime.utcnow().isoformat()
+        now = utcnow().isoformat()
         try:
             db.session.execute(text('SELECT 1'))
             db.session.commit()

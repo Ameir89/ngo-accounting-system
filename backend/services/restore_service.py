@@ -18,6 +18,7 @@ Like backup_service, pg_restore runs without a shell with PGPASSWORD in its
 environment, so passwords never reach the command line or the logs.
 """
 import json
+from utils.clock import utcnow
 import os
 import shutil
 import subprocess
@@ -184,6 +185,11 @@ def _restore_through_psql(target_url, dump_path, timeout):
                 if process.poll() is None:
                     process.kill()
                 process.wait()
+            for stream in (producer.stdout, consumer.stdin):
+                try:
+                    stream.close()
+                except OSError:
+                    pass  # the pipe is already broken; nothing left to flush
         if timed_out:
             raise RestoreError('pg_restore timed out')
         for name, process, err in (('psql', consumer, psql_err), ('pg_restore', producer, restore_err)):
@@ -290,7 +296,7 @@ def _restore_verified(manifest, master, workdir, target_url, uploads_target, tim
     report = {
         'backup': manifest['database']['file'],
         'backup_created_at': manifest['created_at'],
-        'restored_at': datetime.utcnow().isoformat() + 'Z',
+        'restored_at': utcnow().isoformat() + 'Z',
         'target': make_url(target_url).render_as_string(hide_password=True),
         'steps': steps,
         'method': method,
@@ -352,7 +358,7 @@ def backup_health(folder=None, max_age_hours=26, now=None):
 
     Returns {'ok', 'latest', 'age_hours', 'max_age_hours', 'problems'}.
     """
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     problems = []
     backups = list_backups(folder or backup_folder())
     latest = next((b for b in backups if b['manifest']), None)

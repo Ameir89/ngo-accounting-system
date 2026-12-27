@@ -14,12 +14,12 @@ approved invoices, which /suppliers/reconciliation/ap shows side by side.
 Invoices recorded before these postings existed (no journal entry) are
 listed there separately.
 """
-from datetime import datetime
 from decimal import Decimal
+from utils.clock import utcnow
 
 from sqlalchemy import func
 
-from models import db, Account, AccountType, JournalEntry, JournalEntryLine, Payment, SupplierInvoice
+from models import db, AccountType, JournalEntry, JournalEntryLine, Payment, SupplierInvoice
 from services import attachment_service, budget_control
 from services import posting_service as posting
 from services.posting_service import PostingError
@@ -88,7 +88,7 @@ def approve_invoice(invoice, user):
     invoice.journal_entry_id = entry.id
     invoice.status = 'pending'
     invoice.approved_by = user.id
-    invoice.approved_at = datetime.utcnow()
+    invoice.approved_at = utcnow()
     return warnings
 
 

@@ -17,12 +17,13 @@
   duties on, the reversal is created *submitted* and another user posts it
   (Phase 7); a rejected reversal can be resubmitted or deleted, not edited.
 """
-from datetime import datetime, date
+from datetime import date
+from utils.clock import utcnow
 from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, request, jsonify, g
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
 from models import (
     db, JournalEntry, JournalEntryLine, JournalEntryType, Account, Currency, CostCenter, Project
@@ -43,6 +44,7 @@ def _visible_entry(entry):
     return entry
 
 from utils.numbering import save_with_unique_number
+from utils.query_params import parse_date
 
 journals_bp = Blueprint('journals', __name__)
 
@@ -92,7 +94,7 @@ def _validate_entry_payload(data):
         return None, _error('Journal entry must have at least 2 lines')
 
     try:
-        entry_date = datetime.strptime(data['entry_date'], '%Y-%m-%d').date()
+        entry_date = parse_date(data['entry_date'])
     except (TypeError, ValueError):
         return None, _error('Invalid entry_date format. Use YYYY-MM-DD')
 
@@ -324,9 +326,9 @@ def get_journal_entries():
     query = scope_service.filter_journal_entries(query)
     try:
         if start_date:
-            query = query.filter(JournalEntry.entry_date >= datetime.strptime(start_date, '%Y-%m-%d').date())
+            query = query.filter(JournalEntry.entry_date >= parse_date(start_date))
         if end_date:
-            query = query.filter(JournalEntry.entry_date <= datetime.strptime(end_date, '%Y-%m-%d').date())
+            query = query.filter(JournalEntry.entry_date <= parse_date(end_date))
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
     if entry_type:
@@ -400,7 +402,7 @@ def create_journal_entry():
 @check_permission('journal_read')
 def get_journal_entry(entry_id):
     """Get a single journal entry with its lines"""
-    return jsonify(_serialize_entry(_visible_entry(JournalEntry.query.get_or_404(entry_id))))
+    return jsonify(_serialize_entry(_visible_entry(db.get_or_404(JournalEntry, entry_id))))
 
 
 def _require_draft(entry, action):
@@ -420,7 +422,7 @@ def _require_draft(entry, action):
 @check_permission('journal_update')
 def update_journal_entry(entry_id):
     """Replace a draft entry."""
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     refused = _require_draft(entry, 'modified')
     if refused:
         return refused
@@ -455,13 +457,13 @@ def update_journal_entry(entry_id):
 @check_permission('journal_create')
 def submit_journal_entry(entry_id):
     """Send a draft for review."""
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     refused = _require_draft(entry, 'submitted')
     if refused:
         return refused
     entry.status = posting.STATUS_SUBMITTED
     entry.submitted_by = g.current_user.id
-    entry.submitted_at = datetime.utcnow()
+    entry.submitted_at = utcnow()
     log_audit_trail('journal_entries', entry.id, 'SUBMIT', old_values={'status': 'draft'},
                     new_values={'status': entry.status}, commit=False)
     db.session.commit()
@@ -471,7 +473,7 @@ def submit_journal_entry(entry_id):
 @journals_bp.route('/<int:entry_id>/approve', methods=['POST'])
 @check_permission('journal_approve')
 def approve_journal_entry(entry_id):
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     if entry.status != posting.STATUS_SUBMITTED:
         return jsonify({'message': f'Only submitted entries can be approved; this entry is {entry.status}'}), 409
     try:
@@ -486,7 +488,7 @@ def approve_journal_entry(entry_id):
     data = request.get_json(silent=True) or {}
     entry.status = posting.STATUS_APPROVED
     entry.approved_by = g.current_user.id
-    entry.approved_at = datetime.utcnow()
+    entry.approved_at = utcnow()
     if data.get('notes'):
         entry.review_notes = data['notes']
     log_audit_trail('journal_entries', entry.id, 'APPROVE', old_values={'status': 'submitted'},
@@ -499,7 +501,7 @@ def approve_journal_entry(entry_id):
 @check_permission('journal_approve')
 def reject_journal_entry(entry_id):
     """Return a submitted or approved entry to draft with the reviewer's reason."""
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     if entry.status not in (posting.STATUS_SUBMITTED, posting.STATUS_APPROVED):
         return jsonify({'message': f'Only submitted or approved entries can be rejected; this entry is {entry.status}'}), 409
     reason = ((request.get_json(silent=True) or {}).get('reason') or '').strip()
@@ -524,7 +526,7 @@ def reject_journal_entry(entry_id):
 @check_permission('journal_post')
 def post_journal_entry(entry_id):
     """Post a submitted (or, above the threshold, approved) entry."""
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     try:
         attachment_service.require('journal_entry', entry.id, posting.entry_base_total(entry))
         warnings = budget_control.check_spending(_budget_items(entry))
@@ -555,7 +557,7 @@ def reverse_journal_entry(entry_id):
     above the approval threshold, approved) by another user, like any manual
     entry; otherwise it is posted at once.
     """
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     data = request.get_json(silent=True) or {}
 
     if not entry.is_posted:
@@ -569,7 +571,7 @@ def reverse_journal_entry(entry_id):
         return jsonify({'message': f'Entry already reversed by {existing.entry_number}'}), 400
 
     try:
-        reversal_date = (datetime.strptime(data['reversal_date'], '%Y-%m-%d').date()
+        reversal_date = (parse_date(data['reversal_date'])
                          if data.get('reversal_date') else date.today())
     except (TypeError, ValueError):
         return jsonify({'message': 'Invalid reversal_date format. Use YYYY-MM-DD'}), 400
@@ -636,7 +638,7 @@ def unpost_journal_entry(entry_id):
 @check_permission('journal_delete')
 def delete_journal_entry(entry_id):
     """Delete a draft entry"""
-    entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
+    entry = _visible_entry(db.get_or_404(JournalEntry, entry_id))
     refused = _require_draft(entry, 'deleted')
     if refused:
         return refused

@@ -1,6 +1,5 @@
 # backend/utils/error_handlers.py
 from flask import jsonify
-import logging
 
 def setup_error_handlers(app):
     """Setup comprehensive error handlers"""
@@ -62,6 +61,7 @@ def setup_error_handlers(app):
     from services.posting_service import PostingError
     from services.dimensions import DimensionError
     from services.two_factor_service import TwoFactorError
+    from utils.query_params import InputError
     from marshmallow import ValidationError
     from sqlalchemy.exc import IntegrityError
     from werkzeug.exceptions import HTTPException
@@ -73,6 +73,7 @@ def setup_error_handlers(app):
 
     @app.errorhandler(DimensionError)
     @app.errorhandler(TwoFactorError)
+    @app.errorhandler(InputError)
     def domain_value_error(error):
         _rollback()
         return jsonify({'message': str(error)}), 400
@@ -86,6 +87,18 @@ def setup_error_handlers(app):
         _rollback()
         app.logger.warning('Integrity error: %s', error.orig.__class__.__name__ if error.orig else error)
         return jsonify({'message': 'The change conflicts with existing data (duplicate or referenced record)'}), 409
+
+    # Every JSON body the API accepts is an object: refuse anything else
+    # (a list, a number, a string) before a view calls data.get(...) on it.
+    # Invalid JSON is left to the view's own get_json() (400).
+    @app.before_request
+    def json_body_must_be_an_object():
+        from flask import request
+        if request.method in ('POST', 'PUT', 'PATCH') and request.is_json:
+            data = request.get_json(silent=True)
+            if data is not None and not isinstance(data, dict):
+                return jsonify({'message': 'The request body must be a JSON object'}), 400
+        return None
 
     @app.errorhandler(Exception)
     def handle_exception(e):

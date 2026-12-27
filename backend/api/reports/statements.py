@@ -1,13 +1,14 @@
 # backend/api/reports/statements.py
 """Core financial statements: trial balance, balance sheet, income statement, cash flow."""
 from flask import request, jsonify, send_file
+from utils.clock import utcnow
 from sqlalchemy import func, and_, or_
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from models import db, Account, AccountType, JournalEntry, JournalEntryLine
 from utils.decorators import check_permission
 from services import scope_service
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 from services.posting_service import base_currency_code
 from .blueprint import reports_bp, validator
 from .financial_data import build_trial_balance, build_balance_sheet, build_income_statement
@@ -26,7 +27,7 @@ def trial_balance():
     report_format = request.args.get('format', 'json')
     
     try:
-        as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
+        as_of_date = parse_date(as_of_date_str)
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
 
@@ -63,7 +64,7 @@ def balance_sheet():
     comparative = parse_bool(request.args.get('comparative', False))
 
     try:
-        as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
+        as_of_date = parse_date(as_of_date_str)
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
 
@@ -77,7 +78,7 @@ def balance_sheet():
         'report_info': {
             'report_name': 'Balance Sheet',
             'as_of_date': as_of_date.isoformat(),
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'currency': base_currency_code(),
             'is_comparative': comparative
         },
@@ -125,8 +126,8 @@ def income_statement():
     comparative = parse_bool(request.args.get('comparative', False))
 
     try:
-        start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
-        end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        start_date = parse_date(start_date_str)
+        end_date = parse_date(end_date_str)
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
 
@@ -146,7 +147,7 @@ def income_statement():
         'report_info': {
             'report_name': 'Statement of Activities',
             'period': f"{start_date.isoformat()} to {end_date.isoformat()}",
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'currency': base_currency_code()
         },
         'current_period': current,
@@ -197,8 +198,8 @@ def cash_flow_statement():
     end_date_str = request.args.get('end_date')
     
     try:
-        start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
-        end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
+        start_date = parse_date(start_date_str)
+        end_date = parse_date(end_date_str)
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
     
@@ -310,7 +311,7 @@ def cash_flow_statement():
         'report_info': {
             'report_name': 'Statement of Cash Flows',
             'period': f"{start_date.isoformat()} to {end_date.isoformat()}",
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'currency': base_currency_code()
         },
         'cash_flow_summary': {

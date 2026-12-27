@@ -8,8 +8,8 @@ Matrix       GET/POST /approval-rules, PUT/DELETE /approval-rules/<id>
 Delegation   GET/POST /delegations, POST /delegations/<id>/revoke
 Me           GET /my-authority
 """
-from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from utils.clock import utcnow
 
 from flask import Blueprint, g, jsonify, request
 
@@ -18,7 +18,7 @@ from services import approval_service, scope_service
 from services.audit_service import log_audit_trail
 from utils.decorators import check_permission
 from utils.permissions import missing_for, user_permission_set
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 
 governance_bp = Blueprint('governance', __name__)
 
@@ -45,7 +45,7 @@ def _id(value, field):
 
 def _date(value, field):
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
+        return parse_date(str(value))
     except (TypeError, ValueError):
         raise BadRequest(f'{field} is required (YYYY-MM-DD)')
 
@@ -378,7 +378,7 @@ def revoke_delegation(delegation_id):
     if not delegation.is_active:
         return jsonify({'message': 'The delegation is already revoked'}), 409
     delegation.is_active = False
-    delegation.revoked_at = datetime.utcnow()
+    delegation.revoked_at = utcnow()
     log_audit_trail('delegations', delegation.id, 'REVOKE', new_values={'is_active': False}, commit=False)
     db.session.commit()
     return jsonify(approval_service.serialize_delegation(delegation))

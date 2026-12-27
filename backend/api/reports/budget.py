@@ -1,9 +1,9 @@
 # backend/api/reports/budget.py
 """Budget against actuals."""
 from flask import request, jsonify
-from datetime import datetime
+from utils.clock import utcnow
 from decimal import Decimal
-from models import Budget, BudgetLine
+from models import db, Budget, BudgetLine
 from utils.decorators import check_permission
 from services import scope_service
 from services.actuals_service import budget_actual
@@ -24,7 +24,7 @@ def budget_comparison_report():
     period = request.args.get('period', 'monthly')
     
     if budget_id:
-        budgets = [Budget.query.get_or_404(budget_id)]
+        budgets = [db.get_or_404(Budget, budget_id)]
     else:
         budgets = Budget.query.filter_by(is_active=True).all()
     
@@ -91,7 +91,7 @@ def budget_comparison_report():
         'report_info': {
             'report_name': 'Budget vs Actual Comparison',
             'period_type': period,
-            'generated_at': datetime.utcnow().isoformat()
+            'generated_at': utcnow().isoformat()
         },
         'comparisons': comparison_data,
         'total_budgets': len(comparison_data)

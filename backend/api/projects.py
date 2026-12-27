@@ -1,13 +1,12 @@
 # backend/api/projects.py - Project Management API
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
-from sqlalchemy import or_, func
-from datetime import datetime, date
+from flask import Blueprint, request, jsonify
+from sqlalchemy import or_
+from datetime import date
 from decimal import Decimal
-from models import db, Project, CostCenter, Grant, Budget, JournalEntryLine, JournalEntry
+from models import db, Project, CostCenter, Grant, Budget, JournalEntryLine
 from utils.decorators import check_permission
 from services import scope_service
-from utils.query_params import parse_bool
+from utils.query_params import parse_bool, parse_date
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from utils.numbering import next_number
@@ -55,8 +54,8 @@ def _serialize_project(project, total_expenses):
 def _parse_project_dates(data, project=None):
     """Return (start_date, end_date, error_message)."""
     try:
-        start = datetime.strptime(data['start_date'], '%Y-%m-%d').date() if data.get('start_date') else None
-        end = datetime.strptime(data['end_date'], '%Y-%m-%d').date() if data.get('end_date') else None
+        start = parse_date(data['start_date']) if data.get('start_date') else None
+        end = parse_date(data['end_date']) if data.get('end_date') else None
     except (TypeError, ValueError):
         return None, None, 'Dates must use YYYY-MM-DD'
     if project is not None:
@@ -144,7 +143,7 @@ def create_project():
             return jsonify({'message': f'{field} is required'}), 400
     
     # Verify cost center exists
-    cost_center = CostCenter.query.get(data['cost_center_id'])
+    cost_center = db.session.get(CostCenter, data['cost_center_id'])
     if not cost_center:
         return jsonify({'message': 'Cost center not found'}), 400
     
@@ -280,14 +279,14 @@ def delete_project(project_id):
 @check_permission('project_read')
 def get_project_expenses(project_id):
     """Get detailed expense report for a project"""
-    project = scope_service.require_project_visible(Project.query.get_or_404(project_id))
+    project = scope_service.require_project_visible(db.get_or_404(Project, project_id))
     
     start_date = request.args.get('start_date')
     end_date = request.args.get('end_date')
     
     try:
-        period_start = datetime.strptime(start_date, '%Y-%m-%d').date() if start_date else None
-        period_end = datetime.strptime(end_date, '%Y-%m-%d').date() if end_date else None
+        period_start = parse_date(start_date) if start_date else None
+        period_end = parse_date(end_date) if end_date else None
     except ValueError:
         return jsonify({'message': 'Dates must use YYYY-MM-DD'}), 400
 
@@ -355,7 +354,7 @@ def _apply_activity_plan(activity, data):
     try:
         for field in ('start_date', 'end_date'):
             if field in data:
-                setattr(activity, field, datetime.strptime(data[field], '%Y-%m-%d').date() if data[field] else None)
+                setattr(activity, field, parse_date(data[field]) if data[field] else None)
     except (TypeError, ValueError):
         return 'Dates must use YYYY-MM-DD'
     if activity.start_date and activity.end_date and activity.end_date < activity.start_date:
@@ -430,7 +429,7 @@ def create_project_activity(project_id):
 @check_permission('project_update')
 def update_project_activity(activity_id):
     from models import ProjectActivity
-    activity = ProjectActivity.query.get_or_404(activity_id)
+    activity = db.get_or_404(ProjectActivity, activity_id)
     project = _visible_project_or_404(activity.project_id)
     if project.status == 'closed':
         return jsonify({'message': 'The project is closed'}), 409

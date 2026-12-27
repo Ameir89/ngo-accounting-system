@@ -18,7 +18,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `backend/app.py` | Application factory `create_app()` and the module-level `app` used by gunicorn (`app:app`) |
 | `backend/config.py` | `Config`, `DevelopmentConfig`, `ProductionConfig`, `TestingConfig`; every setting is read from the environment |
 | `backend/models.py` | All SQLAlchemy models (one file), plus `_index_foreign_keys()` which indexes every foreign key |
-| `backend/api/` | One Flask blueprint per area (`auth.py`, `journals.py`, `treasury.py`, ...); `reports/` is a package (see 2.1) |
+| `backend/api/` | One Flask blueprint per area (`auth.py`, `journals.py`, `treasury.py`, ...); `reports/`, `users/` and `suppliers/` are packages (see 2.1) |
 | `backend/services/` | Business logic used by the blueprints and the jobs (posting, actuals, budget control, depreciation, backups, ...) |
 | `backend/utils/` | Cross-cutting helpers: permission decorator, permissions catalogue, request schemas, error handlers, observability, CORS, rate limiter |
 | `backend/migrations/` | Alembic (Flask-Migrate) environment and the revisions `0001` ... `0008` |
@@ -31,9 +31,9 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `docker/` | `Dockerfile.backend`, `Dockerfile.frontend`, `nginx.conf` (production TLS + `/api` proxy) |
 | `docker-compose.yml` / `docker-compose.prod.yml` | Development stack / production stack |
 | `.github/workflows/ci.yml` | CI pipeline |
-| `requirements.txt` (repository root) | Pinned Python dependencies used by CI and the Docker image |
-
-`backend/config-old.py` and `backend/additional_api_endpoints.py` are not imported by the application.
+| `requirements.txt` (repository root) | Pinned production Python dependencies (the Docker image installs only these) |
+| `requirements-dev.txt` (repository root) | `-r requirements.txt` plus the test and lint tools (pytest, pytest-cov, flake8, pip-audit) |
+| `backend/.coveragerc`, `backend/pytest.ini` | Coverage settings (CI fails under 70%) and the pytest warning policy (see 8.1) |
 
 ---
 
@@ -67,7 +67,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `/api/v1/reports` | `api/reports/` (package: `blueprint.py`, `financial_data.py` builders, `statements.py`, `programme.py`, `aging.py`, `budget.py`) |
 | `/api/v1/grants` | `api/grants.py` and `api/grant_management.py` |
 | `/api/v1/projects` | `api/projects.py` and `api/project_management.py` |
-| `/api/v1/suppliers` | `api/suppliers.py` |
+| `/api/v1/suppliers` | `api/suppliers/` (package: `blueprint.py`, `directory.py`, `purchase_orders.py`, `invoices.py`, `payments.py`, `analytics.py`) |
 | `/api/v1/assets` | `api/assets.py` |
 | `/api/v1/cost-centers` | `api/cost_centers.py` |
 | `/api/v1/donors` | `api/donors.py` |
@@ -75,7 +75,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `/api/v1/currencies` | `api/currencies.py` |
 | `/api/v1/dashboard` | `api/dashboard.py` |
 | `/api/v1/data-exchange` | `api/data_exchange.py` |
-| `/api/v1/users` | `api/users.py` |
+| `/api/v1/users` | `api/users/` (package: `blueprint.py`, `guards.py` privilege checks, `accounts.py`, `passwords.py`, `activity.py`, `roles.py`, `analytics.py`) |
 | `/api/v1/organization` | `api/organization.py` |
 | `/api/v1/audit` | `api/audit.py` |
 | `/api/v1/fiscal-years` | `api/periods.py` |
@@ -108,11 +108,14 @@ Two blueprints share the `/grants` and `/projects` prefixes; route paths must no
 | `rate_limit.py` | Shared Flask-Limiter instance (`limiter`) |
 | `validators.py` | `validate_email`, `validate_password` and other field validators |
 | `numbering.py` | `save_with_unique_number()` / `next_number()` for document numbers such as `JE202612` + 4 digits |
-| `query_params.py` | `parse_bool()` for boolean query strings |
-| `account_rules.py`, `helpers.py` | Account helpers, JSON encoder, formatting helpers |
+| `query_params.py` | `parse_bool()`, `parse_date(value, field)` and `parse_decimal(value, field)`; malformed input raises `InputError`, answered as 400 |
+| `clock.py` | `utcnow()` (naive UTC, replaces the deprecated `datetime.utcnow()`) and `utc_from_timestamp()` |
+| `account_rules.py` | Account helpers |
 
-`utils/security.py` (`SecurityManager`) is imported by `app.py` but not used; the request filter that
-called it is commented out. `utils/decorators.rate_limit` is a no-op placeholder: use `@limiter.limit(...)`.
+Rate limits are declared per route with `@limiter.limit(...)` from `utils/rate_limit.py`.
+Read request values with the `query_params` parsers, not `datetime.strptime` or `Decimal(...)` directly:
+a bad value then gets a 400 with a clear message instead of a 500. A JSON body that is not an object is
+refused with 400 before any route runs (`utils/error_handlers.py`).
 
 ### 2.3 Error handling (`utils/error_handlers.py`)
 
@@ -198,7 +201,7 @@ The endpoints under `/auth/2fa`, `/auth/me`, `/auth/sessions`, `/auth/logout-all
 password can still reach them.
 
 Endpoints that let one user change another's account or role call `_beyond_actor` / `_target_guard`
-(`api/users.py`, built on `utils/permissions.missing_for`): nobody may hand out, or act on accounts holding,
+(`api/users/guards.py`, built on `utils/permissions.missing_for`): nobody may hand out, or act on accounts holding,
 permissions they do not hold. Use them in any new user or role endpoint.
 
 Every permission used in `check_permission('...')` must be declared in `PERMISSION_GROUPS`;
@@ -445,7 +448,7 @@ with `@shared_task(name='tasks.<name>')` calling `_tracked('<name>', run_<name>)
 ```bash
 python -m venv venv
 source venv/bin/activate            # Windows: venv\Scripts\activate
-pip install -r requirements.txt     # from the repository root
+pip install -r requirements-dev.txt # from the repository root: production pins + test/lint tools
 cd backend
 ```
 
@@ -493,7 +496,14 @@ nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`.
 cd backend
 python -m pytest                       # whole suite (pytest.ini: testpaths=tests, pythonpath=., -q)
 python -m pytest tests/test_journals.py -k reverse
+python -m pytest --cov --cov-report=term-missing   # coverage, as CI measures it (.coveragerc)
+python -m flake8 --select=F --exclude=migrations . # lint, as CI runs it (undefined names, unused imports)
 ```
+
+Coverage is measured over the application (`tests/`, `migrations/` and `scripts/` are left out); CI fails
+under 70%. `pytest.ini` shows warnings instead of hiding them: a `DeprecationWarning` raised from this
+project's own modules, and SQLAlchemy's `LegacyAPIWarning` (`Model.query.get()`: use `db.session.get()` or
+`db.get_or_404()`), fail the run. Use `utils.clock.utcnow()`, not `datetime.utcnow()`.
 
 `conftest.py` sets `DATABASE_URL=sqlite:///:memory:` if it is not set, because `app.py` builds a module-level
 app at import time.
@@ -559,7 +569,9 @@ its ES module.
 `test_permissions.py` (permission catalogue and role matrix), `test_performance.py` (query counts must
 not grow with the number of rows: N+1 guard), `test_security.py`, `test_auth_state.py`,
 `test_cookie_auth_2fa.py`, `test_observability.py`, `test_backup.py`, `test_backup_encryption.py`,
-`test_reports_package.py` (the report URLs and endpoint names), `test_e2e_core_flows.py`.
+`test_api_packages.py` (the URLs, methods and endpoint names of the `reports`, `users` and `suppliers`
+packages), `test_malformed_input.py` (sends malformed query strings and bodies to every `/api/v1` route:
+none may answer 500), `test_e2e_core_flows.py`.
 
 ---
 
@@ -569,11 +581,13 @@ Runs on pushes to `main` and on every pull request, with `permissions: contents:
 
 | Job | Steps |
 |---|---|
-| `backend` (Backend tests) | Python 3.11, `pip install -r requirements.txt`, `python -m pytest` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
+| `backend` (Backend tests) | Python 3.11, `pip install -r requirements-dev.txt`, `flake8 --select=F --exclude=migrations .`, then `python -m pytest --cov --cov-fail-under=70` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
 | `migrations` (Migrations on PostgreSQL) | `postgres:15` service; `pytest tests/test_migrations.py` with `MIGRATION_TEST_DATABASE_URL`; then `pytest tests/test_restore.py -rs` with `RESTORE_TEST_DATABASE_URL` (real backup/restore round trips) |
 | `frontend` (Frontend tests and build) | Node 18, `npm ci`, `npm run test:ci`, then `npm run build` with `CI=true` (warnings fail the build), `REACT_APP_API_URL=/api/v1` and `INLINE_RUNTIME_CHUNK=false`; fails on an inline `<script>` in `index.html` |
+| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins) and `npm audit --omit=dev --audit-level=critical` in `frontend/` |
 
-CI does not run `pip-audit` or `npm audit`; run them before each release (see the security guide).
+The npm gate is `critical` because the remaining `react-router` 6 advisories are fixed only in v7, a
+breaking upgrade (see the security guide). Raise the level once that upgrade is done.
 
 ---
 

@@ -1,12 +1,9 @@
 # backend/api/budgets.py - Budget Management API
 from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
-from sqlalchemy import or_, func, and_
-from datetime import datetime, date
+from utils.clock import utcnow
 from decimal import Decimal
 from models import (
-    db, Budget, BudgetLine, BudgetRevision, BudgetTransfer, Project, Account, CostCenter,
-    JournalEntry, JournalEntryLine, AccountType
+    db, Budget, BudgetLine, BudgetRevision, BudgetTransfer, Project, Account, CostCenter
 )
 from utils.decorators import check_permission
 from services import scope_service
@@ -14,6 +11,7 @@ from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
 from services.financial_calculations import FinancialCalculationService
 from services.actuals_service import budget_actual
+from utils.query_params import parse_date
 
 budgets_bp = Blueprint('budgets', __name__)
 validator = RequestValidator()
@@ -82,7 +80,7 @@ def _serialize_line(line):
 
 def _parse_date(value, field):
     try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date(), None
+        return parse_date(str(value)), None
     except (TypeError, ValueError):
         return None, f'{field} must use YYYY-MM-DD'
 
@@ -307,7 +305,7 @@ def submit_budget(budget_id):
     old_values = _audit_values(budget)
     budget.status = 'submitted'
     budget.submitted_by = _current_user_id()
-    budget.submitted_at = datetime.utcnow()
+    budget.submitted_at = utcnow()
     budget.review_notes = None
     log_audit_trail('budgets', budget.id, 'SUBMIT', old_values=old_values,
                     new_values=_audit_values(budget), commit=False)
@@ -343,7 +341,7 @@ def _review(budget_id, approve):
     if approve:
         budget.status = 'approved'
         budget.approved_by = reviewer_id
-        budget.approved_at = datetime.utcnow()
+        budget.approved_at = utcnow()
     else:
         budget.status = 'draft'
     budget.review_notes = notes
@@ -370,7 +368,7 @@ def reject_budget(budget_id):
 @check_permission('budget_read')
 def get_budget_lines(budget_id):
     """Get budget lines for a specific budget"""
-    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    budget = scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     
     budget_lines = BudgetLine.query.filter_by(budget_id=budget_id).join(Account).all()
     
@@ -410,7 +408,7 @@ def get_budget_lines(budget_id):
 @check_permission('budget_read')
 def get_budget_variance_analysis(budget_id):
     """Get detailed variance analysis for a budget"""
-    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    budget = scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     
     # Get all budget lines with actual vs budgeted analysis
     budget_lines = BudgetLine.query.filter_by(budget_id=budget_id).join(Account).all()
@@ -476,7 +474,7 @@ def _available_floor(line):
 def get_budget_availability(budget_id):
     """Per line: budgeted, actual, committed (open purchase orders) and available."""
     from services import budget_control
-    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    budget = scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     lines = []
     for line in budget.lines:
         status = budget_control.availability(line)
@@ -500,7 +498,7 @@ def _serialize_revision(revision):
 @budgets_bp.route('/<int:budget_id>/revisions', methods=['GET'])
 @check_permission('budget_read')
 def list_budget_revisions(budget_id):
-    scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     revisions = BudgetRevision.query.filter_by(budget_id=budget_id).order_by(BudgetRevision.id.desc()).all()
     transfers = BudgetTransfer.query.filter_by(budget_id=budget_id).order_by(BudgetTransfer.id.desc()).all()
     return jsonify({
@@ -520,7 +518,7 @@ def propose_budget_revision(budget_id):
     Another user with budget_approve applies it.
     """
     import json
-    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    budget = scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     if budget.status != 'approved':
         return jsonify({'message': 'Only approved budgets are revised; edit a draft directly'}), 409
     if BudgetRevision.query.filter_by(budget_id=budget.id, status='submitted').first():
@@ -566,7 +564,7 @@ def review_budget_revision(revision_id, action):
     import json
     if action not in ('approve', 'reject'):
         return jsonify({'message': 'Unknown action'}), 404
-    revision = BudgetRevision.query.get_or_404(revision_id)
+    revision = db.get_or_404(BudgetRevision, revision_id)
     if revision.status != 'submitted':
         return jsonify({'message': f'This revision is {revision.status}'}), 409
     if revision.created_by == _current_user_id():
@@ -602,7 +600,7 @@ def review_budget_revision(revision_id, action):
         revision.snapshot = json.dumps(snapshot)
         revision.status = 'approved'
     revision.reviewed_by = _current_user_id()
-    revision.reviewed_at = datetime.utcnow()
+    revision.reviewed_at = utcnow()
     revision.review_notes = notes
     log_audit_trail('budget_revisions', revision.id, action.upper(), new_values={
         'budget_id': revision.budget_id, 'version': revision.version, 'notes': notes}, commit=False)
@@ -618,7 +616,7 @@ def transfer_between_lines(budget_id):
     Body: {from_line_id, to_line_id, amount, reason}. The source line cannot go
     below what is already spent or committed.
     """
-    budget = scope_service.require_budget_visible(Budget.query.get_or_404(budget_id))
+    budget = scope_service.require_budget_visible(db.get_or_404(Budget, budget_id))
     if budget.status != 'approved':
         return jsonify({'message': 'Transfers apply to approved budgets'}), 409
     data = request.get_json(silent=True) or {}

@@ -4,7 +4,8 @@
 Two app instances on one database file stand in for two Gunicorn workers (or
 for the same server before and after a restart).
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
+from utils.clock import utcnow
 
 import pytest
 
@@ -79,7 +80,7 @@ def test_account_lockout_applies_from_every_ip_and_expires(workers):
     assert _login(client, username='manager', ip='10.9.9.1').status_code == 200  # other accounts unaffected
     with first.app_context():
         LoginAttempt.query.filter_by(username='admin').update(
-            {'attempted_at': datetime.utcnow() - timedelta(minutes=16)})
+            {'attempted_at': utcnow() - timedelta(minutes=16)})
         db.session.commit()
     assert _login(client, ip='10.1.1.1').status_code == 200
 
@@ -111,7 +112,7 @@ def test_ip_lockout_needs_more_failures_and_expires(workers):
     assert blocked.status_code == 429 and blocked.get_json()['code'] == 'ip_locked'
     assert _login(client, username='manager', ip='10.1.1.1').status_code == 200
     with first.app_context():
-        db.session.get(IpLockout, '10.9.9.9').locked_until = datetime.utcnow() - timedelta(seconds=1)
+        db.session.get(IpLockout, '10.9.9.9').locked_until = utcnow() - timedelta(seconds=1)
         db.session.commit()
     assert _login(client, username='manager', ip='10.9.9.9').status_code == 200
 
@@ -197,7 +198,7 @@ def test_new_reset_request_invalidates_previous_token(client, sent_tokens):
 
 def test_expired_reset_token_rejected(client, sent_tokens):
     _forgot(client)
-    PasswordResetToken.query.one().expires_at = datetime.utcnow() - timedelta(seconds=1)
+    PasswordResetToken.query.one().expires_at = utcnow() - timedelta(seconds=1)
     db.session.commit()
     response = _reset(client, sent_tokens[-1])
     assert response.status_code == 400 and 'expired' in response.get_json()['message']

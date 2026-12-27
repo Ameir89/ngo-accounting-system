@@ -134,7 +134,7 @@ keeps it out of `Referer` headers.
 ## 3. Two-factor authentication (TOTP)
 
 Implementation: `backend/services/two_factor_service.py`, endpoints in `backend/api/auth.py` and
-`backend/api/users.py`.
+`backend/api/users/` (`accounts.py`, `roles.py`).
 
 | Aspect | Implementation |
 |---|---|
@@ -230,7 +230,7 @@ scope.
 ### 4.5 User and role administration (Phase 7)
 
 Whoever manages users and roles can only hand out, or act on accounts that hold, permissions they hold
-themselves (`utils/permissions.py`, `api/users.py`). A full administrator (`'*'`) is not limited. For
+themselves (`utils/permissions.py`, `api/users/guards.py`). A full administrator (`'*'`) is not limited. For
 anybody else, `403 {code: "privilege_escalation", missing_permissions}` answers an attempt to:
 
 - create or edit a role with a permission they lack (or `'*'`), or edit a role stronger than them;
@@ -495,7 +495,18 @@ From the README ("Dependency audit"):
 - **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
   part of the static build that nginx serves.
 
-Repeat before each release (CI does not run these):
+CI runs both on every push and pull request (the `audit` job in `.github/workflows/ci.yml`):
+
+- `pip-audit -r requirements.txt` fails on any known vulnerability in the production pins, except the
+  Pillow advisory above, which is ignored by its ID until a fixed release exists.
+- `npm audit --omit=dev --audit-level=critical` fails on a critical advisory in the packages that ship in
+  the browser build. The gate is `critical` because of the react-router 6 advisories above; raise it to
+  `high` after the move to react-router 7.
+- Phase 9 removed the one critical runtime finding: `recharts` 3.5 listed `eslint` (and through it
+  `cross-spawn`, `minimatch`, `js-yaml`, `flatted`) as a runtime dependency. 3.11 does not, and
+  `react-scripts` is now a development dependency.
+
+Run them by hand too before a release, without the exception, to see whether it can be dropped:
 
 ```bash
 pip-audit -r requirements.txt
@@ -555,7 +566,7 @@ control.
 | 15 | `./backups`, `./uploads`, `./logs` mode `700`, owned by the container user | `ls -ld` |
 | 16 | `BACKUP_ENCRYPTION_KEY` set, stored in two places off the server, `BACKUP_REQUIRE_ENCRYPTION=true`; off-site, versioned backup copy configured and a restore tested (`RESTORE_DRILL_DATABASE_URL` set for the weekly drill) | [Operations runbook](operations-runbook.md) sections 3.4 and 5 |
 | 17 | `ORG_EMAIL` and mail settings configured for the worker so backup and drill alerts arrive | Trigger `tasks.verify_backups` |
-| 18 | `pip-audit` and `npm audit --omit=dev` run on the release; images pulled fresh | Section 11 |
+| 18 | The CI `audit` job passed on the release commit, and `pip-audit` / `npm audit --omit=dev` were run by hand without exceptions; images pulled fresh | Section 11 |
 | 19 | Logs collected centrally (including the `ngo.security` logger) and retained per policy | Log platform |
 | 20 | Sentry, if used, points to a project with restricted access | Sentry settings |
 

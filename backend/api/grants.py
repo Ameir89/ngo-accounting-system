@@ -1,12 +1,12 @@
 # backend/api/grants.py - Complete Grant Management API
-from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required
+from flask import Blueprint, request, jsonify
+from utils.clock import utcnow
 from sqlalchemy import func, and_, or_
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from models import (
     db, Grant, GrantStatus, Donor, Project, Currency, 
-    JournalEntryLine, JournalEntry, Account, AccountType
+    JournalEntryLine, JournalEntry, Account
 )
 from utils.decorators import check_permission
 from utils.error_handlers import internal_error_reference
@@ -16,7 +16,8 @@ from services.audit_service import log_audit_trail
 from utils.numbering import next_number
 from services.financial_calculations import FinancialCalculationService
 from services.actuals_service import (grant_actual, grant_scope, actual_expenses_by,
-                                      monthly_actuals, to_money)
+                                      monthly_actuals)
+from utils.query_params import parse_date
 
 grants_bp = Blueprint('grants', __name__)
 validator = RequestValidator()
@@ -42,9 +43,6 @@ def get_grants():
     query = Grant.query.join(Donor).join(Currency).outerjoin(Project)
     query = scope_service.filter_by_project_column(query, Grant.project_id)
     
-    # Apply filters
-    # if status:
-    #     query = query.filter(Grant.status == GrantStatus(status.upper()))
     # Apply filters
     if status:
         # Map lowercase input to Enum by name
@@ -77,7 +75,6 @@ def get_grants():
         days_remaining = (grant.end_date - date.today()).days
         
         # Determine grant status
-        # grant_status = grant.status.value
         grant_status = grant.status.value if grant.status else None
         if grant.end_date < date.today() and grant.status == GrantStatus.ACTIVE:
             grant_status = 'expired'
@@ -153,8 +150,8 @@ def create_grant():
     
     # Validate dates
     try:
-        start_date = datetime.strptime(data['start_date'], '%Y-%m-%d').date()
-        end_date = datetime.strptime(data['end_date'], '%Y-%m-%d').date()
+        start_date = parse_date(data['start_date'])
+        end_date = parse_date(data['end_date'])
     except ValueError:
         return jsonify({'message': 'Invalid date format. Use YYYY-MM-DD'}), 400
     
@@ -170,16 +167,16 @@ def create_grant():
         return jsonify({'message': 'Invalid amount format'}), 400
     
     # Validate foreign keys
-    donor = Donor.query.get(data['donor_id'])
+    donor = db.session.get(Donor, data['donor_id'])
     if not donor or not donor.is_active:
         return jsonify({'message': 'Invalid or inactive donor'}), 400
     
-    currency = Currency.query.get(data['currency_id'])
+    currency = db.session.get(Currency, data['currency_id'])
     if not currency or not currency.is_active:
         return jsonify({'message': 'Invalid or inactive currency'}), 400
     
     if data.get('project_id'):
-        project = Project.query.get(data['project_id'])
+        project = db.session.get(Project, data['project_id'])
         if not project or not project.is_active:
             return jsonify({'message': 'Invalid or inactive project'}), 400
     
@@ -242,7 +239,7 @@ def create_grant():
 @check_permission('grant_read')
 def get_grant(grant_id):
     """Get detailed grant information with utilization analysis"""
-    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
+    grant = scope_service.require_grant_visible(db.get_or_404(Grant, grant_id))
     
     # Get detailed utilization data
     utilization_data = FinancialCalculationService.calculate_grant_utilization(grant_id)
@@ -313,7 +310,7 @@ def get_grant(grant_id):
 @check_permission('grant_update')
 def update_grant(grant_id):
     """Update grant information with validation"""
-    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
+    grant = scope_service.require_grant_visible(db.get_or_404(Grant, grant_id))
     if grant.closed_at is not None:
         return jsonify({'message': f'Grant {grant.grant_number} is closed out and can no longer change'}), 409
     data_peek = request.get_json(silent=True) or {}
@@ -345,7 +342,7 @@ def update_grant(grant_id):
     
     if 'end_date' in data:
         try:
-            new_end_date = datetime.strptime(data['end_date'], '%Y-%m-%d').date()
+            new_end_date = parse_date(data['end_date'])
             if new_end_date <= grant.start_date:
                 return jsonify({'message': 'End date must be after start date'}), 400
             grant.end_date = new_end_date
@@ -399,7 +396,7 @@ def update_grant(grant_id):
 @check_permission('grant_delete')
 def delete_grant(grant_id):
     """Soft delete grant (only if no transactions exist)"""
-    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
+    grant = scope_service.require_grant_visible(db.get_or_404(Grant, grant_id))
     
     # Check if grant has any associated transactions
     if grant.project_id:
@@ -443,7 +440,7 @@ def delete_grant(grant_id):
 @check_permission('grant_read')
 def get_grant_utilization(grant_id):
     """Get comprehensive grant utilization report with timeline analysis"""
-    grant = scope_service.require_grant_visible(Grant.query.get_or_404(grant_id))
+    grant = scope_service.require_grant_visible(db.get_or_404(Grant, grant_id))
     
     scope = grant_scope(grant)
     monthly_data = []
@@ -572,5 +569,5 @@ def get_grants_summary():
                 if FinancialCalculationService.calculate_grant_utilization(g.id)['status'] == 'over_budget'
             ])
         },
-        'generated_at': datetime.utcnow().isoformat()
+        'generated_at': utcnow().isoformat()
     })

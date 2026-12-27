@@ -1,23 +1,8 @@
 // frontend/src/index.js
-// import React from 'react';
-// import ReactDOM from 'react-dom/client';
-// import App from './App';
-// import './index.css';
-
-// const root = ReactDOM.createRoot(document.getElementById('root'));
-// root.render(
-//   <React.StrictMode>
-//     <App />
-//   </React.StrictMode>
-// );
-
-// frontend/src/index.js
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
-// import * as serviceWorker from './serviceWorker';
-// serviceWorker.unregister();
 // Error boundary for the entire app
 class RootErrorBoundary extends React.Component {
   constructor(props) {

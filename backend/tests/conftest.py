@@ -86,6 +86,7 @@ def app(tmp_path):
         yield app
         db.session.remove()
         db.drop_all()
+        db.engine.dispose()  # close the pooled SQLite connections (ResourceWarning otherwise)
 
 
 @pytest.fixture

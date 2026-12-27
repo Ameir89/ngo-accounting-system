@@ -4,7 +4,7 @@
 build_trial_balance is also used by the exports (api/data_exchange.py and
 services/data_exchange_service.py)."""
 from sqlalchemy import func
-from datetime import datetime
+from utils.clock import utcnow
 from decimal import Decimal
 from models import db, Account, AccountType, JournalEntry, JournalEntryLine
 from utils import account_rules
@@ -118,7 +118,7 @@ def build_trial_balance(as_of_date):
         'report_info': {
             'report_name': 'Trial Balance',
             'as_of_date': as_of_date.isoformat(),
-            'generated_at': datetime.utcnow().isoformat(),
+            'generated_at': utcnow().isoformat(),
             'currency': base_currency_code()
         },
         'summary': {
