@@ -12,6 +12,24 @@ from models import (
 )
 from services.audit_service import log_audit_trail
 
+# Errors whose text describes the file and is safe to show (Phase 7, security
+# guide gap 10). Anything else (database errors, bugs) is logged and answered
+# with the request id only: its text can contain SQL, paths or data.
+USER_FACING_ERRORS = (ValueError, KeyError, TypeError, UnicodeDecodeError, pd.errors.ParserError,
+                      pd.errors.EmptyDataError)
+
+
+def safe_error_text(error, default='could not be processed'):
+    if isinstance(error, USER_FACING_ERRORS):
+        if isinstance(error, KeyError):
+            return f'missing value {error}'
+        return str(error)[:300]
+    from utils.error_handlers import internal_error_reference
+    from flask import has_request_context
+    reference = internal_error_reference(error) if has_request_context() else None
+    return f'{default} (reference {reference})' if reference else default
+
+
 class DataExchangeService:
     """Service for importing and exporting data"""
     
@@ -19,6 +37,8 @@ class DataExchangeService:
     def import_chart_of_accounts(file_content, file_type='csv'):
         """Import chart of accounts from CSV or Excel file"""
         try:
+            if isinstance(file_content, bytes) and file_type == 'csv':
+                file_content = file_content.decode('utf-8-sig')
             # Parse file based on type
             if file_type == 'csv':
                 df = pd.read_csv(StringIO(file_content))
@@ -89,7 +109,7 @@ class DataExchangeService:
                                       new_values={'code': account.code, 'name': account.name})
                 
                 except Exception as e:
-                    errors.append(f"Row {index + 2}: {str(e)}")
+                    errors.append(f"Row {index + 2}: {safe_error_text(e)}")
             
             if not errors:
                 db.session.commit()
@@ -106,7 +126,7 @@ class DataExchangeService:
             
         except Exception as e:
             db.session.rollback()
-            return {'success': False, 'error': str(e)}
+            return {'success': False, 'error': safe_error_text(e, 'The file could not be imported')}
     
     @staticmethod
     def import_journal_entries(file_content, file_type='csv', user=None):
@@ -183,7 +203,7 @@ class DataExchangeService:
 
         except Exception as e:
             db.session.rollback()
-            return {'success': False, 'error': str(e)}
+            return {'success': False, 'error': safe_error_text(e, 'The file could not be imported')}
     
     @staticmethod
     def export_trial_balance(as_of_date, format='excel'):

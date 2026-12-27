@@ -11,9 +11,11 @@ from utils.schemas import use_schema, RoleTwoFactorSchema
 from utils.query_params import parse_bool
 from utils.request_validator import RequestValidator
 from utils.validators import validate_email, validate_password
+from utils.permissions import (role_permission_set, user_permission_set, unknown_permissions,
+                               missing_for)
 from services.audit_service import log_audit_trail
 from services.token_service import revoke_all_user_tokens
-from services.session_service import revoke_user_sessions
+from services.session_service import revoke_user_sessions, get_account_lockout as account_lockout, unlock_account
 import secrets
 import json
 
@@ -25,6 +27,45 @@ def _is_user_admin(user):
     users' roles, status and passwords."""
     permissions = json.loads(user.role.permissions or '[]') if user and user.role else []
     return '*' in permissions or 'user_admin' in permissions
+
+
+def _beyond_actor(permissions, action):
+    """403 when `permissions` include any the current user does not hold.
+
+    Stops a user_admin who is not a full administrator from creating or
+    editing stronger roles and accounts (privilege escalation)."""
+    missing = missing_for(user_permission_set(g.current_user), permissions)
+    if not missing:
+        return None
+    return jsonify({
+        'message': f'You cannot {action}: it carries permissions you do not hold',
+        'code': 'privilege_escalation',
+        'missing_permissions': missing[:20],
+    }), 403
+
+
+def _target_guard(user, action):
+    """Refuse to act on another account that holds more than the actor."""
+    if user.id == g.current_user.id:
+        return None
+    return _beyond_actor(user_permission_set(user), action)
+
+
+def _validated_permission_list(permissions):
+    """(list, error response). Only real permission names (or '*') are accepted."""
+    if not isinstance(permissions, list):
+        return None, (jsonify({'message': 'Permissions must be a list'}), 400)
+    unknown = unknown_permissions(permissions)
+    if unknown:
+        return None, (jsonify({'message': 'Unknown permissions', 'unknown_permissions': unknown[:20]}), 400)
+    return sorted(set(permissions)), None
+
+
+def _account_lock_iso(user):
+    locked = account_lockout(user.username)
+    return locked.isoformat() if locked else None
+
+
 validator = RequestValidator()
 
 @users_bp.route('', methods=['GET'])
@@ -106,7 +147,9 @@ def get_users():
                 'last_login': user.last_login.isoformat() if user.last_login else None,
                 'org_unit_id': user.org_unit_id,
                 'data_scope': user.data_scope or 'all',
-                'two_factor_enabled': bool(user.two_factor_enabled)
+                'two_factor_enabled': bool(user.two_factor_enabled),
+                'must_change_password': bool(user.must_change_password),
+                'locked_until': _account_lock_iso(user)
             },
             'statistics': {
                 'login_count_30d': login_count,
@@ -182,6 +225,9 @@ def create_user():
     role = Role.query.get(data['role_id'])
     if not role:
         return jsonify({'message': 'Invalid role specified'}), 400
+    refused = _beyond_actor(role_permission_set(role), 'assign this role')
+    if refused:
+        return refused
     
     # Validate names
     first_name = data['first_name'].strip()
@@ -212,7 +258,10 @@ def create_user():
             phone=phone if phone else None,
             role_id=data['role_id'],
             language=language,
-            is_active=True
+            is_active=True,
+            # The administrator chose this password: the user replaces it at
+            # first login unless the administrator says otherwise.
+            must_change_password=bool(data.get('must_change_password', True)),
         )
         
         db.session.add(user)
@@ -311,7 +360,9 @@ def get_user(user_id):
                 'last_login': user.last_login.isoformat() if user.last_login else None,
                 'org_unit_id': user.org_unit_id,
                 'data_scope': user.data_scope or 'all',
-                'two_factor_enabled': bool(user.two_factor_enabled)
+                'two_factor_enabled': bool(user.two_factor_enabled),
+                'must_change_password': bool(user.must_change_password),
+                'locked_until': _account_lock_iso(user)
             }
         },
         'activity': {
@@ -330,6 +381,9 @@ def update_user(user_id):
     # Security check: users can only update their own profile unless they're admin
     if user.id != current_user.id and not _is_user_admin(current_user):
         return jsonify({'message': 'Insufficient permissions to update this user'}), 403
+    refused = _target_guard(user, 'change this user')
+    if refused:
+        return refused
     
     old_values = {
         'username': user.username,
@@ -390,6 +444,9 @@ def update_user(user_id):
         role = Role.query.get(data['role_id'])
         if not role:
             return jsonify({'message': 'Invalid role'}), 400
+        refused = _beyond_actor(role_permission_set(role), 'assign this role')
+        if refused:
+            return refused
         user.role_id = data['role_id']
     elif 'role_id' in data and not is_admin:
         return jsonify({'message': 'Insufficient permissions to change role'}), 403
@@ -450,6 +507,9 @@ def change_user_password(user_id):
     is_admin = _is_user_admin(current_user)
     if user.id != current_user.id and not is_admin:
         return jsonify({'message': 'Insufficient permissions to change this user\'s password'}), 403
+    refused = _target_guard(user, "change this user's password")
+    if refused:
+        return refused
     
     # For self-password change, require current password
     if user.id == current_user.id:
@@ -481,8 +541,10 @@ def change_user_password(user_id):
         return jsonify({'message': 'New password must be different from current password'}), 400
     
     try:
-        # Update password
+        # Update password. Set by someone else, it is temporary.
         user.password = generate_password_hash(data['new_password'])
+        user.must_change_password = user.id != current_user.id
+        user.password_changed_at = datetime.utcnow()
         revoke_user_sessions(user.id)
         revoke_all_user_tokens(user.id, commit=False)
         db.session.commit()
@@ -508,13 +570,18 @@ def reset_user_password(user_id):
     """Reset user password (admin function)"""
     user = User.query.get_or_404(user_id)
     current_user = g.current_user
+    refused = _target_guard(user, "reset this user's password")
+    if refused:
+        return refused
     
     # Generate temporary password
     temp_password = secrets.token_urlsafe(12)
     
     try:
-        # Update password
+        # Update password; the user must replace it at the next login
         user.password = generate_password_hash(temp_password)
+        user.must_change_password = True
+        user.password_changed_at = datetime.utcnow()
         revoke_user_sessions(user.id)
         revoke_all_user_tokens(user.id, commit=False)
         db.session.commit()
@@ -534,6 +601,25 @@ def reset_user_password(user_id):
             'message': 'Failed to reset password',
             'request_id': internal_error_reference(e)
         }), 500
+
+@users_bp.route('/<int:user_id>/unlock', methods=['POST'])
+@check_permission('user_admin')
+def unlock_user(user_id):
+    """Clear the failed logins that locked an account (Phase 7)."""
+    user = db.session.get(User, user_id)
+    if user is None:
+        return jsonify({'message': 'User not found'}), 404
+    refused = _target_guard(user, 'unlock this user')
+    if refused:
+        return refused
+    was_locked = account_lockout(user.username) is not None
+    cleared = unlock_account(user.username)
+    log_audit_trail('users', user.id, 'ACCOUNT_UNLOCKED',
+                    new_values={'was_locked': was_locked, 'failed_attempts_cleared': cleared,
+                                'unlocked_by': g.current_user.username}, commit=False)
+    db.session.commit()
+    return jsonify({'message': 'Account unlocked', 'user_id': user.id, 'was_locked': was_locked})
+
 
 @users_bp.route('/<int:user_id>/activity', methods=['GET'])
 @check_permission('user_read')
@@ -774,9 +860,12 @@ def create_role():
         return jsonify({'message': 'Role name already exists'}), 400
     
     # Validate permissions
-    permissions = data.get('permissions', [])
-    if not isinstance(permissions, list):
-        return jsonify({'message': 'Permissions must be a list'}), 400
+    permissions, error = _validated_permission_list(data.get('permissions', []))
+    if error:
+        return error
+    refused = _beyond_actor(permissions, 'create this role')
+    if refused:
+        return refused
     
     try:
         role = Role(
@@ -818,6 +907,9 @@ def update_role(role_id):
     # Prevent modification of default Administrator role
     if role.name == 'Administrator':
         return jsonify({'message': 'Cannot modify the default Administrator role'}), 400
+    refused = _beyond_actor(role_permission_set(role), 'change this role')
+    if refused:
+        return refused
     
     old_values = {
         'name': role.name,
@@ -842,9 +934,14 @@ def update_role(role_id):
         role.description = data['description']
     
     if 'permissions' in data:
-        permissions = data['permissions']
-        if not isinstance(permissions, list):
-            return jsonify({'message': 'Permissions must be a list'}), 400
+        permissions, error = _validated_permission_list(data['permissions'])
+        if error:
+            db.session.rollback()
+            return error
+        refused = _beyond_actor(permissions, 'give this role these permissions')
+        if refused:
+            db.session.rollback()
+            return refused
         role.permissions = json.dumps(permissions)
     
     try:
@@ -887,6 +984,9 @@ def set_role_two_factor(role_id):
     role = db.session.get(Role, role_id)
     if role is None:
         return jsonify({'message': 'Role not found'}), 404
+    refused = _beyond_actor(role_permission_set(role), 'change this role')
+    if refused:
+        return refused
     data = request.validated_data
     old = bool(role.require_two_factor)
     role.require_two_factor = data['required']
@@ -906,6 +1006,9 @@ def reset_user_two_factor(user_id):
     user = db.session.get(User, user_id)
     if user is None:
         return jsonify({'message': 'User not found'}), 404
+    refused = _target_guard(user, "reset this user's two-factor authentication")
+    if refused:
+        return refused
     was_enabled = bool(user.two_factor_enabled)
     two_factor_service.disable(user)
     revoke_user_sessions(user.id)

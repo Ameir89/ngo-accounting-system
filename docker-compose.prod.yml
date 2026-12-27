@@ -1,6 +1,71 @@
 # docker-compose.prod.yml
 
-version: '3.8'
+# One configuration for the API, the Celery worker and beat (Phase 7, security
+# guide gap 16): every variable the code reads is listed here, so a value set
+# in .env reaches all three containers. Unset optional values stay empty and
+# the code's default applies.
+x-app-environment: &app-environment
+  FLASK_ENV: production
+  # The application connects as APP_DATABASE_URL when it is set (the
+  # least-privilege role, backend/scripts/db/least_privilege.sql); migrations,
+  # backups and restores always use the owner below.
+  DATABASE_URL: ${APP_DATABASE_URL:-postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting}
+  DATABASE_OWNER_URL: postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
+  # Redis runs with --requirepass, so the URLs must carry the password
+  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  RATELIMIT_STORAGE_URI: ${RATELIMIT_STORAGE_URI:-}
+  # The app refuses to start in production with weak or missing secrets
+  SECRET_KEY: ${SECRET_KEY}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+  TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_ENCRYPTION_KEY:-}
+  TWO_FACTOR_PREVIOUS_KEYS: ${TWO_FACTOR_PREVIOUS_KEYS:-}
+  TWO_FACTOR_ISSUER: ${TWO_FACTOR_ISSUER:-NGO Accounting}
+  # Behind the nginx service: trust exactly one proxy hop for client IPs
+  TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+  # nginx terminates TLS; set FORCE_HTTPS=true once certificates are in place
+  FORCE_HTTPS: ${FORCE_HTTPS:-false}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  # Auth cookies are Secure (HTTPS only). Serving over plain HTTP needs
+  # JWT_COOKIE_SECURE=false, which is not recommended.
+  JWT_COOKIE_SECURE: ${JWT_COOKIE_SECURE:-true}
+  JWT_ACCESS_MINUTES: ${JWT_ACCESS_MINUTES:-30}
+  JWT_REFRESH_DAYS: ${JWT_REFRESH_DAYS:-7}
+  AUTH_TOKENS_IN_BODY: ${AUTH_TOKENS_IN_BODY:-false}
+  LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-10 per minute;50 per hour}
+  LOGIN_MAX_FAILURES_PER_ACCOUNT: ${LOGIN_MAX_FAILURES_PER_ACCOUNT:-5}
+  LOGIN_MAX_FAILURES_PER_IP: ${LOGIN_MAX_FAILURES_PER_IP:-20}
+  # Attachments: inside the container, kept on the ./uploads volume
+  UPLOAD_FOLDER: /app/uploads
+  MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
+  # Base of the links in password reset e-mails, e.g. https://accounts.example.org
+  FRONTEND_URL: ${FRONTEND_URL:-}
+  # E-mail: password reset and change notices (API), alerts (worker)
+  MAIL_SERVER: ${MAIL_SERVER:-}
+  MAIL_PORT: ${MAIL_PORT:-587}
+  MAIL_USERNAME: ${MAIL_USERNAME:-}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+  ORG_EMAIL: ${ORG_EMAIL:-}
+  ORG_NAME: ${ORG_NAME:-}
+  # E-mail of the first administrator (database_setup.py create). Its
+  # password (ADMIN_PASSWORD) is passed only to that command, never kept here.
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+  # Monitoring
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+  SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  # Jobs (docs/operations-runbook.md): the user they act as, backup interval
+  # (hours; divides 24: this is the RPO), retention, RPO alert limit and the
+  # dedicated database the weekly restore drill empties and restores into
+  SYSTEM_TASK_USERNAME: ${SYSTEM_TASK_USERNAME:-}
+  BACKUP_FOLDER: /app/backups
+  BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+  BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+  BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-26}
+  RESTORE_DRILL_DATABASE_URL: ${RESTORE_DRILL_DATABASE_URL:-}
+  DASHBOARD_CACHE_SECONDS: ${DASHBOARD_CACHE_SECONDS:-60}
 
 services:
   nginx:
@@ -21,36 +86,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.backend
-    environment:
-      - FLASK_ENV=production
-      - DATABASE_URL=postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
-      # Redis runs with --requirepass, so the URL must carry the password
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      - SECRET_KEY=${SECRET_KEY}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
-      # Behind the nginx service: trust exactly one proxy hop for client IPs
-      - TRUSTED_PROXY_COUNT=1
-      # nginx terminates TLS; set FORCE_HTTPS=true once certificates are in place
-      - FORCE_HTTPS=${FORCE_HTTPS:-false}
-      - CORS_ORIGINS=${CORS_ORIGINS:-}
-      # Auth cookies are Secure (HTTPS only). Serving over plain HTTP needs
-      # JWT_COOKIE_SECURE=false, which is not recommended.
-      - JWT_COOKIE_SECURE=${JWT_COOKIE_SECURE:-true}
-      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
-      - SENTRY_DSN=${SENTRY_DSN:-}
-      - METRICS_TOKEN=${METRICS_TOKEN:-}
-      - LOG_FORMAT=${LOG_FORMAT:-json}
-      # Same backup settings as the worker: the API's backup (and the one the
-      # deploy script takes) prunes with this retention
-      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
-      - BACKUP_MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
-      # Password reset and password-change e-mails are sent by the API
-      - MAIL_SERVER=${MAIL_SERVER:-}
-      - MAIL_PORT=${MAIL_PORT:-587}
-      - MAIL_USERNAME=${MAIL_USERNAME:-}
-      - MAIL_PASSWORD=${MAIL_PASSWORD:-}
-      # Base of the links in password reset e-mails, e.g. https://accounts.example.org
-      - FRONTEND_URL=${FRONTEND_URL:-}
+    environment: *app-environment
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -86,29 +122,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.backend
     command: celery -A celery_app.celery worker --loglevel=info
-    environment:
-      - FLASK_ENV=production
-      - DATABASE_URL=postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      # The jobs load the same app config as the API, which refuses weak secrets
-      - SECRET_KEY=${SECRET_KEY}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
-      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
-      - SENTRY_DSN=${SENTRY_DSN:-}
-      - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
-      - ORG_EMAIL=${ORG_EMAIL:-}
-      - LOG_FORMAT=${LOG_FORMAT:-json}
-      # Alerts (grant expiry, failed backup check, failed restore drill)
-      - MAIL_SERVER=${MAIL_SERVER:-}
-      - MAIL_PORT=${MAIL_PORT:-587}
-      - MAIL_USERNAME=${MAIL_USERNAME:-}
-      - MAIL_PASSWORD=${MAIL_PASSWORD:-}
-      # Backups (docs/operations-runbook.md): retention, RPO alert limit and
-      # the dedicated database the weekly restore drill empties and restores into
-      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
-      - BACKUP_MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
-      - RESTORE_DRILL_DATABASE_URL=${RESTORE_DRILL_DATABASE_URL:-}
+    environment: *app-environment
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -124,21 +138,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.backend
     command: celery -A celery_app.celery beat --loglevel=info
-    environment:
-      - FLASK_ENV=production
-      - DATABASE_URL=postgresql://ngo_user:${DB_PASSWORD}@postgres:5432/ngo_accounting
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      # The jobs load the same app config as the API, which refuses weak secrets
-      - SECRET_KEY=${SECRET_KEY}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
-      - TWO_FACTOR_ENCRYPTION_KEY=${TWO_FACTOR_ENCRYPTION_KEY:-}
-      - SENTRY_DSN=${SENTRY_DSN:-}
-      - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
-      - ORG_EMAIL=${ORG_EMAIL:-}
-      - LOG_FORMAT=${LOG_FORMAT:-json}
-      # How often the backup runs (hours; divides 24): this sets the RPO
-      - BACKUP_INTERVAL_HOURS=${BACKUP_INTERVAL_HOURS:-24}
+    environment: *app-environment
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs

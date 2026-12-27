@@ -3,7 +3,10 @@
 
 - The TOTP secret is encrypted at rest with Fernet. The key is
   TWO_FACTOR_ENCRYPTION_KEY or, when it is not set, one derived from
-  SECRET_KEY.
+  SECRET_KEY. Key rotation (Phase 7): put the old keys in
+  TWO_FACTOR_PREVIOUS_KEYS (comma-separated), deploy, then run
+  ``python database_setup.py rotate-2fa-key`` to re-encrypt every secret with
+  the new key; afterwards the old keys can be removed.
 - Setup is two steps: ``begin_setup`` stores a *pending* secret and returns
   the provisioning URI and QR code; ``enable`` checks a code from the
   authenticator app before 2FA is switched on. Until then login is unchanged.
@@ -23,7 +26,7 @@ import time
 from datetime import datetime
 
 import pyotp
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from flask import current_app
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -44,12 +47,49 @@ class TwoFactorError(ValueError):
 # Secret encryption
 # --------------------------------------------------------------------------
 
-def _fernet():
-    key = current_app.config.get('TWO_FACTOR_ENCRYPTION_KEY')
-    if key:
-        return Fernet(key.encode() if isinstance(key, str) else key)
+def _as_fernet(key):
+    return Fernet(key.encode() if isinstance(key, str) else key)
+
+
+def _derived_fernet():
     derived = hashlib.sha256(('2fa:' + current_app.config['SECRET_KEY']).encode()).digest()
     return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def _fernet():
+    """Encrypts with the current key; decrypts with it or any previous key
+    (TWO_FACTOR_PREVIOUS_KEYS, and the SECRET_KEY-derived key used when no
+    explicit key was set)."""
+    key = current_app.config.get('TWO_FACTOR_ENCRYPTION_KEY')
+    keys = [_as_fernet(key)] if key else [_derived_fernet()]
+    previous = current_app.config.get('TWO_FACTOR_PREVIOUS_KEYS') or ''
+    if isinstance(previous, str):
+        previous = [k.strip() for k in previous.split(',') if k.strip()]
+    keys.extend(_as_fernet(k) for k in previous)
+    if key:
+        keys.append(_derived_fernet())
+    return MultiFernet(keys)
+
+
+def rotate_secrets():
+    """Re-encrypt every stored TOTP secret with the current key. Returns
+    (rotated, unreadable): secrets no configured key can read are left as
+    they are and counted, so those users need a 2FA reset. Does not commit."""
+    from models import User
+    fernet = _fernet()
+    rotated = unreadable = 0
+    for user in User.query.filter(db.or_(User.two_factor_secret.isnot(None),
+                                         User.two_factor_pending_secret.isnot(None))).all():
+        for column in ('two_factor_secret', 'two_factor_pending_secret'):
+            token = getattr(user, column)
+            if not token:
+                continue
+            try:
+                setattr(user, column, fernet.rotate(token.encode()).decode())
+                rotated += 1
+            except InvalidToken:
+                unreadable += 1
+    return rotated, unreadable
 
 
 def _encrypt(secret):

@@ -269,6 +269,15 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // 403 password_change_required (Phase 7): the password was set by an
+    // administrator; the app shows the mandatory change screen.
+    if (status === 403 && data?.code === "password_change_required") {
+      window.dispatchEvent(
+        new CustomEvent("auth:password-change-required", { detail: { message: data?.message } })
+      );
+      return Promise.reject(error);
+    }
+
     // Phase 4: requests sent with { quiet403: true } handle a 403 themselves
     // (organization-wide figures refused to unit-scoped users), so no toast.
     if (!(status === 403 && originalRequest?.quiet403)) {
@@ -850,6 +859,8 @@ export const apiService = {
       api.put(`/users/roles/${id}/two-factor`, data),
     // Turns the user's 2FA off and ends their sessions
     resetTwoFactor: (id) => api.post(`/users/${id}/two-factor/reset`),
+    // Clears the failed logins that locked the account
+    unlock: (id) => api.post(`/users/${id}/unlock`),
   },
 
   organization: {

@@ -150,6 +150,30 @@ def review_and_post(client, login):
 
 
 @pytest.fixture
+def reverse_entry(client, login):
+    """reverse_entry(entry_id, headers, **body) -> the posted reversal.
+
+    With segregation of duties on, the reversal is created submitted (Phase 7)
+    and another user approves and posts it: the manager, or the admin when the
+    manager asked for the reversal."""
+    def _run(entry_id, headers, **body):
+        url = '/api/v1/journal-entries'
+        response = client.post(f"{url}/{entry_id}/reverse", headers=headers, json=body)
+        assert response.status_code == 201, response.get_json()
+        reversal = response.get_json()
+        if not reversal.get('pending_review'):
+            return reversal
+        manager = User.query.filter_by(username='manager').first()
+        reviewer = login('admin' if reversal['created_by'] == manager.id else 'manager')
+        approved = client.post(f"{url}/{reversal['id']}/approve", headers=reviewer)
+        assert approved.status_code == 200, approved.get_json()
+        posted = client.post(f"{url}/{reversal['id']}/post", headers=reviewer)
+        assert posted.status_code == 200, posted.get_json()
+        return posted.get_json()['entry']
+    return _run
+
+
+@pytest.fixture
 def create_entry(client, login, review_and_post):
     """create_entry(lines=None, entry_date=None, post=False, headers=None) -> response JSON."""
     def _create(lines=None, entry_date=None, post=False, headers=None, **extra):

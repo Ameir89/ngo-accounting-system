@@ -1,5 +1,5 @@
 # backend/api/organization.py - Organization Settings Management API
-from flask import Blueprint, request, jsonify, g
+from flask import Blueprint, request, jsonify, g, current_app
 from flask_jwt_extended import jwt_required
 from datetime import datetime, date, timedelta
 from decimal import Decimal
@@ -9,6 +9,7 @@ from utils.decorators import check_permission
 from utils.error_handlers import internal_error_reference
 from utils.request_validator import RequestValidator
 from services.audit_service import log_audit_trail
+from services import session_service as _sessions
 import os
 from werkzeug.utils import secure_filename
 
@@ -593,9 +594,14 @@ def get_backup_settings():
                 'require_numbers': True,
                 'require_special_chars': True
             },
-            'session_timeout': int(os.environ.get('SESSION_TIMEOUT_HOURS', 8)),
-            'max_login_attempts': int(os.environ.get('MAX_LOGIN_ATTEMPTS', 5)),
-            'lockout_duration': int(os.environ.get('LOCKOUT_DURATION_MINUTES', 30))
+            # The values the login really uses (services/session_service.py)
+            'session_timeout': int(_sessions.session_lifetime().total_seconds() // 3600),
+            'max_login_attempts': int(current_app.config.get('LOGIN_MAX_FAILURES_PER_ACCOUNT')
+                                      or _sessions.MAX_FAILURES_PER_ACCOUNT),
+            'max_login_attempts_per_ip': int(current_app.config.get('LOGIN_MAX_FAILURES_PER_IP')
+                                             or _sessions.MAX_FAILURES_PER_IP),
+            'account_lockout_minutes': int(_sessions.ACCOUNT_LOCKOUT.total_seconds() // 60),
+            'lockout_duration': int(_sessions.LOCKOUT_DURATION.total_seconds() // 60)
         },
         'audit_settings': {
             'audit_retention_days': int(os.environ.get('AUDIT_RETENTION_DAYS', 2555)),  # 7 years
@@ -658,7 +664,7 @@ def get_system_health():
         database_error = None
     except Exception as e:
         database_status = 'unhealthy'
-        database_error = str(e)
+        database_error = f'{e.__class__.__name__} (reference {internal_error_reference(e)})'
     
     # Check disk space
     import shutil

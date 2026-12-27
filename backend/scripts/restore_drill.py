@@ -29,7 +29,7 @@ from services.restore_service import RestoreError  # noqa: E402
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--target', default=os.environ.get('RESTORE_DRILL_DATABASE_URL'), required=False)
-    parser.add_argument('--source', default=os.environ.get('DATABASE_URL'))
+    parser.add_argument('--source', default=os.environ.get('DATABASE_OWNER_URL') or os.environ.get('DATABASE_URL'))
     parser.add_argument('--folder', default=None, help='backup folder (default BACKUP_FOLDER or ./backups)')
     parser.add_argument('--uploads', default=os.environ.get('UPLOAD_FOLDER'), help='attachments folder to back up')
     parser.add_argument('--no-backup', action='store_true', help='restore the newest existing backup')

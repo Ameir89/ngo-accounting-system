@@ -147,3 +147,48 @@ DEFAULT_ROLES = [
 
 def role_permissions_json(role_definition):
     return json.dumps(role_definition['permissions'])
+
+
+# Privilege boundaries (Phase 7). Whoever manages users and roles may only hand
+# out, or act on accounts holding, permissions they hold themselves: a
+# user_admin who is not a full administrator cannot create or edit an
+# Administrator, give anyone '*', or take over a stronger account by resetting
+# its password, e-mail or 2FA.
+
+FULL_ACCESS = '*'
+
+
+def role_permission_set(role):
+    """The permissions of a Role (an empty set when the JSON is broken)."""
+    if role is None:
+        return set()
+    try:
+        value = json.loads(role.permissions or '[]')
+    except (TypeError, ValueError):
+        return set()
+    return {p for p in value if isinstance(p, str)} if isinstance(value, list) else set()
+
+
+def user_permission_set(user):
+    return role_permission_set(user.role) if user is not None else set()
+
+
+def unknown_permissions(permissions):
+    """Entries that are not real permission names (nor '*')."""
+    known = set(ALL_PERMISSIONS) | {FULL_ACCESS}
+    return sorted({p for p in permissions if not isinstance(p, str) or p not in known}, key=str)
+
+
+def covers(actor_permissions, permissions):
+    """Whether the actor holds every permission in `permissions`."""
+    actor_permissions = set(actor_permissions)
+    if FULL_ACCESS in actor_permissions:
+        return True
+    return set(permissions) <= actor_permissions
+
+
+def missing_for(actor_permissions, permissions):
+    """The permissions the actor would hand out without holding them."""
+    if FULL_ACCESS in set(actor_permissions):
+        return []
+    return sorted(set(permissions) - set(actor_permissions))

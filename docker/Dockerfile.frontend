@@ -8,6 +8,9 @@ WORKDIR /app
 # API base URL baked into the bundle at build time
 ARG REACT_APP_API_URL=/api/v1
 ENV REACT_APP_API_URL=$REACT_APP_API_URL
+# No inline <script> in index.html, so nginx's Content-Security-Policy can
+# allow scripts from this site only (script-src 'self')
+ENV INLINE_RUNTIME_CHUNK=false
 
 # Install all dependencies: the build needs devDependencies (Tailwind, PostCSS)
 COPY frontend/package*.json ./

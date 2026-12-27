@@ -27,6 +27,8 @@ export const AuthProvider = ({ children }) => {
   const [error, setError] = useState(null);
   // Set when any request answers 403 two_factor_setup_required.
   const [twoFactorForced, setTwoFactorForced] = useState(false);
+  // Set when any request answers 403 password_change_required (Phase 7).
+  const [passwordChangeForced, setPasswordChangeForced] = useState(false);
 
   const initializationRef = useRef(false);
   const userRef = useRef(null);
@@ -35,6 +37,7 @@ export const AuthProvider = ({ children }) => {
   const clearAuthState = useCallback(() => {
     setUser(null);
     setTwoFactorForced(false);
+    setPasswordChangeForced(false);
     queryClient.clear();
   }, []);
 
@@ -59,11 +62,16 @@ export const AuthProvider = ({ children }) => {
     const onTwoFactorRequired = () => {
       if (userRef.current) setTwoFactorForced(true);
     };
+    const onPasswordChangeRequired = () => {
+      if (userRef.current) setPasswordChangeForced(true);
+    };
     window.addEventListener('auth:logout', onLogout);
     window.addEventListener('auth:2fa-required', onTwoFactorRequired);
+    window.addEventListener('auth:password-change-required', onPasswordChangeRequired);
     return () => {
       window.removeEventListener('auth:logout', onLogout);
       window.removeEventListener('auth:2fa-required', onTwoFactorRequired);
+      window.removeEventListener('auth:password-change-required', onPasswordChangeRequired);
     };
   }, [clearAuthState]);
 
@@ -84,6 +92,7 @@ export const AuthProvider = ({ children }) => {
     const fresh = await authService.refreshUserData();
     const signedInUser = fresh || loginUser;
     setTwoFactorForced(false);
+    setPasswordChangeForced(false);
     setUser(signedInUser);
     return signedInUser;
   }, []);
@@ -186,6 +195,8 @@ export const AuthProvider = ({ children }) => {
 
   const twoFactorSetupRequired =
     !!user && (!!user.two_factor_setup_required || twoFactorForced);
+  const passwordChangeRequired =
+    !!user && (!!user.password_change_required || passwordChangeForced);
 
   const contextValue = useMemo(() => ({
     // State
@@ -195,6 +206,9 @@ export const AuthProvider = ({ children }) => {
     error,
     isAuthenticated: !!user,
     twoFactorSetupRequired,
+    passwordChangeRequired,
+    // After a password change the server ends every session: sign in again.
+    endSessionLocally: clearAuthState,
 
     // Auth actions
     login,
@@ -219,6 +233,8 @@ export const AuthProvider = ({ children }) => {
     isInitialized,
     error,
     twoFactorSetupRequired,
+    passwordChangeRequired,
+    clearAuthState,
     login,
     loginTwoFactor,
     handleLogout,

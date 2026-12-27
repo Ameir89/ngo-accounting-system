@@ -70,6 +70,11 @@ check_prerequisites() {
 }
 
 # docker compose v2 plugin, or the older docker-compose binary
+# A value from .env (without sourcing the file, whose values may contain spaces)
+env_value() {
+    grep -E "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- || true
+}
+
 compose() {
     if docker compose version &> /dev/null; then
         docker compose -f docker-compose.prod.yml "$@"
@@ -188,11 +193,21 @@ deploy_application() {
     if [ "$first_install" = true ]; then
         # Schema, roles, the first administrator (password printed once), chart of accounts
         log "First installation: creating the database..."
-        compose exec -T backend python database_setup.py create
+        # ADMIN_PASSWORD (optional) goes to this one command only
+        admin_password="$(env_value ADMIN_PASSWORD)"
+        compose exec -T -e ADMIN_PASSWORD="$admin_password" backend python database_setup.py create
     else
         # Existing data: only apply new migrations (never "create" or "reset")
         log "Applying database migrations..."
         compose exec -T backend python database_setup.py upgrade
+    fi
+
+    # Least-privilege application role (backend/scripts/db/least_privilege.sql):
+    # tables added by the migrations get the same grants
+    app_db_user="$(env_value APP_DB_USER)"
+    if [ -n "$app_db_user" ]; then
+        log "Granting data access to the application role $app_db_user..."
+        compose exec -T backend python database_setup.py grant-app-role "$app_db_user"             || error "Granting privileges to $app_db_user failed"
     fi
 
     log "Application deployed"

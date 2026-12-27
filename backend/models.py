@@ -81,6 +81,11 @@ class User(db.Model, UserMixin):
     two_factor_recovery_codes = Column(Text)
     two_factor_last_step = Column(Integer)
     two_factor_enabled_at = Column(DateTime)
+    # Set when an administrator gives the user a password (a new account or a
+    # reset): every permission-protected request answers 403
+    # password_change_required until the user picks their own (Phase 7).
+    must_change_password = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    password_changed_at = Column(DateTime)
     
     # Relationships
     role = relationship("Role", back_populates="users")
@@ -588,6 +593,11 @@ class AuditLog(db.Model):
     
     # Relationships
     user = relationship("User", back_populates="audit_logs")
+
+
+# Append-only in the database too (triggers; migration 0009 for migrated databases)
+from utils import audit_guard as _audit_guard  # noqa: E402
+_audit_guard.install(AuditLog.__table__)
 
 # JWT revocation
 class TokenBlocklist(db.Model):

@@ -428,6 +428,29 @@ Two PostgreSQL client-version findings from the restore drill, now handled in co
 3. Set up the off-site copy of `./backups` (runbook, section 3.4). Without it, losing the server means losing the data.
 4. No database migration.
 
+## 🔒 Security hardening (Phase 7)
+
+Closes the open findings of the security guide (section 12):
+
+| Finding | Now |
+|---|---|
+| `user_admin` could grant Administrator or `'*'` | No one grants, or acts on accounts holding, permissions they do not hold; unknown permission names are refused |
+| Temporary passwords were not forced to change | A password set by an administrator (reset, new account, generated `admin` password) must be changed at the next login |
+| No reset-password page | "Forgot your password?" on the login page and the `/reset-password` page the e-mail links to |
+| Reversals posted by one person | With segregation of duties on, a reversal is submitted and another user posts it |
+| Lockout per IP only | Per account (5 failures from any IP, 15 minutes) and per IP (20, 30 minutes); administrators can unlock |
+| Attachments ignored the data scope | They follow the scope of their document |
+| Audit log editable in the database | Triggers reject `UPDATE`/`DELETE`/`TRUNCATE`; optional least-privilege application role (`grant-app-role`) |
+| Raw error text in responses | A `request_id` only (also fixed: `validate_request` returned the view's own exception text as a 400) |
+| Others | Content-Security-Policy from nginx (no inline script); the broken service worker retired (it cached `index.html` and old paths; `sw.js` now only removes itself); 2FA key rotation; session = refresh-token lifetime; minimal anonymous health check; one environment block for all backend containers |
+
+### Upgrading to Phase 7
+1. Migration `0009` (`python database_setup.py upgrade`, run by the deploy script): two `users` columns and the audit-log triggers.
+2. `docker-compose.prod.yml` now has one `x-app-environment` block. Check the effective values with `docker compose -f docker-compose.prod.yml config` before deploying. `.env.production.example` gained `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL`, `TWO_FACTOR_PREVIOUS_KEYS`, `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_IP` and `MAX_ATTACHMENT_BYTES`, and lost the variables the code never read.
+3. Recommended: the least-privilege database role ([security guide](docs/security-guide.md) section 6.4).
+4. Behaviour users will notice: reversals wait for a second person, new accounts change their password at first login, and a locked account shows "Account temporarily locked".
+5. The frontend must be built with `INLINE_RUNTIME_CHUNK=false` (the Dockerfile and CI do this); otherwise the Content-Security-Policy blocks the inline runtime script.
+
 ## 🧪 Tests
 
 ```bash

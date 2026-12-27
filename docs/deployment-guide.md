@@ -49,6 +49,10 @@ python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).dec
 | `METRICS_TOKEN` | Turns `/metrics` on; Prometheus uses it |
 | `SENTRY_DSN` | Optional error tracking |
 | `SYSTEM_TASK_USERNAME` | The user scheduled jobs (depreciation) act as |
+| `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL` | Recommended: the application connects as a least-privilege role instead of the superuser `ngo_user` ([security-guide.md](security-guide.md) section 6.4). Leave empty for the first installation, set them once the role exists |
+
+`docker-compose.prod.yml` passes the variables to the backend, the worker and beat through one shared
+block (`x-app-environment`). Check the result with `docker compose -f docker-compose.prod.yml config`.
 
 In `scripts/deploy-production.sh`, set `REPO_URL`, `DOMAIN` and `BRANCH`.
 
@@ -72,8 +76,8 @@ This runs the prerequisites check, then:
 Then:
 
 1. Point DNS to the server, set `FORCE_HTTPS=true` in `.env` and run `docker compose -f docker-compose.prod.yml up -d`.
-2. Sign in as the administrator, change the password, and enable two-factor
-   authentication. Require it for the Administrator and Financial Manager
+2. Sign in as the administrator. A generated password must be changed at
+   this first sign-in. Enable two-factor authentication. Require it for the Administrator and Financial Manager
    roles (User Management page, roles tab).
 3. Organization settings: name, base currency, fiscal year, depreciation posting mode.
 4. Create the users (one per person, never shared), assign roles and data scope.
@@ -82,6 +86,11 @@ Then:
    (runbook, sections 3.4 and 5.1), then run a first restore drill:
    `docker compose -f docker-compose.prod.yml exec backend python scripts/restore_drill.py`
    (it reads `RESTORE_DRILL_DATABASE_URL` from the container's environment).
+
+7. Create the least-privilege database role and set `APP_DB_USER`,
+   `APP_DB_PASSWORD` and `APP_DATABASE_URL` ([security-guide.md](security-guide.md)
+   section 6.4), then `scripts/deploy-production.sh deploy`: it grants the
+   role access after the migrations.
 
 Before go-live, also do the hardening checklist in [security-guide.md](security-guide.md).
 

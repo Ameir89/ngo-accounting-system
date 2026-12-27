@@ -40,6 +40,31 @@ def record_failed_attempt(ip_address, username=None):
     sessions.record_failed_login(ip_address, username)
     if sessions.get_lockout(ip_address):
         current_app.logger.warning("IP %s locked after repeated failed logins", ip_address)
+    if username and sessions.get_account_lockout(username):
+        current_app.logger.warning("Account locked after repeated failed logins (from IP %s)", ip_address)
+
+
+def _locked_response(ip_address, username):
+    """429 when the IP or the account is locked, else None. The account
+    message is the same for unknown usernames."""
+    lock_time = sessions.get_lockout(ip_address)
+    if lock_time:
+        return jsonify({
+            'message': 'IP temporarily blocked due to multiple failed attempts',
+            'code': 'ip_locked',
+            'locked_until': lock_time.isoformat(),
+            'retry_after_minutes': LOCKOUT_DURATION
+        }), 429
+    account_lock = sessions.get_account_lockout(username)
+    if account_lock:
+        minutes = max(1, int((account_lock - datetime.utcnow()).total_seconds() // 60) + 1)
+        return jsonify({
+            'message': 'Account temporarily locked due to multiple failed attempts',
+            'code': 'account_locked',
+            'locked_until': account_lock.isoformat(),
+            'retry_after_minutes': minutes
+        }), 429
+    return None
 
 def get_client_info(request):
     """Extract client information from request"""
@@ -62,7 +87,7 @@ def _issue_login(user, client_info, method='password'):
     The tokens go into httpOnly cookies (plus readable CSRF cookies); they are
     added to the JSON body only when AUTH_TOKENS_IN_BODY is on.
     """
-    sessions.clear_failed_logins(client_info['ip_address'])
+    sessions.clear_failed_logins(client_info['ip_address'], user.username)
     session = sessions.create_session(user.id, client_info['ip_address'], client_info['user_agent'])
     session_id = session.id
     user.last_login = datetime.utcnow()
@@ -113,6 +138,7 @@ def _issue_login(user, client_info, method='password'):
             'last_login': user.last_login.isoformat(),
             'two_factor_enabled': bool(user.two_factor_enabled),
             'two_factor_setup_required': two_factor.setup_required(user),
+            'password_change_required': bool(user.must_change_password),
         },
         'session_info': {
             'session_id': session_id,
@@ -137,14 +163,10 @@ def login():
     data = request.validated_data
     client_info = get_client_info(request)
     
-    # Check IP blocking
-    lock_time = sessions.get_lockout(client_info['ip_address'])
-    if lock_time:
-        return jsonify({
-            'message': 'IP temporarily blocked due to multiple failed attempts',
-            'locked_until': lock_time.isoformat() if lock_time else None,
-            'retry_after_minutes': LOCKOUT_DURATION
-        }), 429
+    # IP or account locked: the password is not even checked
+    locked = _locked_response(client_info['ip_address'], data['username'])
+    if locked:
+        return locked
     
     # Find and validate user
     user = User.query.filter_by(username=data['username']).first()
@@ -190,18 +212,13 @@ def login_two_factor():
     data = request.validated_data
     client_info = get_client_info(request)
 
-    lock_time = sessions.get_lockout(client_info['ip_address'])
-    if lock_time:
-        return jsonify({
-            'message': 'IP temporarily blocked due to multiple failed attempts',
-            'locked_until': lock_time.isoformat(),
-            'retry_after_minutes': LOCKOUT_DURATION
-        }), 429
-
     user = two_factor.read_mfa_token(data.get('mfa_token'))
     if user is None:
         return jsonify({'message': 'The login challenge has expired. Sign in again.',
                         'code': 'mfa_token_invalid'}), 401
+    locked = _locked_response(client_info['ip_address'], user.username)
+    if locked:
+        return locked
 
     method = two_factor.verify_second_factor(user, code=data.get('code'),
                                              recovery_code=data.get('recovery_code'))
@@ -359,6 +376,8 @@ def change_password():
     # Update password. Every session and token (including this one) becomes
     # invalid: the user logs in again with the new password.
     user.password = generate_password_hash(data['new_password'])
+    user.must_change_password = False
+    user.password_changed_at = datetime.utcnow()
     sessions_terminated = sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
     db.session.commit()
@@ -468,6 +487,8 @@ def reset_password():
     
     # Update password, consume the token and end every session (one transaction)
     user.password = generate_password_hash(data['new_password'])
+    user.must_change_password = False
+    user.password_changed_at = datetime.utcnow()
     token_row.used_at = datetime.utcnow()
     sessions.revoke_user_sessions(user.id)
     revoke_all_user_tokens(user.id, commit=False)
@@ -530,6 +551,7 @@ def get_current_user():
             },
             'two_factor_enabled': bool(user.two_factor_enabled),
             'two_factor_setup_required': two_factor.setup_required(user),
+            'password_change_required': bool(user.must_change_password),
             'permissions': user_permissions,
             'org_unit_id': user.org_unit_id,
             'data_scope': user.data_scope or 'all'

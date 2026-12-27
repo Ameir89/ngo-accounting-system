@@ -9,6 +9,7 @@ import {
   Shield,
   ShieldCheck,
   ShieldOff,
+  Unlock,
   User,
   UserCheck,
   UserX,
@@ -26,6 +27,7 @@ import {
   useCreateUser,
   useResetUserPassword,
   useResetUserTwoFactor,
+  useUnlockUser,
   useRoles,
   useSetRoleTwoFactor,
   useUpdateRole,
@@ -95,6 +97,8 @@ const toUserRow = (u) => ({
   org_unit_id: u.account_info?.org_unit_id ?? null,
   data_scope: u.account_info?.data_scope || "all",
   two_factor_enabled: !!(u.two_factor_enabled ?? u.account_info?.two_factor_enabled),
+  must_change_password: !!u.account_info?.must_change_password,
+  locked_until: u.account_info?.locked_until || null,
 });
 
 // User Form Component
@@ -633,6 +637,7 @@ const UserManagement = () => {
   const createRole = useCreateRole();
   const updateRole = useUpdateRole();
   const resetTwoFactor = useResetUserTwoFactor();
+  const unlockUser = useUnlockUser();
   const setRoleTwoFactor = useSetRoleTwoFactor();
 
   const users = useMemo(
@@ -721,6 +726,11 @@ const UserManagement = () => {
       `${userToResetTwoFactor.username}: ${t("two-factor authentication was reset and their sessions were signed out")}`
     );
     setUserToResetTwoFactor(null);
+  };
+
+  const handleUnlock = async (user) => {
+    await unlockUser.mutateAsync(user.id);
+    toast.success(`${user.username}: ${t("Account unlocked")}`);
   };
 
   const handleRoleTwoFactor = async () => {
@@ -828,18 +838,33 @@ const UserManagement = () => {
     {
       key: "is_active",
       title: t("Status"),
-      render: (value) =>
-        value ? (
-          <span className="badge badge-success inline-flex items-center">
-            <UserCheck className="h-3 w-3 mr-1" />
-            {t("Active")}
-          </span>
-        ) : (
-          <span className="badge badge-danger inline-flex items-center">
-            <UserX className="h-3 w-3 mr-1" />
-            {t("Inactive")}
-          </span>
-        ),
+      render: (value, user) => (
+        <div className="flex flex-wrap gap-1">
+          {value ? (
+            <span className="badge badge-success inline-flex items-center">
+              <UserCheck className="h-3 w-3 mr-1" />
+              {t("Active")}
+            </span>
+          ) : (
+            <span className="badge badge-danger inline-flex items-center">
+              <UserX className="h-3 w-3 mr-1" />
+              {t("Inactive")}
+            </span>
+          )}
+          {user.locked_until && (
+            <span className="badge badge-danger inline-flex items-center" title={formatDateTime(user.locked_until)}>
+              <Lock className="h-3 w-3 mr-1" />
+              {t("Locked")}
+            </span>
+          )}
+          {user.must_change_password && (
+            <span className="badge badge-warning inline-flex items-center">
+              <KeyRound className="h-3 w-3 mr-1" />
+              {t("Must change password")}
+            </span>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -888,6 +913,14 @@ const UserManagement = () => {
       className: "text-red-600 hover:text-red-900",
       condition: (user) => canAdmin && user.two_factor_enabled && !isSelf(user),
     },
+    {
+      key: "unlock",
+      title: t("Unlock account"),
+      icon: <Unlock className="h-4 w-4" />,
+      className: "text-green-600 hover:text-green-900",
+      condition: (user) => canAdmin && !!user.locked_until,
+      disabled: () => unlockUser.isLoading,
+    },
   ];
 
   const handleRowAction = (action, user) => {
@@ -907,6 +940,9 @@ const UserManagement = () => {
         break;
       case "reset_two_factor":
         setUserToResetTwoFactor(user);
+        break;
+      case "unlock":
+        handleUnlock(user).catch(() => {});
         break;
       default:
         break;

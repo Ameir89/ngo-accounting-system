@@ -86,22 +86,6 @@
   font-style: normal;
 } */
 
-@font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 300 700;
-  font-display: swap;
-  src: url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-}
-
-@font-face {
-  font-family: 'Amiri';
-  font-style: normal;
-  font-weight: 400 700;
-  font-display: swap;
-  src: url('https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap');
-}
-
 /* Base HTML improvements */
 html {
   scroll-behavior: smooth;

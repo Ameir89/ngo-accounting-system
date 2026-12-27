@@ -46,7 +46,7 @@ def reset_drill_database(target_url):
 
 def run_drill(target_url, source_url=None, folder=None, upload_folder=None, make_new_backup=True):
     """Back up (optionally), restore into the drill database, verify. Returns the report."""
-    source_url = source_url or os.environ.get('DATABASE_URL')
+    source_url = source_url or os.environ.get('DATABASE_OWNER_URL') or os.environ.get('DATABASE_URL')
     if not target_url:
         raise RestoreError('No drill database URL given')
     if source_url and _same_database(source_url, target_url):

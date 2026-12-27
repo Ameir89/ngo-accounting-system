@@ -41,7 +41,10 @@ def create_app(database_url=None):
     """Create Flask app for database setup"""
     app = Flask(__name__)
     load_dotenv()
-    database_url = database_url or os.environ.get('DATABASE_URL')
+    # Schema changes run as the owner of the tables. With a least-privilege
+    # application role (Phase 7), DATABASE_OWNER_URL is the owner's URL and
+    # DATABASE_URL the application's; otherwise both are DATABASE_URL.
+    database_url = database_url or os.environ.get('DATABASE_OWNER_URL') or os.environ.get('DATABASE_URL')
 
     if not database_url:
         raise ValueError("DATABASE_URL environment variable not set!")
@@ -189,7 +192,9 @@ def create_admin_user():
             first_name='System',
             last_name='Administrator',
             role_id=admin_role.id,
-            language='en'
+            language='en',
+            # A generated password was printed on the console: replace it at first login
+            must_change_password=generated,
         )
         db.session.add(admin_user)
         db.session.commit()
@@ -197,7 +202,7 @@ def create_admin_user():
         print("Username: admin")
         if generated:
             # Shown once, never stored in plain text. Change it after the first login.
-            print(f"Generated password (shown only once, change it after first login): {password}")
+            print(f"Generated password (shown only once; it must be changed at first login): {password}")
         else:
             print("Password: taken from ADMIN_PASSWORD")
     else:
@@ -354,6 +359,45 @@ def create_organization_settings():
         db.session.commit()
         print("Organization settings created successfully!")
 
+APP_ROLE_PATTERN = r'^[a-z_][a-z0-9_]{0,62}$'
+
+
+def grant_app_role(role):
+    """Grant the application role what it needs and nothing more. Returns the
+    number of statements run. PostgreSQL only."""
+    import re
+    if db.engine.dialect.name != 'postgresql':
+        raise ValueError('grant-app-role needs PostgreSQL')
+    if not re.match(APP_ROLE_PATTERN, role or ''):
+        raise ValueError('role must be a plain lower-case PostgreSQL identifier')
+    owner = db.session.execute(text('SELECT current_user')).scalar()
+    if role == owner:
+        raise ValueError('the application role must not be the owner running the migrations')
+    exists = db.session.execute(text('SELECT rolsuper FROM pg_roles WHERE rolname = :r'), {'r': role}).first()
+    if exists is None:
+        raise ValueError(f'role {role} does not exist: create it first (scripts/db/least_privilege.sql)')
+    if exists[0]:
+        raise ValueError(f'role {role} is a superuser: it would bypass every restriction')
+    database = db.session.execute(text('SELECT current_database()')).scalar()
+    statements = [
+        f'GRANT CONNECT ON DATABASE "{database}" TO {role}',
+        f'GRANT USAGE ON SCHEMA public TO {role}',
+        f'REVOKE CREATE ON SCHEMA public FROM {role}',
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}',
+        f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}',
+        # Append-only audit log and a read-only migration history
+        f'REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM {role}',
+        f'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM {role}',
+        # Tables and sequences created by later migrations
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role}',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO {role}',
+    ]
+    for statement in statements:
+        db.session.execute(text(statement))
+    db.session.commit()
+    return len(statements)
+
+
 def main():
     """Main setup function"""
     if len(sys.argv) > 1:
@@ -430,6 +474,38 @@ def main():
             print(f"Downgrading from {migration_status()['current']} to {target}...")
             alembic_downgrade(directory=MIGRATIONS_DIR, revision=target)
             print(f"Database is now at revision {migration_status()['current']}.")
+        elif command == 'rotate-2fa-key':
+            # Re-encrypt every TOTP secret with TWO_FACTOR_ENCRYPTION_KEY; the old
+            # key(s) must be in TWO_FACTOR_PREVIOUS_KEYS (see two_factor_service).
+            from services.two_factor_service import rotate_secrets
+            app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', '')
+            app.config['TWO_FACTOR_ENCRYPTION_KEY'] = os.environ.get('TWO_FACTOR_ENCRYPTION_KEY')
+            app.config['TWO_FACTOR_PREVIOUS_KEYS'] = os.environ.get('TWO_FACTOR_PREVIOUS_KEYS', '')
+            if not app.config['TWO_FACTOR_ENCRYPTION_KEY']:
+                print("Set TWO_FACTOR_ENCRYPTION_KEY to the new key first.")
+                sys.exit(2)
+            rotated, unreadable = rotate_secrets()
+            db.session.commit()
+            print(f"Re-encrypted {rotated} secret(s).")
+            if unreadable:
+                print(f"{unreadable} secret(s) could not be read with any configured key: "
+                      "reset 2FA for those users.")
+                sys.exit(1)
+        elif command == 'grant-app-role':
+            # Least-privilege application role (PostgreSQL): data access only,
+            # no DDL, and the audit log is insert/select only. Run as the owner
+            # after every upgrade (deploy-production.sh does it when
+            # APP_DB_USER is set). Create the role itself once, see
+            # scripts/db/least_privilege.sql.
+            if len(sys.argv) < 3:
+                print("Usage: python database_setup.py grant-app-role <role>")
+                sys.exit(2)
+            try:
+                statements = grant_app_role(sys.argv[2])
+            except ValueError as error:
+                print(f"Refused: {error}")
+                sys.exit(2)
+            print(f"Applied {statements} grant statement(s) to {sys.argv[2]}.")
         elif command == 'sync-roles':
             migrate_database()
             sync_default_roles()
@@ -439,7 +515,8 @@ def main():
             removed = purge_expired_tokens() + purge_expired_auth_state()
             print(f"Removed {removed} expired authentication record(s).")
         else:
-            print("Usage: python database_setup.py [create|upgrade|status|check|backup|downgrade <rev> --confirm|reset|sync-roles|cleanup]")
+            print("Usage: python database_setup.py [create|upgrade|status|check|backup|downgrade <rev> --confirm|"
+                  "reset|sync-roles|cleanup|rotate-2fa-key|grant-app-role <role>]")
 
 if __name__ == '__main__':
     main()

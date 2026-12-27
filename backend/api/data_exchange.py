@@ -11,6 +11,7 @@ from services.data_exchange_service import DataExchangeService
 from services.report_generator import EnhancedReportGenerator
 from services import scope_service
 from utils.request_validator import RequestValidator
+from utils.error_handlers import internal_error_reference
 
 data_exchange_bp = Blueprint('data_exchange', __name__)
 validator = RequestValidator()
@@ -59,7 +60,8 @@ def import_accounts():
             }), 400
     
     except Exception as e:
-        return jsonify({'message': f'Import error: {str(e)}'}), 500
+        return jsonify({'message': 'Import failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/import/journal-entries', methods=['POST'])
 @check_permission('journal_create')
@@ -98,7 +100,8 @@ def import_journal_entries():
             }), 400
     
     except Exception as e:
-        return jsonify({'message': f'Import error: {str(e)}'}), 500
+        return jsonify({'message': 'Import failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/export/trial-balance', methods=['GET'])
 @check_permission('reports_read')
@@ -151,7 +154,8 @@ def export_trial_balance():
             )
     
     except Exception as e:
-        return jsonify({'message': f'Export error: {str(e)}'}), 500
+        return jsonify({'message': 'Export failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/templates/accounts', methods=['GET'])
 @check_permission('account_read')
@@ -196,7 +200,8 @@ def download_accounts_template():
         )
     
     except Exception as e:
-        return jsonify({'message': f'Template generation error: {str(e)}'}), 500
+        return jsonify({'message': 'Template generation failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/templates/journal-entries', methods=['GET'])
 @check_permission('journal_read')
@@ -238,7 +243,8 @@ def download_journal_entries_template():
         )
     
     except Exception as e:
-        return jsonify({'message': f'Template generation error: {str(e)}'}), 500
+        return jsonify({'message': 'Template generation failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/backup/database', methods=['POST'])
 @check_permission('system_admin')
@@ -427,7 +433,8 @@ def export_financial_statements():
             return jsonify({'message': 'Only Excel format is supported for financial statements export'}), 400
     
     except Exception as e:
-        return jsonify({'message': f'Export error: {str(e)}'}), 500
+        return jsonify({'message': 'Export failed',
+                        'request_id': internal_error_reference(e)}), 500
 
 @data_exchange_bp.route('/validate/file', methods=['POST'])
 @check_permission('data_import')
@@ -465,4 +472,5 @@ def validate_import_file():
         })
     
     except Exception as e:
-        return jsonify({'message': f'Validation error: {str(e)}'}), 500
+        return jsonify({'message': 'Validation failed',
+                        'request_id': internal_error_reference(e)}), 500

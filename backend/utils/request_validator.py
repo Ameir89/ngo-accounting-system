@@ -96,32 +96,25 @@ class RequestValidator:
                 
                 schema = self.schemas[schema_name]
                 
+                # Only parsing and validation are guarded here: an error raised by
+                # the view itself goes to the normal error handlers (500 with a
+                # request id), never back to the client as raw text.
                 try:
                     if request.is_json:
-                        data = request.get_json()
+                        data = request.get_json(silent=True)
                     else:
                         data = request.form.to_dict()
-                    
-                    # Validate data
+                    if not isinstance(data, dict):
+                        return jsonify({'message': 'Request body must be a JSON object'}), 400
                     validated_data = schema.load(data)
-                    
-                    # Add validated data to request context
-                    request.validated_data = validated_data
-                    
-                    return f(*args, **kwargs)
-                    
                 except ValidationError as err:
-                    print(f"Request validation error: {err.messages}")
                     return jsonify({
                         'message': 'Validation failed',
                         'errors': err.messages
                     }), 400
-                except Exception as e:
-                    print(f"Request exception validation error: {str(e)}")
-                    return jsonify({
-                        'message': 'Request validation error',
-                        'error': str(e)
-                    }), 400
+
+                request.validated_data = validated_data
+                return f(*args, **kwargs)
             
             return decorated_function
         return decorator

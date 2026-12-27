@@ -1,60 +1,21 @@
 // frontend/public/sw.js
+//
+// Retired service worker (Phase 7). The earlier worker answered every request
+// from a cache (index.html included, so users could be kept on an old
+// release), cached files that do not exist in a production build, and sent
+// requests the Content-Security-Policy now blocks. The app no longer registers
+// a worker; this file only removes the old one from browsers that installed it.
 
-const CACHE_NAME = 'ngo-accounting-v1';
-const urlsToCache = [
-  '/',
-  '/static/js/bundle.js',
-  '/static/css/main.css',
-  '/manifest.json'
-];
+self.addEventListener('install', () => self.skipWaiting());
 
-// Install SW
-self.addEventListener('install', (event) => {
+self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => {
-        return cache.addAll(urlsToCache);
-      })
+    (async () => {
+      const names = await caches.keys();
+      await Promise.all(names.map((name) => caches.delete(name)));
+      await self.registration.unregister();
+      const windows = await self.clients.matchAll({ type: 'window' });
+      windows.forEach((client) => client.navigate(client.url));
+    })()
   );
 });
-
-// Fetch event
-self.addEventListener('fetch', (event) => {
-  event.respondWith(
-    caches.match(event.request)
-      .then((response) => {
-        // Return cached version or fetch from network
-        return response || fetch(event.request);
-      })
-  );
-});
-
-// Background sync for offline transactions
-self.addEventListener('sync', (event) => {
-  if (event.tag === 'background-sync') {
-    event.waitUntil(doBackgroundSync());
-  }
-});
-
-const doBackgroundSync = async () => {
-  // Sync pending transactions when online
-  const pendingTransactions = await getStoredTransactions();
-  
-  for (const transaction of pendingTransactions) {
-    try {
-      await fetch('/api/journal-entries', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${getStoredToken()}`
-        },
-        body: JSON.stringify(transaction)
-      });
-      
-      // Remove from local storage after successful sync
-      await removeStoredTransaction(transaction.id);
-    } catch (error) {
-      console.error('Sync failed for transaction:', transaction.id);
-    }
-  }
-};

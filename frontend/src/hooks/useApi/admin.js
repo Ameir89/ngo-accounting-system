@@ -145,6 +145,16 @@ export const useResetUserTwoFactor = () => {
   });
 };
 
+// POST /users/:id/unlock -> { message, user_id, was_locked } (Phase 7)
+export const useUnlockUser = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id) => apiService.users.unlock(id),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["users"] }),
+  });
+};
+
 // ===== AUDIT LOG =====
 // GET /audit/logs -> { audit_logs, pagination, filters_applied }
 export const useAuditLogs = (params = {}, options = {}) =>

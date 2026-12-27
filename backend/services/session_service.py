@@ -8,15 +8,52 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta
 
+from flask import current_app, has_app_context
+
 from models import db, UserSession, LoginAttempt, IpLockout, PasswordResetToken
 
-MAX_LOGIN_ATTEMPTS = 5
+# Lockout (Phase 7: per account and per IP).
+# - An account (username) is locked for ACCOUNT_LOCKOUT after
+#   MAX_FAILURES_PER_ACCOUNT failures within that time, from any address:
+#   guessing spread over many IPs is stopped. Unknown usernames are counted
+#   the same way, so the answer does not reveal which accounts exist.
+# - An IP is locked for LOCKOUT_DURATION after MAX_FAILURES_PER_IP failures
+#   within ATTEMPT_WINDOW, whatever usernames it tries. The limit is higher
+#   than the account one so that a few typos behind a shared office address
+#   do not lock everybody out.
+# Both limits can be set with LOGIN_MAX_FAILURES_PER_ACCOUNT and
+# LOGIN_MAX_FAILURES_PER_IP.
+MAX_FAILURES_PER_ACCOUNT = 5
+MAX_FAILURES_PER_IP = 20
+MAX_LOGIN_ATTEMPTS = MAX_FAILURES_PER_IP  # kept for older imports
+ACCOUNT_LOCKOUT = timedelta(minutes=15)
 ATTEMPT_WINDOW = timedelta(minutes=15)
 LOCKOUT_DURATION = timedelta(minutes=30)
 MAX_RESET_REQUESTS_PER_HOUR = 3
 PASSWORD_RESET_EXPIRY = timedelta(minutes=60)
 MAX_SESSIONS_PER_USER = 3
-SESSION_LIFETIME = timedelta(days=30)  # same as the refresh token
+DEFAULT_SESSION_LIFETIME = timedelta(days=7)
+
+
+def _setting(name, default):
+    if has_app_context():
+        value = current_app.config.get(name)
+        if value not in (None, ''):
+            return int(value)
+    return default
+
+
+def session_lifetime():
+    """A session lasts as long as the refresh token (JWT_REFRESH_TOKEN_EXPIRES)."""
+    if has_app_context():
+        value = current_app.config.get('JWT_REFRESH_TOKEN_EXPIRES')
+        if isinstance(value, timedelta):
+            return value
+    return DEFAULT_SESSION_LIFETIME
+
+
+def _normalized(username):
+    return (username or '').strip().lower()[:100]
 
 
 # Lockout
@@ -29,19 +66,38 @@ def get_lockout(ip_address):
     return None
 
 
+def get_account_lockout(username):
+    """Return locked_until if the account is locked now, else None."""
+    name = _normalized(username)
+    if not name:
+        return None
+    limit = _setting('LOGIN_MAX_FAILURES_PER_ACCOUNT', MAX_FAILURES_PER_ACCOUNT)
+    now = datetime.utcnow()
+    recent = [row.attempted_at for row in LoginAttempt.query.filter(
+        LoginAttempt.kind == 'login',
+        LoginAttempt.username == name,
+        LoginAttempt.attempted_at > now - ACCOUNT_LOCKOUT,
+    ).order_by(LoginAttempt.attempted_at.desc()).limit(limit).all()]
+    if len(recent) < limit:
+        return None
+    # Locked until the oldest of the last `limit` failures leaves the window
+    return recent[-1] + ACCOUNT_LOCKOUT
+
+
 def record_failed_login(ip_address, username=None):
-    """Record a failure and lock the IP once the limit is reached.
+    """Record a failure and lock the IP once its limit is reached (the
+    account lock follows from the attempts themselves).
     Commits, so the attempt is kept even if the request then fails."""
     now = datetime.utcnow()
     db.session.add(LoginAttempt(kind='login', ip_address=ip_address,
-                                username=(username or '')[:100], attempted_at=now))
+                                username=_normalized(username), attempted_at=now))
     db.session.flush()
     recent = LoginAttempt.query.filter(
         LoginAttempt.kind == 'login',
         LoginAttempt.ip_address == ip_address,
         LoginAttempt.attempted_at > now - ATTEMPT_WINDOW,
     ).count()
-    if recent >= MAX_LOGIN_ATTEMPTS:
+    if recent >= _setting('LOGIN_MAX_FAILURES_PER_IP', MAX_FAILURES_PER_IP):
         lock = db.session.get(IpLockout, ip_address)
         if lock:
             lock.locked_until = now + LOCKOUT_DURATION
@@ -50,9 +106,21 @@ def record_failed_login(ip_address, username=None):
     db.session.commit()
 
 
-def clear_failed_logins(ip_address):
-    LoginAttempt.query.filter_by(kind='login', ip_address=ip_address).delete()
-    IpLockout.query.filter_by(ip_address=ip_address).delete()
+def clear_failed_logins(ip_address, username=None):
+    """After a successful login: forget the account's failures. The IP's
+    failures for other usernames are kept until they expire, so one valid
+    login cannot reset the counter of an address that is guessing."""
+    name = _normalized(username)
+    if name:
+        LoginAttempt.query.filter_by(kind='login', username=name).delete()
+
+
+def unlock_account(username):
+    """Administrator unlock: forget the account's failed attempts. Does not commit."""
+    name = _normalized(username)
+    if not name:
+        return 0
+    return LoginAttempt.query.filter_by(kind='login', username=name).delete()
 
 
 # Sessions
@@ -71,7 +139,7 @@ def create_session(user_id, ip_address, user_agent):
         user_agent=(user_agent or '')[:200],
         created_at=now,
         last_activity=now,
-        expires_at=now + SESSION_LIFETIME,
+        expires_at=now + session_lifetime(),
     )
     db.session.add(session)
     return session

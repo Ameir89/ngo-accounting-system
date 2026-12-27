@@ -94,4 +94,8 @@ jobs:
         env:
           CI: 'true'               # warnings fail the build
           REACT_APP_API_URL: /api/v1
-        run: npm run build
+          INLINE_RUNTIME_CHUNK: 'false'   # as docker/Dockerfile.frontend (CSP: script-src 'self')
+        run: |
+          npm run build
+          # The Content-Security-Policy allows no inline script
+          if grep -q '<script>' build/index.html; then echo "inline <script> in build/index.html"; exit 1; fi
