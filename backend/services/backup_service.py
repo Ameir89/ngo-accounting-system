@@ -18,6 +18,12 @@ create_backup() is what the scheduled job and the API use (Phase 6):
 * backup_<stamp>.json (the manifest) holds SHA-256 checksums of both files,
   the Alembic revision, row counts and posted ledger totals. Restores and the
   daily check (services/restore_service.py) verify against it.
+
+Phase 8: with BACKUP_ENCRYPTION_KEY set, the dump and the uploads archive are
+encrypted (AES-256-GCM, services/backup_crypto.py) before the manifest is
+written, the checksums are those of the encrypted files, and the manifest is
+signed (HMAC-SHA256). The plaintext dump only exists until it is encrypted.
+BACKUP_REQUIRE_ENCRYPTION=true refuses to make a backup without a key.
 """
 import hashlib
 import json
@@ -194,6 +200,13 @@ def create_backup(database_url=None, folder=None, upload_folder=None, retention_
         raise BackupError('Backups are only supported for PostgreSQL databases')
     if shutil.which('pg_dump') is None:
         raise BackupError('pg_dump is not installed on this machine')
+    from services import backup_crypto
+    try:
+        master_key = backup_crypto.current_key()
+    except backup_crypto.BackupCryptoError as error:
+        raise BackupError(str(error))
+    if master_key is None and backup_crypto.encryption_required():
+        raise BackupError('BACKUP_REQUIRE_ENCRYPTION is set but BACKUP_ENCRYPTION_KEY is not configured')
     folder = folder or backup_folder()
     os.makedirs(folder, exist_ok=True)
     created_at = datetime.utcnow()
@@ -221,18 +234,26 @@ def create_backup(database_url=None, folder=None, upload_folder=None, retention_
     stem = dump_path[:-len(BACKUP_SUFFIX)]
     uploads_path = stem + UPLOADS_SUFFIX
     upload_files = _archive_uploads(upload_folder, uploads_path)
+    encryption = None
+    if master_key is not None:
+        for path in (dump_path, uploads_path):
+            _encrypt_in_place(path, master_key)
+        encryption = {'algorithm': backup_crypto.FILE_ALGORITHM, 'key_id': backup_crypto.key_id(master_key)}
     manifest = {
         'manifest_version': MANIFEST_VERSION,
         'created_at': created_at.isoformat() + 'Z',
-        'database': {'file': result['file'], 'size_bytes': result['size_bytes'],
+        'database': {'file': result['file'], 'size_bytes': os.path.getsize(dump_path),
                      'sha256': sha256_file(dump_path), 'format': 'pg_dump custom'},
         'uploads': {'file': os.path.basename(uploads_path), 'size_bytes': os.path.getsize(uploads_path),
                     'sha256': sha256_file(uploads_path), 'file_count': upload_files},
         # pg_restore must be at least as new as pg_dump to read the archive
         'tools': {'pg_dump': tool_major_version('pg_dump'), 'server': server_major},
         **facts,
+        'encryption': encryption,
         'removed_old': result['removed_old'],
     }
+    if master_key is not None:
+        backup_crypto.sign_manifest(manifest, master_key)
     with open(stem + MANIFEST_SUFFIX, 'w', encoding='utf-8') as handle:
         json.dump(manifest, handle, indent=2)
     # The set holds all financial data: owner-only (no effect on Windows)
@@ -266,6 +287,18 @@ def list_backups(folder=None):
                         'modified_at': datetime.utcfromtimestamp(os.path.getmtime(os.path.join(folder, name)))
                         .isoformat() + 'Z'})
     return entries
+
+
+def _encrypt_in_place(path, master_key):
+    from services import backup_crypto
+    encrypted = path + '.enc-tmp'
+    try:
+        backup_crypto.encrypt_file(path, encrypted, master_key)
+        os.replace(encrypted, path)
+    except Exception:
+        _remove_quietly(encrypted)
+        _remove_quietly(path)  # never leave a plaintext copy behind
+        raise
 
 
 def _remove_quietly(path):

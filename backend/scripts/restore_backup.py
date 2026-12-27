@@ -17,6 +17,11 @@ deliberate step (docs/operations-runbook.md, "Restore").
     python scripts/restore_backup.py --list [--folder backups]
 
 lists the backups and the health of the newest one.
+
+Encrypted backups (Phase 8) need the key they were made with in
+BACKUP_ENCRYPTION_KEY or BACKUP_PREVIOUS_KEYS; the manifest signature is
+checked first. While a key is configured, an unsigned manifest is refused;
+--allow-unsigned accepts one made before encryption was turned on.
 """
 import argparse
 import json
@@ -35,6 +40,8 @@ def main(argv=None):
     parser.add_argument('--target', default=os.environ.get('RESTORE_TARGET_DATABASE_URL'),
                         help='URL of the new, empty database (default: RESTORE_TARGET_DATABASE_URL)')
     parser.add_argument('--uploads-target', help='empty folder for the attachments')
+    parser.add_argument('--allow-unsigned', action='store_true',
+                        help='accept an unsigned manifest (a backup made before encryption was enabled)')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--folder', default=None)
     args = parser.parse_args(argv)
@@ -47,7 +54,8 @@ def main(argv=None):
     if not args.manifest or not args.target:
         parser.error('a manifest and a target (RESTORE_TARGET_DATABASE_URL or --target) are required, or use --list')
     try:
-        report = restore_backup(args.manifest, args.target, uploads_target=args.uploads_target)
+        report = restore_backup(args.manifest, args.target, uploads_target=args.uploads_target,
+                                allow_unsigned=args.allow_unsigned)
     except RestoreError as error:
         print(f'Restore failed: {error}', file=sys.stderr)
         return 2

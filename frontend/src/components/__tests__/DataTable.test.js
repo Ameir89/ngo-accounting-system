@@ -1,6 +1,6 @@
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from 'react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LanguageProvider } from '../../contexts/LanguageContext';
 import DataTable from '../Tables/DataTable';
 

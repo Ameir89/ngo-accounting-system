@@ -45,6 +45,7 @@ python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).dec
 | `CORS_ORIGINS`, `FORCE_HTTPS`, `JWT_COOKIE_SECURE` | Set `FORCE_HTTPS=true` once the certificate is in place; keep `JWT_COOKIE_SECURE=true` |
 | `MAIL_*`, `ORG_EMAIL`, `FRONTEND_URL` | Password reset e-mails (links start with `FRONTEND_URL`) and alerts: failed backup checks and restore drills, grants ending soon |
 | `BACKUP_RETENTION_DAYS`, `BACKUP_INTERVAL_HOURS`, `BACKUP_MAX_AGE_HOURS` | Backup retention and RPO (runbook, section 2) |
+| `BACKUP_ENCRYPTION_KEY`, `BACKUP_PREVIOUS_KEYS`, `BACKUP_REQUIRE_ENCRYPTION` | Backup encryption and manifest signing (Phase 8). Generate the key before the first deploy and keep two copies off the server: without it the backups cannot be restored (runbook, section 3.5) |
 | `RESTORE_DRILL_DATABASE_URL` | Weekly restore drill into a dedicated database (runbook, section 5.1) |
 | `METRICS_TOKEN` | Turns `/metrics` on; Prometheus uses it |
 | `SENTRY_DSN` | Optional error tracking |

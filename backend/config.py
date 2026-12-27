@@ -181,6 +181,13 @@ class ProductionConfig(Config):
                     "Generate one with: python -c \"from cryptography.fernet import Fernet; "
                     "print(Fernet.generate_key().decode())\"")
 
+        # A malformed backup key would only surface at 01:30 when the backup fails
+        try:
+            from services.backup_crypto import BackupCryptoError, all_keys
+            all_keys()
+        except BackupCryptoError as error:
+            raise RuntimeError(f"Refusing to start in production: {error}")
+
         # Log to syslog in production
         import logging
         from logging.handlers import SysLogHandler

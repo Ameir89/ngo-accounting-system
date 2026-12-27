@@ -71,6 +71,21 @@ check_prerequisites() {
 
 # docker compose v2 plugin, or the older docker-compose binary
 # A value from .env (without sourcing the file, whose values may contain spaces)
+# Backups are encrypted with BACKUP_ENCRYPTION_KEY (Phase 8). Refuse to deploy
+# with the example placeholder, or with encryption required but no key.
+check_backup_key() {
+    local key required
+    key="$(env_value BACKUP_ENCRYPTION_KEY)"
+    required="$(env_value BACKUP_REQUIRE_ENCRYPTION)"
+    if [ "$key" = "CHANGE_ME" ]; then
+        error "BACKUP_ENCRYPTION_KEY is still CHANGE_ME in .env: generate a key (see .env.production.example) and keep a copy off the server"
+    fi
+    if [ -z "$key" ] && [ "$required" = "true" ]; then
+        error "BACKUP_REQUIRE_ENCRYPTION=true but BACKUP_ENCRYPTION_KEY is empty"
+    fi
+    [ -n "$key" ] || warn "BACKUP_ENCRYPTION_KEY is not set: backups are NOT encrypted"
+}
+
 env_value() {
     grep -E "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- || true
 }
@@ -176,6 +191,8 @@ deploy_application() {
         fi
     fi
 
+    check_backup_key
+
     build_frontend
 
     log "Building Docker images..."
@@ -236,18 +253,22 @@ run_health_checks() {
     fi
     
     # Test Redis connection
-    if compose exec -T redis redis-cli ping | grep -q "PONG"; then
+    # Redis runs with --requirepass: redis-cli reads the password from REDISCLI_AUTH
+    # (a plain "ping" answers NOAUTH and the check always failed)
+    if compose exec -T -e REDISCLI_AUTH="$(env_value REDIS_PASSWORD)" redis redis-cli ping | grep -q "PONG"; then
         log "Redis connection test passed"
     else
         error "Redis connection test failed"
     fi
     
-    # Test web application
+    # Test web application. Over HTTPS: port 80 only redirects (301), which
+    # curl -f counts as success. -k because the certificate is for DOMAIN,
+    # not localhost. /health is answered by the backend (database included).
     max_attempts=30
     attempt=1
     
     while [ $attempt -le $max_attempts ]; do
-        if curl -f -s http://localhost/health > /dev/null; then
+        if curl -fsk https://localhost/health > /dev/null && curl -fsk https://localhost/ | grep -q 'id="root"'; then
             log "Web application health check passed"
             break
         else
@@ -261,7 +282,7 @@ run_health_checks() {
     done
     
     # Test API endpoint
-    if curl -f -s http://localhost/api/v1/health > /dev/null; then
+    if curl -fsk https://localhost/api/v1/health | grep -q '"database": *"connected"'; then
         log "API health check passed"
     else
         error "API health check failed"

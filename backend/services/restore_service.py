@@ -2,7 +2,10 @@
 """Restore a backup made by backup_service.create_backup() and prove it worked.
 
 restore_backup() steps, each timed (the total is the measured RTO):
-1. verify  - the SHA-256 of the dump and the uploads archive match the manifest;
+1. verify  - the manifest signature is valid (Phase 8, see authenticate_manifest)
+             and the SHA-256 of the dump and the uploads archive match it;
+             encrypted files are decrypted into a private temporary folder,
+             which is removed afterwards;
 2. restore - pg_restore into the *target* database, which must be empty
              (it never overwrites a database that has tables);
 3. check   - the restored database has the manifest's Alembic revision, the same
@@ -59,6 +62,55 @@ def verify_files(manifest):
         if sha256_file(path) != info.get('sha256'):
             raise RestoreError(f'{part} file is corrupt: checksum mismatch for {info["file"]}')
     return True
+
+
+def authenticate_manifest(manifest, allow_unsigned=False):
+    """Check the manifest signature; return the backup key, or None for a plain backup.
+
+    * A signed manifest needs a configured key with its key_id and a valid
+      signature, otherwise the restore stops.
+    * An unsigned manifest is refused while a backup key is configured (an
+      attacker could put a forged, unsigned set in place of a real one), unless
+      allow_unsigned is given for a backup made before encryption was turned on.
+    """
+    from services import backup_crypto
+    try:
+        keys = backup_crypto.all_keys()
+        if manifest.get('signature'):
+            master = backup_crypto.verify_manifest(manifest, keys)
+        elif manifest.get('encryption'):
+            raise backup_crypto.BackupCryptoError('the backup is encrypted but its manifest is not signed')
+        elif keys and not allow_unsigned:
+            raise backup_crypto.BackupCryptoError(
+                'the manifest is not signed although a backup key is configured; '
+                'use --allow-unsigned only for a backup made before encryption was enabled')
+        else:
+            return None
+        encryption = manifest.get('encryption')
+        if encryption:
+            if encryption.get('algorithm') != backup_crypto.FILE_ALGORITHM:
+                raise backup_crypto.BackupCryptoError(f"unknown encryption {encryption.get('algorithm')}")
+            master = backup_crypto.find_key(encryption.get('key_id'), keys)
+            if master is None:
+                raise backup_crypto.BackupCryptoError(
+                    f"no configured backup key matches key_id {encryption.get('key_id')}")
+        return master
+    except backup_crypto.BackupCryptoError as error:
+        raise RestoreError(f'Backup authentication failed: {error}')
+
+
+def _plain_file(manifest, part, master, workdir):
+    """Path of the usable (decrypted) file of `part`; decrypts into workdir when needed."""
+    from services import backup_crypto
+    path = os.path.join(manifest['_folder'], manifest[part]['file'])
+    if not manifest.get('encryption'):
+        return path
+    plain = os.path.join(workdir, manifest[part]['file'])
+    try:
+        backup_crypto.decrypt_file(path, plain, master)
+    except backup_crypto.BackupCryptoError as error:
+        raise RestoreError(f'Backup authentication failed: {error}')
+    return plain
 
 
 def _connection_args(url):
@@ -170,14 +222,24 @@ def compare_facts(expected, actual):
     return problems
 
 
-def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600):
+def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600, allow_unsigned=False):
     """Restore into an empty database and verify it. Returns a report dict; raises RestoreError."""
     manifest = load_manifest(manifest_path)
-    steps = {}
     started = time.perf_counter()
-
     t0 = time.perf_counter()
+    master = authenticate_manifest(manifest, allow_unsigned=allow_unsigned)
     verify_files(manifest)
+    workdir = tempfile.mkdtemp(prefix='ngo-restore-', dir=os.environ.get('RESTORE_WORK_FOLDER') or None) if manifest.get('encryption') else None
+    try:
+        return _restore_verified(manifest, master, workdir, target_url, uploads_target, timeout, started, t0)
+    finally:
+        if workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _restore_verified(manifest, master, workdir, target_url, uploads_target, timeout, started, t0):
+    steps = {}
+    dump_path = _plain_file(manifest, 'database', master, workdir)
     steps['verify_seconds'] = round(time.perf_counter() - t0, 2)
 
     if shutil.which('pg_restore') is None:
@@ -199,7 +261,6 @@ def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600)
         with engine.connect() as connection:
             server_major = int(connection.execute(text('SHOW server_version_num')).scalar()) // 10000
         method = 'pg_restore'
-        dump_path = os.path.join(manifest['_folder'], manifest['database']['file'])
         t0 = time.perf_counter()
         if client_major and client_major >= 17 and server_major < 17:
             method = 'pg_restore | psql'
@@ -220,7 +281,7 @@ def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600)
     uploads_restored = None
     if uploads_target:
         t0 = time.perf_counter()
-        uploads_restored = extract_uploads(manifest, uploads_target)
+        uploads_restored = extract_uploads(manifest, uploads_target, master=master, workdir=workdir)
         steps['uploads_seconds'] = round(time.perf_counter() - t0, 2)
         expected_files = manifest['uploads'].get('file_count', 0)
         if uploads_restored != expected_files:
@@ -241,6 +302,8 @@ def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600)
         'posted_base_debit': actual['posted_base_debit'],
         'posted_base_credit': actual['posted_base_credit'],
         'uploads_restored': uploads_restored,
+        'encrypted': bool(manifest.get('encryption')),
+        'signed': bool(manifest.get('signature')),
         'problems': problems,
         'ok': not problems,
     }
@@ -249,12 +312,23 @@ def restore_backup(manifest_path, target_url, uploads_target=None, timeout=3600)
     return report
 
 
-def extract_uploads(manifest, target_folder):
+def extract_uploads(manifest, target_folder, master=None, workdir=None):
     """Extract the attachments archive into an empty folder; returns the file count."""
     os.makedirs(target_folder, exist_ok=True)
     if os.listdir(target_folder):
         raise RestoreError('The uploads target folder is not empty')
-    archive_path = os.path.join(manifest['_folder'], manifest['uploads']['file'])
+    if manifest.get('encryption'):
+        own_workdir = workdir is None
+        workdir = workdir or tempfile.mkdtemp(prefix='ngo-restore-', dir=os.environ.get('RESTORE_WORK_FOLDER') or None)
+        try:
+            return _extract_archive(_plain_file(manifest, 'uploads', master, workdir), target_folder)
+        finally:
+            if own_workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
+    return _extract_archive(os.path.join(manifest['_folder'], manifest['uploads']['file']), target_folder)
+
+
+def _extract_archive(archive_path, target_folder):
     count = 0
     target_root = os.path.realpath(target_folder)
     with tarfile.open(archive_path, 'r:gz') as archive:
@@ -292,8 +366,12 @@ def backup_health(folder=None, max_age_hours=26, now=None):
             problems.append(f'latest backup is {age_hours} h old (limit {max_age_hours} h)')
         manifest = dict(latest['manifest'], _folder=folder or backup_folder())
         try:
+            authenticate_manifest(manifest)
             verify_files(manifest)
         except RestoreError as error:
             problems.append(str(error))
+        from services import backup_crypto
+        if not manifest.get('encryption') and backup_crypto.encryption_required():
+            problems.append('latest backup is not encrypted (BACKUP_REQUIRE_ENCRYPTION is set)')
     return {'ok': not problems, 'latest': latest['file'] if latest else None, 'age_hours': age_hours,
             'max_age_hours': max_age_hours, 'backups': len(backups), 'problems': problems}

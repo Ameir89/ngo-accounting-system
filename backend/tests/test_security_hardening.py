@@ -9,6 +9,7 @@
 - no raw exception text in responses (gap 10)
 - sessions last as long as refresh tokens (gap 12)
 - 2FA key rotation (gap 13)
+- tokens issued right after a revocation are valid (gap 17, Phase 8)
 - the anonymous health check says little (gap 14)
 """
 import io
@@ -212,16 +213,6 @@ def test_reversal_posts_at_once_without_segregation_of_duties(client, login, cre
 
 # ============================================================ gap 8: temporary passwords
 
-def _after_revocation(user_id):
-    """Tokens issued in the same second as a revocation count as revoked
-    (services/token_service.py): move the revocation back so the next login
-    in this fast test is not caught by it."""
-    from models import UserTokenRevocation
-    row = db.session.get(UserTokenRevocation, user_id)
-    row.revoked_before = row.revoked_before - timedelta(seconds=2)
-    db.session.commit()
-
-
 def _login_raw(client, username, password, ip='10.0.0.1'):
     return client.post(f'{API}/auth/login', json={'username': username, 'password': password},
                        environ_base={'REMOTE_ADDR': ip})
@@ -231,7 +222,6 @@ def test_temporary_password_must_be_changed(client, login):
     admin = login('admin')
     clerk = _user('clerk')
     temporary = _ok(client.post(f'{API}/users/{clerk.id}/reset-password', headers=admin))['temporary_password']
-    _after_revocation(clerk.id)
 
     response = _login_raw(client, 'clerk', temporary)
     body = _ok(response)
@@ -245,7 +235,6 @@ def test_temporary_password_must_be_changed(client, login):
     _ok(client.post(f'{API}/auth/change-password', headers=headers,
                     json={'current_password': temporary, 'new_password': NEW_PASSWORD}))
     assert db.session.get(User, clerk.id).must_change_password is False
-    _after_revocation(clerk.id)
     again = _ok(_login_raw(client, 'clerk', NEW_PASSWORD))
     assert again['user']['password_change_required'] is False
     assert client.get(f'{API}/journal-entries',
@@ -354,3 +343,15 @@ def test_anonymous_health_check_is_minimal(client):
     assert 'system' not in body and 'version' not in body
     detailed = _ok(client.get('/health', headers={'Authorization': 'Bearer testing-metrics-token'}))
     assert 'cpu_usage' in detailed['system'] and detailed['version']
+
+
+# ============================================================ gap 17: revocation timing (Phase 8)
+
+def test_login_in_the_same_second_as_a_revocation_works(client, login):
+    """Tokens carry a microsecond issue time, so signing in again right after
+    "log out everywhere" works, while the older tokens stay revoked."""
+    old = login('accountant')
+    _ok(client.post(f'{API}/auth/logout-all', headers=old))
+    fresh = login('accountant')
+    assert client.get(f'{API}/journal-entries', headers=fresh).status_code == 200
+    assert client.get(f'{API}/journal-entries', headers=old).status_code == 401
