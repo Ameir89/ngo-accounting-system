@@ -83,8 +83,51 @@ for 10 (and for 1 grant and for 6), so an N+1 query that comes back fails the te
 - **Size.** 100,000 lines is about 10 years of a medium NGO's books.
   - The trial balance, balance sheet and income statement are single aggregate queries; they grow
     linearly and stay well inside the budget.
-  - If a much larger ledger makes the dashboard slow, cache it per user for a few minutes.
+  - The dashboard overview is cached organization-wide for `DASHBOARD_CACHE_SECONDS` (default 60,
+    `0` turns it off), see the load test below.
 - **Monitoring.** `/metrics` exposes `ngo_http_request_duration_seconds` per route. Alert on its p95
   above 1 s to see a slowdown before users report it.
 - **Migration time.** On a large existing database, migration 0008 builds the indexes with plain
   `CREATE INDEX`, which blocks writes to each table while it builds. Run it in a quiet window.
+
+## Concurrent load test (Phase 6)
+
+`scripts/load_test.py` simulates people using the system at the same time. Each virtual user
+requests a weighted mix of the dashboard, journal list, chart of accounts and four reports, with
+0.5–1.5 s of think time between requests. It fails if any endpoint's p95 goes above 2 s or if more
+than 1 % of requests fail.
+
+Reference run on 2026-12-25: 50 virtual users for 60 s, after a 10 s ramp-up. Same 100,000-line
+PostgreSQL 16 ledger as above, served by **one** Python process (the threaded development server on
+a Windows workstation). Production runs several gunicorn workers, so this is a worst case for one
+worker.
+
+| Endpoint | Requests | p50 (ms) | p95 (ms) | Max (ms) |
+|---|---|---|---|---|
+| Dashboard overview | 712 | 69 | 335 | 2836 |
+| Journal entries | 703 | 176 | 491 | 678 |
+| Chart of accounts | 321 | 352 | 903 | 1199 |
+| Trial balance | 350 | 196 | 541 | 801 |
+| Income statement | 178 | 212 | 633 | 834 |
+| Balance sheet | 168 | 226 | 588 | 904 |
+| Grant utilization | 195 | 239 | 514 | 841 |
+
+Totals: 2,627 requests, 36.8 requests/s, 0 errors. **Passed.**
+
+The first run, without the dashboard cache, failed. The dashboard overview (about 30 queries, about
+0.5 s alone) had a p95 of 4.3 s, and it held up the other requests: 20 requests/s in total. With the
+60 s organization-wide cache, its p95 fell to 0.33 s and the throughput nearly doubled. The cache is
+safe to share because the overview needs an organization-wide data scope. Each worker refreshes its
+copy at least once a minute.
+
+Before go-live, repeat the test on a staging server built like production (compose file, gunicorn
+workers, a copy of the real data):
+
+```bash
+LOAD_TEST_PASSWORD=... python scripts/load_test.py --base-url https://staging.example.org     --username loadtest --users 50 --duration 300 --output load-staging.json
+```
+
+* Use a read-only user without two-factor authentication, for example the Auditor role.
+* A user holds at most 3 sessions, so by default the virtual users share one session. To sign
+  each one in separately, create `loadtest1`..`loadtestN` and pass `--username 'loadtest{n}'`.
+

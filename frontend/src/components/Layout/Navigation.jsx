@@ -2,7 +2,6 @@
 import {
   Activity,
   BarChart3,
-  Bell,
   BookOpen,
   Building2,
   ChevronDown,
@@ -400,7 +399,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             name: t("costCenters"),
             href: "/cost-centers",
             icon: Target,
-            permission: "journal_read",
+            permission: "cost_center_read", // the permission the page's API requires
             description: "Organize expenses by department",
             badge: null,
           },
@@ -516,14 +515,6 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
             // Every user: profile, password and two-factor settings live here
             description: "Configure system preferences",
             badge: null,
-          },
-          {
-            name: t("Notifications"),
-            href: "/notifications",
-            icon: Bell,
-            permission: "notification_read",
-            description: "Manage alerts and notifications",
-            badge: "3",
           },
         ],
       },

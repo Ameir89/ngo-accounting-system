@@ -326,7 +326,9 @@ sync-roles`.
 | Job | When | What |
 |---|---|---|
 | `monthly-depreciation` | 1st of the month, 02:00 | depreciation for the month that ended |
-| `daily-backup` | 01:30 | `pg_dump` into `BACKUP_FOLDER`, prune by `BACKUP_RETENTION_DAYS` |
+| `daily-backup` | 01:30, or every `BACKUP_INTERVAL_HOURS` | consistent backup (dump, attachments, manifest) into `BACKUP_FOLDER`, prune by `BACKUP_RETENTION_DAYS` |
+| `verify-backups` | 07:00 | alert `ORG_EMAIL` when the newest backup is older than `BACKUP_MAX_AGE_HOURS` or damaged |
+| `weekly-restore-drill` | Sunday 03:00 | restore the newest backup into `RESTORE_DRILL_DATABASE_URL` and verify it (skipped if unset) |
 | `auth-state-cleanup` | hourly | delete expired sessions, lockouts, reset tokens and blocklist rows |
 | `grant-expiry-alerts` | 06:00 | e-mail `ORG_EMAIL` once per grant at 30 and 7 days before its end |
 
@@ -400,6 +402,32 @@ sync-roles`.
 4. Start the `celery` and `celery-beat` services.
 5. Turn on "Require 2FA" for the privileged roles once their users are ready.
 
+## 🏁 Enterprise readiness (Phase 6)
+
+| Area | What there is | Where |
+|---|---|---|
+| Backup and restore (RPO/RTO) | `create_backup()`: a `pg_dump` and the row counts and ledger totals taken from one exported snapshot, plus an attachments archive and a SHA-256 manifest. `scripts/restore_backup.py` restores only into an empty database and verifies the revision, counts and totals. Daily backup check and weekly restore drill, both with e-mail alerts. `GET /api/v1/data-exchange/backups` | [operations-runbook.md](docs/operations-runbook.md), [restore-drills.md](docs/restore-drills.md) |
+| Rollback | `scripts/deploy-production.sh deploy/rollback/status`. Each deploy records the release and takes a backup first; a failed deploy that did not change the schema rolls back automatically; `rollback --with-schema` also downgrades the schema. `database_setup.py status/backup/downgrade` | runbook, section 6 |
+| Parallel run | Reconciles the legacy system's trial balance (CSV or Excel, with an optional account mapping) with this system's, account by account. On the Reports page and at `POST /api/v1/data-exchange/parallel-run/compare`; downloads an Excel file with a sign-off sheet | [parallel-run.md](docs/parallel-run.md) |
+| Load | `scripts/load_test.py`: 50 concurrent users, all p95 under 1 s; the dashboard overview is cached for `DASHBOARD_CACHE_SECONDS` | [performance.md](docs/performance.md) |
+| Training | `scripts/seed_training_data.py`: training users for every role and a small dataset (refuses production) | [training-plan.md](docs/training-plan.md) |
+| Readiness | Re-scored scorecard and the sign-off for the Financial Manager and internal auditor | [readiness-scorecard.md](docs/readiness-scorecard.md) |
+
+Two PostgreSQL client-version findings from the restore drill, now handled in code:
+- `pg_restore` cannot read a dump made by a newer `pg_dump`. The manifest records the version, and the restore refuses early with a clear message.
+- `pg_restore` 17 and later sends `SET transaction_timeout`, which PostgreSQL 15 and 16 reject. The restore streams the SQL through `psql` without that setting.
+
+### Upgrading to Phase 6
+1. New environment variables (see `.env.production.example`): `FRONTEND_URL`,
+   `BACKUP_INTERVAL_HOURS`, `BACKUP_MAX_AGE_HOURS` and `RESTORE_DRILL_DATABASE_URL`. Create the
+   drill database first.
+2. `docker-compose.prod.yml` changes:
+   - its last line read `driver: bridg`; it now reads `driver: bridge`;
+   - the API now gets the `MAIL_*` settings, so password reset e-mails can be sent;
+   - Prometheus listens on 127.0.0.1 only.
+3. Set up the off-site copy of `./backups` (runbook, section 3.4). Without it, losing the server means losing the data.
+4. No database migration.
+
 ## 🧪 Tests
 
 ```bash
@@ -407,8 +435,9 @@ cd backend
 python -m pytest
 ```
 
-CI (`.github/workflows/ci.yml`) runs the backend tests, the migrations on PostgreSQL 15
-(`MIGRATION_TEST_DATABASE_URL`) and a frontend production build on every push and PR. The backend tests also
+CI (`.github/workflows/ci.yml`) runs the backend tests, the migrations and a real backup/restore on
+PostgreSQL 15 (`MIGRATION_TEST_DATABASE_URL`, `RESTORE_TEST_DATABASE_URL`) and a frontend production
+build on pushes to `main` and on pull requests. The backend tests also
 check that every request in `frontend/src/services/api.js` matches a backend route.
 
 ## 📚 Documentation
@@ -417,6 +446,12 @@ check that every request in `frontend/src/services/api.js` matches a backend rou
 - [API Documentation](docs/api-documentation.yaml)
 - [Deployment Guide](docs/deployment-guide.md)
 - [Developer Guide](docs/developer-guide.md)
+- [Security Guide](docs/security-guide.md)
+- [Operations Runbook](docs/operations-runbook.md) (backup, restore, rollback, jobs, monitoring)
+- [Restore drill log](docs/restore-drills.md)
+- [Training Plan](docs/training-plan.md)
+- [Parallel run](docs/parallel-run.md)
+- [Readiness scorecard](docs/readiness-scorecard.md)
 - [Report performance](docs/performance.md)
 
 ## 🤝 Contributing

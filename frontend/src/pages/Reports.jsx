@@ -3,6 +3,7 @@ import { Calendar, Download, Eye, FileSpreadsheet, FileText } from 'lucide-react
 import { createContext, useContext, useState } from 'react';
 import { OrgWideScopeNotice } from '../components/Governance/shared';
 import Modal from '../components/UI/Modal';
+import ParallelRunPanel from '../components/Reports/ParallelRunPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
@@ -370,6 +371,9 @@ const Reports = () => {
           </div>
         </div>
       </div>
+
+      {/* Parallel run against the legacy system (Phase 6, docs/parallel-run.md) */}
+      <ParallelRunPanel />
 
       {/* Report Preview Modal */}
       <Modal

@@ -40,6 +40,17 @@ services:
       - SENTRY_DSN=${SENTRY_DSN:-}
       - METRICS_TOKEN=${METRICS_TOKEN:-}
       - LOG_FORMAT=${LOG_FORMAT:-json}
+      # Same backup settings as the worker: the API's backup (and the one the
+      # deploy script takes) prunes with this retention
+      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
+      - BACKUP_MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
+      # Password reset and password-change e-mails are sent by the API
+      - MAIL_SERVER=${MAIL_SERVER:-}
+      - MAIL_PORT=${MAIL_PORT:-587}
+      - MAIL_USERNAME=${MAIL_USERNAME:-}
+      - MAIL_PASSWORD=${MAIL_PASSWORD:-}
+      # Base of the links in password reset e-mails, e.g. https://accounts.example.org
+      - FRONTEND_URL=${FRONTEND_URL:-}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -88,6 +99,16 @@ services:
       - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
       - ORG_EMAIL=${ORG_EMAIL:-}
       - LOG_FORMAT=${LOG_FORMAT:-json}
+      # Alerts (grant expiry, failed backup check, failed restore drill)
+      - MAIL_SERVER=${MAIL_SERVER:-}
+      - MAIL_PORT=${MAIL_PORT:-587}
+      - MAIL_USERNAME=${MAIL_USERNAME:-}
+      - MAIL_PASSWORD=${MAIL_PASSWORD:-}
+      # Backups (docs/operations-runbook.md): retention, RPO alert limit and
+      # the dedicated database the weekly restore drill empties and restores into
+      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-30}
+      - BACKUP_MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
+      - RESTORE_DRILL_DATABASE_URL=${RESTORE_DRILL_DATABASE_URL:-}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -116,6 +137,8 @@ services:
       - SYSTEM_TASK_USERNAME=${SYSTEM_TASK_USERNAME:-}
       - ORG_EMAIL=${ORG_EMAIL:-}
       - LOG_FORMAT=${LOG_FORMAT:-json}
+      # How often the backup runs (hours; divides 24): this sets the RPO
+      - BACKUP_INTERVAL_HOURS=${BACKUP_INTERVAL_HOURS:-24}
     volumes:
       - ./uploads:/app/uploads
       - ./logs:/app/logs
@@ -129,7 +152,9 @@ services:
   monitoring:
     image: prom/prometheus:latest
     ports:
-      - "9090:9090"
+      # Prometheus has no authentication: reachable from the server only
+      # (use an SSH tunnel: ssh -L 9090:localhost:9090 <server>)
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -143,4 +168,4 @@ volumes:
 
 networks:
   ngo-network:
-    driver: bridg
+    driver: bridge

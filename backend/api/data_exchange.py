@@ -9,6 +9,7 @@ from models import db
 from utils.decorators import check_permission
 from services.data_exchange_service import DataExchangeService
 from services.report_generator import EnhancedReportGenerator
+from services import scope_service
 from utils.request_validator import RequestValidator
 
 data_exchange_bp = Blueprint('data_exchange', __name__)
@@ -105,6 +106,7 @@ def import_journal_entries():
     as_of_date={'type': str, 'required': False},
     format={'type': str, 'choices': ['excel', 'csv', 'pdf'], 'required': False}
 )
+@scope_service.organization_wide
 def export_trial_balance():
     """Export trial balance data"""
     as_of_date = request.args.get('as_of_date')
@@ -241,26 +243,102 @@ def download_journal_entries_template():
 @data_exchange_bp.route('/backup/database', methods=['POST'])
 @check_permission('system_admin')
 def backup_database():
-    """Create a database backup (pg_dump custom format in BACKUP_FOLDER)"""
-    from services.backup_service import BackupError, run_database_backup
+    """Consistent backup: pg_dump (custom format) + attachments archive + manifest in BACKUP_FOLDER"""
+    from services.backup_service import BackupError, create_backup
     from services.audit_service import log_audit_trail
 
     try:
-        result = run_database_backup()
+        manifest = create_backup(upload_folder=current_app.config.get('UPLOAD_FOLDER'))
     except BackupError as error:
         current_app.logger.error("Database backup failed: %s", error)
         return jsonify({'message': f'Database backup failed: {error}'}), 503
 
-    log_audit_trail('system', 0, 'DATABASE_BACKUP', new_values=result)
+    summary = {
+        'file': manifest['database']['file'],
+        'manifest': manifest['manifest'],
+        'size_bytes': manifest['database']['size_bytes'],
+        'sha256': manifest['database']['sha256'],
+        'uploads_file_count': manifest['uploads']['file_count'],
+        'alembic_revision': manifest['alembic_revision'],
+        'removed_old': manifest['removed_old'],
+    }
+    log_audit_trail('system', 0, 'DATABASE_BACKUP', new_values=summary)
     return jsonify({
         'message': 'Database backup completed successfully',
-        'timestamp': result['created_at'],
-        'file': result['file'],
-        'size_bytes': result['size_bytes'],
+        'timestamp': manifest['created_at'],
+        **summary,
     })
+
+
+@data_exchange_bp.route('/backups', methods=['GET'])
+@check_permission('system_admin')
+def list_database_backups():
+    """Backups in BACKUP_FOLDER (newest first) and the health of the newest one (age vs the RPO limit, checksums)"""
+    from services.backup_service import list_backups
+    from services.restore_service import backup_health
+
+    backups = [{
+        'file': entry['file'],
+        'created_at': (entry['manifest'] or {}).get('created_at') or entry['modified_at'],
+        'size_bytes': ((entry['manifest'] or {}).get('database') or {}).get('size_bytes'),
+        'alembic_revision': (entry['manifest'] or {}).get('alembic_revision'),
+        'has_manifest': entry['manifest'] is not None,
+    } for entry in list_backups()]
+    health = backup_health(max_age_hours=current_app.config.get('BACKUP_MAX_AGE_HOURS', 26))
+    return jsonify({'backups': backups, 'health': health})
+
+@data_exchange_bp.route('/parallel-run/compare', methods=['POST'])
+@check_permission('reports_read')
+@scope_service.organization_wide
+def parallel_run_compare():
+    """Reconcile a legacy system's trial balance with this system's as of a date (Phase 6 parallel run).
+
+    multipart/form-data: legacy_file (CSV/XLSX: account code + debit/credit or balance),
+    optional mapping_file (legacy_code,system_code), as_of_date (YYYY-MM-DD),
+    optional tolerance (default 0.01), format=json|excel.
+    """
+    from decimal import Decimal, InvalidOperation
+    from services import parallel_run_service
+    from services.audit_service import log_audit_trail
+
+    legacy_file = request.files.get('legacy_file')
+    if not legacy_file or not legacy_file.filename:
+        return jsonify({'message': 'Upload the legacy trial balance as legacy_file'}), 400
+    try:
+        as_of_date = datetime.strptime(request.form.get('as_of_date', ''), '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'message': 'as_of_date is required (YYYY-MM-DD)'}), 400
+    try:
+        tolerance = Decimal(request.form.get('tolerance') or '0.01')
+        if tolerance < 0 or tolerance > 1000:
+            raise InvalidOperation
+    except InvalidOperation:
+        return jsonify({'message': 'tolerance must be a number between 0 and 1000'}), 400
+    mapping_file = request.files.get('mapping_file')
+
+    try:
+        result = parallel_run_service.reconcile(
+            as_of_date, legacy_file.read(), legacy_file.filename,
+            mapping_file.read() if mapping_file and mapping_file.filename else None,
+            mapping_file.filename if mapping_file else None, tolerance)
+    except parallel_run_service.ParallelRunError as error:
+        return jsonify({'message': str(error)}), 400
+
+    log_audit_trail('parallel_run', 0, 'PARALLEL_RUN_COMPARE',
+                    new_values={**result['summary'], 'legacy_file': secure_filename(legacy_file.filename)})
+    if request.form.get('format') == 'excel':
+        user = getattr(g, 'current_user', None)
+        prepared_by = f'{user.first_name} {user.last_name}'.strip() if user else ''
+        buffer = parallel_run_service.to_excel(result, prepared_by=prepared_by)
+        return send_file(buffer, as_attachment=True,
+                         download_name=f'parallel_run_{as_of_date.strftime("%Y%m%d")}.xlsx',
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return jsonify(result)
+
 
 @data_exchange_bp.route('/export/financial-statements', methods=['GET'])
 @check_permission('reports_read')
+@scope_service.organization_wide
 def export_financial_statements():
     """Export comprehensive financial statements package"""
     start_date = request.args.get('start_date')

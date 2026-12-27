@@ -2,7 +2,7 @@
 import logging
 from types import SimpleNamespace
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, current_app, request, jsonify
 from flask_jwt_extended import jwt_required
 from datetime import datetime, date, timedelta
 from sqlalchemy import func, extract, and_
@@ -12,6 +12,7 @@ from models import (
 )
 from utils.decorators import check_permission
 from utils.error_handlers import internal_error_reference
+from utils import ttl_cache
 from services import scope_service
 from services.analytics_service import AdvancedAnalyticsService
 from services.actuals_service import actual_expenses, actual_expenses_by
@@ -40,21 +41,23 @@ def get_dashboard_overview():
         except ValueError:
             return jsonify({'message': f'Invalid start_date format. Use YYYY-MM-DD.'}), 400
 
-        # Use analytics service for comprehensive data
-        analytics = AdvancedAnalyticsService()
-        dashboard_data = analytics.get_financial_dashboard_data(start_date, end_date)
+        def build():
+            analytics = AdvancedAnalyticsService()
+            data = analytics.get_financial_dashboard_data(start_date, end_date)
+            data['quick_stats'] = {
+                'total_accounts': Account.query.filter_by(is_active=True).count(),
+                'total_projects': Project.query.filter_by(is_active=True).count(),
+                'active_grants': Grant.query.filter_by(status=GrantStatus.ACTIVE).count(),
+                'total_suppliers': Supplier.query.filter_by(is_active=True).count(),
+                'total_assets': FixedAsset.query.filter_by(is_active=True).count(),
+                'total_users': User.query.filter_by(is_active=True).count()
+            }
+            return data
 
-        # Add quick stats (safe since we use enums directly)
-        quick_stats = {
-            'total_accounts': Account.query.filter_by(is_active=True).count(),
-            'total_projects': Project.query.filter_by(is_active=True).count(),
-            'active_grants': Grant.query.filter_by(status=GrantStatus.ACTIVE).count(),
-            'total_suppliers': Supplier.query.filter_by(is_active=True).count(),
-            'total_assets': FixedAsset.query.filter_by(is_active=True).count(),
-            'total_users': User.query.filter_by(is_active=True).count()
-        }
-
-        dashboard_data['quick_stats'] = quick_stats
+        # Organization-wide figures (every caller has an organization-wide
+        # scope): shared for DASHBOARD_CACHE_SECONDS, see utils/ttl_cache.py
+        dashboard_data = ttl_cache.cached(('dashboard-overview', start_date, end_date),
+                                          current_app.config.get('DASHBOARD_CACHE_SECONDS', 0), build)
         return jsonify(dashboard_data)
 
     except Exception as e:

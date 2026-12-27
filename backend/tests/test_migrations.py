@@ -72,6 +72,26 @@ def test_downgrade_and_upgrade_again(setup_app):
     assert database_setup.schema_drift() == []
 
 
+def test_status_reports_pending_revisions_for_rollback(setup_app):
+    """`database_setup.py status`: what a deploy or a rollback checks first."""
+    head = _head()
+    assert database_setup.migration_status()['current'] is None
+    upgrade(directory=database_setup.MIGRATIONS_DIR)
+    status = database_setup.migration_status()
+    assert status == {'current': head, 'head': head, 'pending': [], 'unknown_revision': False, 'drift': []}
+
+    # One-step schema rollback (the release before), then forward again
+    downgrade(directory=database_setup.MIGRATIONS_DIR, revision='-1')
+    status = database_setup.migration_status()
+    assert status['pending'] == [head] and status['drift'] is None
+    upgrade(directory=database_setup.MIGRATIONS_DIR)
+
+    # A database newer than the code (code rolled back without the schema)
+    with db.engine.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num = '9999'"))
+    assert database_setup.migration_status()['unknown_revision'] is True
+
+
 def test_adopts_database_created_with_create_all(setup_app):
     # A pre-migration database as db.create_all() built it before Phase 2: the
     # baseline schema without the auth-state tables and without alembic_version.

@@ -1,1 +1,521 @@
-# Security best practices
+# Security guide
+
+For the system administrator, the security reviewer and the internal auditor. It describes the security
+controls as they are implemented, the configuration they depend on, what an operator must do before
+go-live, and how to respond to incidents.
+
+Related documents: [README](../README.md) (sections "Security, monitoring, background jobs and
+performance" and "Accounting controls"), [deployment guide](deployment-guide.md),
+[operations runbook](operations-runbook.md) (backups, restore, rollback), [developer guide](developer-guide.md).
+
+Section 12 lists known gaps that an operator or reviewer should be aware of.
+
+---
+
+## 1. Architecture and trust boundaries
+
+| Component | Exposure in `docker-compose.prod.yml` | Notes |
+|---|---|---|
+| `nginx` | Publishes `80` and `443` | Terminates TLS (`docker/nginx.conf`), serves the React build, proxies `/api/` to `backend:5000` |
+| `backend` (gunicorn) | Internal network only | Runs as the non-root `appuser` (`docker/Dockerfile.backend`) |
+| `celery`, `celery-beat` | Internal | Same image and secrets as the backend |
+| `postgres` (15) | Internal | User `ngo_user`, password `DB_PASSWORD` |
+| `redis` (7) | Internal | `--requirepass ${REDIS_PASSWORD}`; Celery broker and rate-limit store |
+| `monitoring` (Prometheus) | `127.0.0.1:9090` only | No authentication on the Prometheus UI: reach it through an SSH tunnel (`ssh -L 9090:localhost:9090 <server>`) |
+
+Data at rest: the PostgreSQL volume `postgres_data`, attachments in `./uploads`, backups in `./backups`,
+logs in `./logs` (all on the host).
+
+---
+
+## 2. Authentication
+
+### 2.1 Passwords (`backend/utils/validators.py`)
+
+`validate_password()` requires at least 8 characters with an upper-case letter, a lower-case letter, a
+digit and one of `!@#$%^&*(),.?":{}|<>`. It is applied when a user is created (`POST /api/v1/users`), on
+password change (`POST|PUT /api/v1/auth/change-password`, `POST /api/v1/users/<id>/change-password`) and on
+reset (`POST /api/v1/auth/reset-password`). The initial `admin` password (`ADMIN_PASSWORD`, used by
+`database_setup.py create`) must also be at least 12 characters; without it a 20-character random password
+is generated and printed once.
+
+Passwords are stored with Werkzeug's `generate_password_hash` (Werkzeug 3.1, scrypt by default). There is
+no password expiry, history or breached-password check.
+
+Password changes and resets close every session of the user and revoke all their tokens. A self-service
+change requires the current password.
+
+### 2.2 Login throttling and lockout
+
+| Control | Where | Value |
+|---|---|---|
+| Per-route rate limit on `/auth/login` and `/auth/login/2fa` | Flask-Limiter, `LOGIN_RATE_LIMIT` | `10 per minute;50 per hour` per client IP |
+| IP lockout | `services/session_service.py` | 5 failed logins (password or 2FA code) from one IP within 15 minutes lock that IP for 30 minutes (`429`) |
+| `/auth/forgot-password` | Flask-Limiter + database counter | 5 per hour (limiter) and 3 reset requests per IP per hour |
+| `/auth/reset-password`, `/auth/change-password`, `/auth/2fa/*` changes | Flask-Limiter | 10 per hour |
+| nginx | `docker/nginx.conf` | `/api/` 10 r/s (burst 20); `/api/v1/auth/login` 1 r/s (burst 5) per IP |
+
+The client IP is `request.remote_addr`. Behind nginx set `TRUSTED_PROXY_COUNT=1` (the production compose
+does) so `ProxyFix` takes it from `X-Forwarded-For`; the header is never read directly, so clients cannot
+spoof their IP to escape the lockout. Rate-limit counters live in `RATELIMIT_STORAGE_URI`, else `REDIS_URL`,
+else process memory (per worker).
+
+The login answers `Invalid credentials` for both unknown users and wrong passwords. The forgot-password
+endpoint always answers with the same message (no e-mail enumeration).
+
+### 2.3 Sessions and token revocation
+
+- Login creates a database session (`user_sessions`, id from `secrets.token_urlsafe(32)`); a user keeps at
+  most 3 open sessions (the oldest is closed). Access tokens last `JWT_ACCESS_MINUTES` (default 30) and
+  refresh tokens `JWT_REFRESH_DAYS` (default 7).
+- On every request `services/token_service.is_token_revoked()` rejects a token when its `jti` is in
+  `token_blocklist`, when its session has been revoked, or when it was issued before the user's
+  `user_token_revocations.revoked_before`.
+- What revokes what:
+
+| Event | Endpoint | Effect |
+|---|---|---|
+| Logout | `POST /api/v1/auth/logout` | Closes the session, blocklists the access token, clears the cookies (even with an expired token) |
+| Log out everywhere | `POST /api/v1/auth/logout-all` | Closes every session, revokes every token issued so far |
+| End one other session | `DELETE /api/v1/auth/sessions/<session_id>` | Closes that session |
+| Password change / reset (self or admin) | see 2.1, `POST /api/v1/users/<id>/reset-password` | All sessions and tokens revoked |
+| Deactivation | `PUT /api/v1/users/<id>` with `is_active: false` | All sessions and tokens revoked; inactive users get `401` everywhere |
+| Admin 2FA reset | `POST /api/v1/users/<id>/two-factor/reset` | 2FA removed, all sessions and tokens revoked |
+
+- `GET /api/v1/auth/sessions` lists a user's own sessions (IP, user agent, last activity).
+- Revocation state is in the database, so it is consistent across gunicorn workers and restarts. Expired
+  rows are removed hourly by `tasks.cleanup_auth_state` (or `python database_setup.py cleanup`).
+
+### 2.4 Browser sessions: httpOnly cookies and CSRF
+
+Configured in `backend/config.py`:
+
+| Setting | Value |
+|---|---|
+| `JWT_TOKEN_LOCATION` | `['headers', 'cookies']` (a `Bearer` header is checked first) |
+| `JWT_COOKIE_SECURE` | `true` by default (env); `DevelopmentConfig` defaults to `false` |
+| `JWT_COOKIE_SAMESITE` | `Lax` by default (env) |
+| `JWT_COOKIE_CSRF_PROTECT`, `JWT_CSRF_IN_COOKIES` | `True` (double-submit) |
+| Access cookie path / refresh cookie path | `/api/` / `/api/v1/auth/` |
+
+Tokens are set as httpOnly cookies, so page scripts (and an XSS) cannot read them. Every cookie-authenticated
+POST/PUT/PATCH/DELETE must send the readable `csrf_access_token` cookie value in `X-CSRF-TOKEN`
+(`csrf_refresh_token` for `/auth/refresh`); the frontend does this.
+
+`AUTH_TOKENS_IN_BODY` (default `false`) adds the tokens to the login and refresh JSON for scripts and
+integrations. Keep it off in production unless an integration needs it: a token returned in the body can be
+stored and stolen by the client.
+
+### 2.5 Password reset
+
+`POST /api/v1/auth/forgot-password` stores only the SHA-256 of a random token (`secrets.token_urlsafe(32)`),
+invalidates earlier unused tokens of the user, and e-mails a link valid for 60 minutes. The token is
+single-use. E-mail needs `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME` and `MAIL_PASSWORD`; see section 12
+for limitations of the link and of the compose file.
+
+---
+
+## 3. Two-factor authentication (TOTP)
+
+Implementation: `backend/services/two_factor_service.py`, endpoints in `backend/api/auth.py` and
+`backend/api/users.py`.
+
+| Aspect | Implementation |
+|---|---|
+| Algorithm | TOTP (RFC 6238, `pyotp`), 30-second step, 6 digits, accepts the previous/next step for clock drift |
+| Replay | The step of the last accepted code is stored (`two_factor_last_step`); the same or an earlier step is refused |
+| Secret at rest | Encrypted with Fernet using `TWO_FACTOR_ENCRYPTION_KEY`; without it, a key derived from `SECRET_KEY` (SHA-256 of `'2fa:' + SECRET_KEY`) |
+| Setup | `POST /auth/2fa/setup` (pending secret, otpauth URI, QR code), then `POST /auth/2fa/enable` with a valid code |
+| Recovery codes | 10 random codes (`XXXXX-XXXXX`), shown once, stored as password hashes, each usable once; `POST /auth/2fa/recovery-codes` replaces them (needs password + code) |
+| Login | Password step returns `requires_2fa` and a signed `mfa_token` valid for `MFA_TOKEN_MAX_AGE` (300 s); `POST /auth/login/2fa` with `code` or `recovery_code`. The token is bound to the password hash, so a password change invalidates pending challenges |
+| Disable | `POST /auth/2fa/disable` needs the password and a current code; refused when the role requires 2FA |
+| Role requirement | `PUT /api/v1/users/roles/<id>/two-factor` (`user_admin`) with `{"required": true}`. Users of that role get `403 two_factor_setup_required` from every permission-protected endpoint until they enable 2FA |
+| Admin reset | `POST /api/v1/users/<id>/two-factor/reset` (`user_admin`): disables 2FA and ends all sessions; audited as `TWO_FACTOR_RESET` with `reset_by` |
+| Audit actions | `TWO_FACTOR_ENABLED`, `TWO_FACTOR_DISABLED`, `2FA_CODES_RENEWED`, `2FA_RECOVERY_USED`, `LOGIN_2FA_FAILED`, `TWO_FACTOR_RESET` |
+
+`ProductionConfig` refuses to start when `TWO_FACTOR_ENCRYPTION_KEY` is set but is not a valid Fernet key.
+Generate one with:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Set it **before** anyone enables 2FA and keep a copy in the secret store. Losing or changing it (or, when
+it is unset, changing `SECRET_KEY`) makes every stored secret undecryptable: those users can no longer
+log in with a code and must use a recovery code or be reset by an administrator. There is no key-rotation
+tool (one key, no `MultiFernet`).
+
+**Recommendation:** require 2FA for the Administrator and Financial Manager roles, and for any custom role
+holding `user_admin`, `journal_post`, `journal_approve`, `voucher_approve` or `system_admin`.
+
+---
+
+## 4. Authorization
+
+### 4.1 Permission model
+
+- Each role has a JSON list of permission names (`roles.permissions`); `'*'` means every permission.
+- Every protected endpoint is decorated with `@check_permission('<name>')` (`backend/utils/decorators.py`),
+  which also enforces "active user" and the 2FA role requirement.
+- The catalogue is `PERMISSION_GROUPS` in `backend/utils/permissions.py`; a test fails if an endpoint
+  checks a permission that is not declared.
+- `user_admin` allows managing other users' roles, status and passwords, roles and 2FA requirements.
+  `system_admin` protects backups (`POST /api/v1/data-exchange/backup/database`,
+  `GET /api/v1/data-exchange/backups`) and `GET /api/v1/organization/backup-settings` /
+  `GET /api/v1/organization/system-health`.
+
+### 4.2 Default roles
+
+| Role | Scope of permissions |
+|---|---|
+| Administrator | `'*'` (everything, including users and system settings) |
+| Financial Manager | All `*_read` except `user_read`, plus finance write permissions: post/approve/reverse journals, periods and year-end close, FX revaluation, treasury approvals, budgets, grants, donors, suppliers, payments, assets, procurement, imports. No user or system administration |
+| Accountant | Prepares journal drafts, supplier invoices, vouchers and advances; reads finance data. Cannot approve or post |
+| Program Manager | Projects (update, MEL), requisitions (create and approve), goods receipts, delegation; reads related data |
+| Procurement Officer | Suppliers, RFQs and quotations, purchase orders, goods receipts |
+| Data Entry Clerk | Journal drafts only (create/update), attachments |
+| Auditor | Every `*_read` permission, including `audit_read` and `user_read`; no write access |
+
+After an upgrade, `python database_setup.py sync-roles` rewrites the permissions of these named roles
+to the defaults; custom roles are not changed. The `Administrator` role cannot be modified through the API.
+
+### 4.3 Data scope by organizational unit
+
+`PUT /api/v1/governance/users/<id>/scope` (`org_unit_manage`) sets `org_unit_id` and `data_scope`
+(`all` or `unit`). A `unit` user sees only projects of their unit and its sub-units and the grants,
+budgets, requisitions, orders and journal entries tied to those projects (plus entries they prepared).
+Records outside the scope return `404`; organization-wide reports and the dashboard return `403`
+(`services/scope_service.py`). Existing users keep `all`. Section 12 lists endpoints that do not apply the
+scope.
+
+### 4.4 Segregation of duties and maker-checker
+
+- Journal entries: draft -> submitted -> approved -> posted (`backend/api/journals.py`). The preparer
+  (`created_by`) can neither approve, reject nor post the entry while the organization setting
+  `enforce_segregation_of_duties` is on (default). Entries whose base total reaches
+  `journal_approval_threshold` (default `0`: all entries) must be approved before posting.
+- Posted entries cannot be edited, deleted or un-posted (`/unpost` answers `410`); they are reversed.
+- Supplier invoices, vouchers, advances, purchase orders, requisitions and budgets apply the same
+  "not the preparer" rule in their approval paths (`check_reviewer_id`, `ap_service`,
+  `procurement_service`, `api/budgets.py`).
+- The approval matrix and delegations (`services/approval_service.py`) restrict who may approve by
+  document type, amount band and unit; a delegate can never approve a document prepared by the person they
+  act for. Each matrix authorization is audited (`AUTHORIZE`, with `on_behalf_of`).
+- Attachments can be required before approval (`attachment_required_types`,
+  `attachment_required_threshold`).
+
+**Auditor check:** confirm that `enforce_segregation_of_duties` is on and review who holds both
+`journal_create` and `journal_post`, and who holds `user_admin` (section 12).
+
+---
+
+## 5. Audit trail
+
+`services/audit_service.log_audit_trail()` writes rows to `audit_logs`: user, table, record id, action,
+old and new values (JSON), timestamp (UTC), IP address and user agent.
+
+| Category | Actions recorded (examples) |
+|---|---|
+| Authentication | `LOGIN_SUCCESS`, `LOGIN_FAILED` (known users), `LOGIN_2FA_FAILED`, `TOKEN_REFRESHED`, `LOGOUT`, `LOGOUT_ALL_SESSIONS`, `SESSION_TERMINATED`, `PASSWORD_CHANGED`, `PASSWORD_CHANGE_FAILED`, `PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_COMPLETED`, `PASSWORD_RESET`, 2FA actions (section 3) |
+| Users and roles | `INSERT` / `UPDATE` on `users` and `roles` (including role changes and activation), `SCOPE`, `TWO_FACTOR_RESET` |
+| Journals | `INSERT`, `UPDATE`, `SUBMIT`, `APPROVE`, `REJECT`, `POST`, `REVERSED`, `DELETE` (drafts), `AUTHORIZE` |
+| Other documents | Creation, approval, posting and deletion of invoices, vouchers, advances, budgets, grants, procurement documents, attachments (with SHA-256), periods and year-end close |
+
+- Financial changes are written with `commit=False` in the same transaction as the change: both are
+  committed or neither is.
+- Events without a known user (for example a failed login with an unknown username, or an invalid
+  reset token) cannot be stored (`audit_logs.user_id` is NOT NULL); they go to the `ngo.security` logger
+  instead. Collect the application logs to keep them.
+- **Append-only by design of the application:** no API endpoint updates or deletes `audit_logs`, and no
+  scheduled job deletes from it (`celery_app.py`, `tasks.py`; the hourly cleanup only touches sessions,
+  lockouts, reset tokens and the token blocklist). This is not enforced by the database: anyone with
+  write access to the database can change it. See the hardening checklist.
+- Read access: `audit_read` (Administrator, Auditor) via `GET /api/v1/audit/logs`, `/logs/<id>`,
+  `/analytics`, `/user-activity/<user_id>`, `/security-alerts`, `/export`.
+- Backups include `audit_logs`; the restore check compares its row count with the manifest.
+
+---
+
+## 6. Secrets and configuration
+
+### 6.1 Variables
+
+The template is `.env.production.example`; copy it to `.env` (read by Docker Compose for `${...}`
+substitution) and replace every `CHANGE_ME`. Never commit `.env` or `.env.production` (both are in
+`.gitignore`).
+
+| Variable | Mandatory | Used for |
+|---|---|---|
+| `SECRET_KEY` | Yes (startup refused if missing/weak) | Signing the 2FA login challenge; derives the 2FA key when `TWO_FACTOR_ENCRYPTION_KEY` is unset |
+| `JWT_SECRET_KEY` | Yes (startup refused if missing/weak) | Signing access and refresh tokens |
+| `DB_PASSWORD` | Yes | PostgreSQL `ngo_user` password, used in every service's `DATABASE_URL` |
+| `REDIS_PASSWORD` | Yes | Redis `requirepass`, broker and rate-limit URLs |
+| `TWO_FACTOR_ENCRYPTION_KEY` | Strongly recommended (startup refused if malformed) | Fernet key for TOTP secrets |
+| `METRICS_TOKEN` | Needed for monitoring | Bearer token for `/metrics`; empty disables the endpoint |
+| `CORS_ORIGINS` | Only for cross-origin frontends | Comma-separated explicit origins; never `*` |
+| `FORCE_HTTPS` | Set `true` once TLS works | HTTPS redirect and HSTS from the backend |
+| `TRUSTED_PROXY_COUNT` | `1` behind nginx | Correct client IP for lockout and rate limits |
+| `JWT_COOKIE_SECURE` | Keep `true` | `false` only for a plain-HTTP test install |
+| `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | For e-mail | Password-reset e-mails (API), alerts (worker) |
+| `SENTRY_DSN` | Optional | Error reporting (section 9) |
+| `ADMIN_PASSWORD` | Optional | Initial `admin` password for `database_setup.py create` |
+| `RESTORE_DRILL_DATABASE_URL` | Optional | Weekly restore drill target (contains a password) |
+
+### 6.2 Production validation (`backend/config.py`)
+
+`ProductionConfig.init_app()` (used when `FLASK_ENV=production`, as in the production compose for the
+backend, worker and beat) refuses to start when:
+
+- `SECRET_KEY` or `JWT_SECRET_KEY` is missing, shorter than 32 characters, or contains `your-`, `change`,
+  `example`, `secret-key` or `placeholder` (case-insensitive). Generate values with
+  `python -c "import secrets; print(secrets.token_urlsafe(64))"`;
+- `TWO_FACTOR_ENCRYPTION_KEY` is set but is not a valid Fernet key (the template value `CHANGE_ME` is
+  refused, so it must be replaced).
+
+It does not check database, Redis, mail or metrics secrets. If `FLASK_ENV` is not set, `app.py` uses the
+development configuration (debug on, random keys): always set `FLASK_ENV=production` on servers.
+
+### 6.3 Rotation
+
+Rotate after staff changes, after any suspected leak, and on a schedule set by your policy.
+
+| Secret | How | What it invalidates |
+|---|---|---|
+| `JWT_SECRET_KEY` | New value in `.env`, recreate `backend`, `celery`, `celery-beat` | Every access and refresh token: all users sign in again |
+| `SECRET_KEY` | Same | Pending 2FA login challenges (users repeat the password step). If `TWO_FACTOR_ENCRYPTION_KEY` is **not** set, every 2FA secret becomes unreadable: set a dedicated key first |
+| `TWO_FACTOR_ENCRYPTION_KEY` | No re-encryption tool exists | Every enrolled 2FA secret: users must use recovery codes or be reset (`POST /users/<id>/two-factor/reset`) and enroll again. Rotate only when the key is compromised |
+| `DB_PASSWORD` | `POSTGRES_PASSWORD` only applies when the volume is first initialised. First run `ALTER USER ngo_user WITH PASSWORD '...'` in PostgreSQL, then update `.env` (and `RESTORE_DRILL_DATABASE_URL`), then recreate the services | Open database connections (services restart); no user impact |
+| `REDIS_PASSWORD` | Update `.env`, recreate `redis`, `backend`, `celery`, `celery-beat` together | Rate-limit counters may reset; queued tasks stay in the Redis volume |
+| `METRICS_TOKEN` | Update `.env`, regenerate `monitoring/prometheus.yml` (written by `scripts/deploy-production.sh`), restart `backend` and `monitoring` | Prometheus scraping until both sides match |
+| `MAIL_PASSWORD`, `SENTRY_DSN` | Update and restart | Nothing for users |
+| User passwords | Users change them; admins use `POST /users/<id>/reset-password` | That user's sessions |
+
+---
+
+## 7. Transport security
+
+- **TLS** is terminated by nginx (`docker/nginx.conf`): TLS 1.2 and 1.3, certificate at
+  `./nginx/ssl/cert.pem` and key at `./nginx/ssl/key.pem` (mounted read-only); port 80 redirects to HTTPS.
+  Replace the placeholder `server_name your-domain.com www.your-domain.com`.
+- **`FORCE_HTTPS=true`** makes the backend (Flask-Talisman) redirect HTTP to HTTPS and send HSTS. Enable it
+  once TLS works end to end; `TRUSTED_PROXY_COUNT=1` lets the backend see the original scheme.
+- **Secure cookies:** auth cookies carry `Secure` (`JWT_COOKIE_SECURE=true`), so login only works over
+  HTTPS.
+- **Security headers:**
+  - Backend (Talisman, on API responses): `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`,
+    `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`.
+  - nginx (`http` block): `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`,
+    `Referrer-Policy: no-referrer-when-downgrade`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`,
+    `X-XSS-Protection`. These are not sent on the SPA and static-file responses (section 12).
+- **CORS** (`utils/cors_config.py`): credentials are allowed, so origins are always an explicit list from
+  `CORS_ORIGINS`. With nginx serving the frontend and `/api` on the same origin, leave it empty.
+- **Internal traffic** between containers (backend to PostgreSQL and Redis) is not encrypted; it stays
+  on the `ngo-network` bridge.
+
+---
+
+## 8. File uploads and attachments
+
+`backend/services/attachment_service.py`, `backend/api/attachments.py`:
+
+- Allowed extensions only: `pdf, png, jpg, jpeg, gif, xlsx, xls, csv, docx, doc, txt`.
+- Maximum size `MAX_ATTACHMENT_BYTES` (default 10 MB); the request limit `MAX_CONTENT_LENGTH` is that plus
+  1 MB. nginx allows up to 100 MB (`client_max_body_size`), the backend enforces the smaller limit.
+- Stored under `UPLOAD_FOLDER/attachments` with a random name (`uuid4().<ext>`); the original name is
+  reduced with `os.path.basename` and kept only in the database, with size, MIME type and SHA-256.
+- Downloads are sent with `Content-Disposition: attachment` (never rendered inline) and `nosniff`.
+- Permissions: `attachment_read`, `attachment_upload`, `attachment_delete`. Attachments of posted entries
+  and of approved invoices, vouchers and advances cannot be deleted. Uploads and deletions are audited.
+- There is no content inspection or malware scanning; the stored MIME type is the one the browser sent.
+  Scan the uploads folder on the host if your policy requires it.
+- Put `./uploads` on a persistent volume and include it in backups (the backup job archives it).
+
+---
+
+## 9. Monitoring endpoints and logging
+
+| Endpoint | Protection | Content |
+|---|---|---|
+| `/metrics` | `Authorization: Bearer <METRICS_TOKEN>`, compared in constant time; `404` when no token is set | Prometheus metrics by route template (no ids, no user data). Not proxied by nginx: Prometheus scrapes `backend:5000` inside the network |
+| `/health`, `/api/v1/health` | None | Database status, CPU and memory usage, version |
+| `/api/docs` | None | List of API prefixes |
+
+- Request logs (`LOG_FORMAT=json` in production compose) contain method, route template, status,
+  duration and user id; never bodies, headers, tokens or query strings. JWT errors log only the subject.
+- Error responses contain only a `request_id`; the traceback is in the log under that id.
+- **Sentry** (`SENTRY_DSN`): `send_default_pii=False`, `max_request_body_size='never'`; `before_send`
+  removes cookies, request bodies, query strings and headers whose names match password, secret, token,
+  authorization, cookie, csrf, api key or code, scrubs such keys in `extra`, and keeps only the user id.
+  `SENTRY_TRACES_SAMPLE_RATE` defaults to `0`.
+- Application logs are written to `./logs` (rotating file) and, in production, warnings to syslog. They
+  include IP addresses and user ids; protect them like audit data.
+
+---
+
+## 10. Backups
+
+Backups contain **all financial data, user accounts (password hashes, encrypted 2FA secrets, hashed
+recovery codes), the audit trail and every attachment**. Treat them as the most sensitive files on the
+server.
+
+How they are made (`backend/services/backup_service.py`):
+
+- `pg_dump --format=custom --no-owner` runs with `subprocess.run()` and an argument list (no shell), with
+  the password in the `PGPASSWORD` environment variable, never on the command line or in logs.
+- The dump runs on an exported snapshot; the manifest `backup_<stamp>.json` records SHA-256 checksums of the
+  dump and the `_uploads.tar.gz` archive, the Alembic revision, row counts and posted ledger totals.
+- Retention (`BACKUP_RETENTION_DAYS`) only deletes files named `backup_*.dump` and their companions.
+- Triggered by the `daily-backup` job, `python database_setup.py backup`, the deploy script, or
+  `POST /api/v1/data-exchange/backup/database` (`system_admin`).
+
+Restores (`backend/services/restore_service.py`, `backend/scripts/restore_backup.py`): checksums are
+verified first; `pg_restore` / `psql` run without a shell with `PGPASSWORD`; the target database must be
+empty and the uploads target folder empty; archives containing path traversal or links are refused; row
+counts and ledger totals are compared with the manifest.
+
+Operator duties:
+
+1. Restrict `./backups` on the host: owned by the container user, mode `700` for the folder (`600` for
+   files); only administrators may read it. The backup service sets each dump, archive and manifest to mode `600`.
+2. Backups are **not encrypted** by the application. Encrypt every off-site copy (for example with `gpg` or
+   `age` before upload, or an encrypted object store with restricted keys). The off-site procedure is in
+   the [operations runbook](operations-runbook.md), section 3.4.
+3. Keep the encryption key and `TWO_FACTOR_ENCRYPTION_KEY` (needed to use restored 2FA secrets) in a secret
+   store separate from the backups.
+4. The manifest checksums detect corruption, not tampering (the manifest is stored next to the dump and is
+   not signed). Keep off-site copies write-once or versioned.
+5. The restore scripts read database URLs from environment variables (`RESTORE_TARGET_DATABASE_URL`,
+   `RESTORE_DRILL_DATABASE_URL`, `DATABASE_URL`), so passwords stay off the command line. `--target` and
+   `--source` still exist: avoid them on shared hosts.
+6. `RESTORE_DRILL_DATABASE_URL` must point to a database used for nothing else: the weekly drill empties it.
+
+---
+
+## 11. Dependency auditing
+
+From the README ("Dependency audit"):
+
+- **Python.** `pip-audit` on the pinned `requirements.txt` found known vulnerabilities in Flask, Werkzeug,
+  PyJWT, cryptography, gunicorn (request smuggling), Pillow, bleach, marshmallow and python-dotenv. They
+  are pinned to fixed versions now.
+- **Pillow.** One Pillow advisory (CVE-2026-137940) has no fixed release yet. Pillow is only used to write
+  QR codes and PDFs from data the server generates.
+- **Frontend.** axios is raised to 1.23 and react-router-dom to 6.30.6.
+- **Remaining react-router advisories** are fixed only in v7: an open redirect when untrusted paths are
+  passed to `<Link>` / `navigate`, plus SSR hydration issues. The app never navigates to a path from the URL
+  and does not use SSR.
+- **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
+  part of the static build that nginx serves.
+
+Repeat before each release (CI does not run these):
+
+```bash
+pip-audit -r requirements.txt
+cd frontend && npm audit --omit=dev
+```
+
+Container images: `postgres:15`, `redis:7-alpine` and `nginx:alpine` are floating tags and
+`prom/prometheus:latest` is unpinned; pull and redeploy regularly to pick up security fixes, and pin
+digests if your change process requires reproducible images.
+
+---
+
+## 12. Known gaps and weaknesses
+
+Found while verifying this guide against the code. Each needs either a code change or a compensating
+control.
+
+| # | Area | Finding | Compensating control until fixed |
+|---|---|---|---|
+| 1 | nginx headers | **Fixed in Phase 6:** the security headers are repeated in the `location /` and static-file blocks of `docker/nginx.conf`. Still open: no Content-Security-Policy for the SPA (the CRA build inlines its runtime chunk, so a CSP needs `INLINE_RUNTIME_CHUNK=false` or a hash) | — |
+| 2 | Prometheus | **Fixed in Phase 6:** port 9090 is bound to `127.0.0.1` | — |
+| 3 | `user_admin` | Role permission lists are not validated (`'*'` is accepted) and `user_admin` can assign any role, including Administrator (`api/users.py` create/update role and user). `user_admin` is therefore equivalent to full administrator; `user_create` can also create a user with any role | Grant `user_admin` / `user_create` only to administrators; require 2FA; review `roles` changes in the audit log |
+| 4 | Data scope | Attachments (`/api/v1/attachments`) do not apply the unit data scope. (**Fixed in Phase 6:** the trial balance and financial statement exports and `/parallel-run/compare` now require an organization-wide scope, like `/reports/*`) | Do not give `attachment_read` to unit-scoped users who must not see other units' attachments |
+| 5 | Reversals | `POST /journal-entries/<id>/reverse` posts the reversal immediately (system entry) without a second person, by anyone with `journal_post` | Review `REVERSED` audit events regularly |
+| 6 | Lockout | Lockout is per IP only, not per account: distributed guessing is not stopped, and 5 failures from a shared office IP lock everyone behind it for 30 minutes | Rate limits in nginx; 2FA for privileged roles |
+| 7 | Password reset e-mail | **Fixed in Phase 6:** `FRONTEND_URL` is defined in `config.py` and passed to the backend with the `MAIL_*` variables in `docker-compose.prod.yml`. Set it in `.env` | — |
+| 8 | Temporary passwords | The admin reset returns a temporary password and says the user "must change this password on next login", but no forced change exists | Tell the user to change it at once; consider 2FA |
+| 9 | Audit immutability | Append-only is an application rule only; the application connects as `ngo_user`, which the PostgreSQL image creates as a superuser | Use a least-privilege application role; ship logs and backups off the server |
+| 10 | Error text | `api/data_exchange.py` import/export/template/validation handlers return `str(e)` to the client | Restrict `data_import` and export permissions |
+| 11 | Backups | Not encrypted by the application; manifest not signed. (Files are mode `600` since Phase 6) | Section 10 |
+| 12 | Session lifetime | Database sessions last 30 days (`SESSION_LIFETIME`) although refresh tokens last 7; the comment says they are the same | None needed for security (tokens expire first) |
+| 13 | 2FA key | No key rotation support for `TWO_FACTOR_ENCRYPTION_KEY` | Protect the key; plan re-enrolment |
+| 14 | Public health data | `/health` and `/api/v1/health` disclose CPU, memory and version without authentication; nginx's own `/health` always answers 200 | Acceptable for most deployments; monitor the backend health check instead of nginx's |
+| 15 | Container build | **Fixed in Phase 6:** `.dockerignore` keeps `.env` files, uploads, backups, logs, databases and `node_modules` out of the build context | — |
+| 16 | Compose variables | `docker-compose.prod.yml` has no `env_file`: variables in `.env` that are not listed per service (for example `JWT_ACCESS_MINUTES`, `AUTH_TOKENS_IN_BODY`, `LOGIN_RATE_LIMIT`, `MAIL_*` for the backend, `UPLOAD_FOLDER`, `MAX_ATTACHMENT_BYTES`) do not reach the containers; several template variables (`SSL_REDIRECT`, `API_RATE_LIMIT`, `CACHE_TIMEOUT`, `LOG_LEVEL`, `LOG_FILE`, `ORG_NAME`, `MAX_CONTENT_LENGTH`, `MAIL_USE_TLS`) are not read by the code at all | Check the effective configuration with `docker compose config` |
+
+---
+
+## 13. Hardening checklist before go-live
+
+| # | Item | How to check |
+|---|---|---|
+| 1 | All secrets generated fresh for this installation: `SECRET_KEY`, `JWT_SECRET_KEY`, `DB_PASSWORD`, `REDIS_PASSWORD`, `TWO_FACTOR_ENCRYPTION_KEY`, `METRICS_TOKEN`, `MAIL_PASSWORD`; no `CHANGE_ME` left | `grep CHANGE_ME .env` returns nothing; backend starts with `FLASK_ENV=production` |
+| 2 | `.env` readable only by the deploy user (`chmod 600 .env`), not in git, stored in a secret manager | `git status` clean; file mode |
+| 3 | `TWO_FACTOR_ENCRYPTION_KEY` set before the first 2FA enrolment, and backed up separately | Value present in the secret store |
+| 4 | Initial `admin` password changed after first login; personal administrator accounts created; shared `admin` deactivated or kept for break-glass only | `GET /api/v1/users` |
+| 5 | 2FA required for Administrator, Financial Manager and any role with `user_admin`, `system_admin` or approval/posting rights | `GET /api/v1/users/roles` shows `require_two_factor: true` |
+| 6 | `user_admin`, `user_create` and `system_admin` held only by administrators | Role review |
+| 7 | `enforce_segregation_of_duties` on; `journal_approval_threshold` set by policy | Organization settings |
+| 8 | Valid TLS certificate in `./nginx/ssl/`, `server_name` set, `FORCE_HTTPS=true`, `JWT_COOKIE_SECURE=true`, `TRUSTED_PROXY_COUNT=1` | `curl -I http://<host>` redirects; `curl -I https://<host>/api/v1/health` shows HSTS |
+| 9 | Security headers added to nginx's `location /` and static blocks (gap 1) | `curl -I https://<host>/` |
+| 10 | Only 80 and 443 reachable from outside. Prometheus is bound to `127.0.0.1:9090`; PostgreSQL and Redis stay unpublished (never use the development `docker-compose.yml`, which publishes 5432, 6379 and 5000, in production) | `docker compose ps`; external port scan |
+| 11 | Host firewall (for example `ufw` or the cloud security group): allow 443 (and 80 for the redirect) from users, SSH only from administration addresses, deny everything else | Firewall rules |
+| 12 | `CORS_ORIGINS` empty (same-origin) or an explicit list; `AUTH_TOKENS_IN_BODY=false` | `.env` |
+| 13 | `METRICS_TOKEN` set and Prometheus config file mode `600` (done by `scripts/deploy-production.sh`) | `/metrics` without token answers 401 |
+| 14 | Least-privilege database user: the application connects as a role that owns no superuser rights; migrations run with an owner role; consider revoking `UPDATE`/`DELETE` on `audit_logs` from the runtime role | `\du` in `psql` |
+| 15 | `./backups`, `./uploads`, `./logs` mode `700`, owned by the container user | `ls -ld` |
+| 16 | Off-site, encrypted, versioned backup copy configured and a restore tested (`RESTORE_DRILL_DATABASE_URL` set for the weekly drill) | [Operations runbook](operations-runbook.md) sections 3.4 and 5 |
+| 17 | `ORG_EMAIL` and mail settings configured for the worker so backup and drill alerts arrive | Trigger `tasks.verify_backups` |
+| 18 | `pip-audit` and `npm audit --omit=dev` run on the release; images pulled fresh | Section 11 |
+| 19 | Logs collected centrally (including the `ngo.security` logger) and retained per policy | Log platform |
+| 20 | Sentry, if used, points to a project with restricted access | Sentry settings |
+
+---
+
+## 14. Incident response outline
+
+Record every step (who, when, what) in the incident log. The audit log is evidence: export it
+(`GET /api/v1/audit/export`) before changing anything, and take a backup (`python database_setup.py backup`)
+to freeze the state.
+
+### 14.1 Suspected account compromise
+
+1. **Contain.** Deactivate the account (`PUT /api/v1/users/<id>` with `{"is_active": false}`): all
+   sessions and tokens are revoked at once. If the user must keep working, reset the password instead
+   (`POST /api/v1/users/<id>/reset-password`), which also revokes everything.
+2. **Reset 2FA** if the second factor may be compromised: `POST /api/v1/users/<id>/two-factor/reset`, then
+   let the user enroll again (new secret and recovery codes).
+3. **Review the audit log** for that user (`GET /api/v1/audit/user-activity/<id>`,
+   `GET /api/v1/audit/logs?user_id=<id>`): logins and their IPs, `LOGIN_FAILED`, `2FA_RECOVERY_USED`,
+   role or scope changes, approvals, postings, reversals, payments, bank account and supplier changes, new
+   users, attachment deletions. Check `GET /api/v1/audit/security-alerts`.
+4. **Check the books**: entries posted or approved by the account; reverse unauthorized entries (never
+   delete them) and document each reversal.
+5. If an administrator account was compromised: review every role and user change, rotate
+   `JWT_SECRET_KEY` (signs everyone out) and any secret the account could read, and review backups access.
+6. Re-enable the account only after the user has a new password and 2FA.
+
+### 14.2 Data breach (database, backups, logs or server)
+
+1. Isolate the affected host or storage (firewall, revoke cloud credentials); keep it for forensics.
+2. Determine what was exposed: database or backups (all financial data, user e-mails, password hashes,
+   encrypted 2FA secrets), attachments, logs (IP addresses, user ids).
+3. Rotate all secrets (section 6.3): `JWT_SECRET_KEY`, `SECRET_KEY`, `DB_PASSWORD`, `REDIS_PASSWORD`,
+   `METRICS_TOKEN`, `MAIL_PASSWORD`. If `TWO_FACTOR_ENCRYPTION_KEY` may be exposed together with the
+   database, treat every 2FA secret as compromised: change the key and have every user re-enroll.
+4. Force password resets for all users (password hashes may be attacked offline).
+5. Rebuild the server from clean images if the host was compromised, restore from a verified backup made
+   before the intrusion ([operations runbook](operations-runbook.md), section 4), and compare ledger totals
+   with the manifest.
+6. Notify management, donors and authorities as required by your contracts and the applicable
+   data-protection law.
+
+### 14.3 Lost or stolen backup
+
+1. Identify which backups (dates) and whether the copy was encrypted.
+2. Unencrypted copy: handle as a data breach (14.2), steps 2 to 6. The backup contains the password
+   hashes and the encrypted 2FA secrets; their protection depends on `TWO_FACTOR_ENCRYPTION_KEY` (or
+   `SECRET_KEY` when no dedicated key is set) not being stored with it.
+3. Encrypted copy: confirm the encryption key was not exposed; rotate it for future backups.
+4. Review who had access to the backup location and tighten it (section 10).

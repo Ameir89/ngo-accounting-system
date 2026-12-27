@@ -878,6 +878,12 @@ export const apiService = {
         params,
         responseType: "blob",
       }),
+    // Phase 6 parallel run: legacy trial balance vs this system (multipart form)
+    compareParallelRun: (formData, asExcel = false) =>
+      api.post("/data-exchange/parallel-run/compare", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+        ...(asExcel ? { responseType: "blob" } : {}),
+      }),
   },
 
   // ---- Phase 4: procurement and governance (G24 procurement) ----
