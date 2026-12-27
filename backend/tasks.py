@@ -7,6 +7,8 @@ also be run by hand: ``flask --app app shell`` then ``tasks.run_cleanup_auth_sta
 All jobs are idempotent:
 - depreciation charges an asset at most once per month (unique constraint);
 - the backup writes a new timestamped file and prunes by age;
+- the backup check and the restore drill only read the backups (the drill
+  writes to its own, dedicated database);
 - the auth cleanup only deletes rows that have already expired;
 - a grant expiry alert is sent once per grant and threshold (recorded in the
   audit log, which these jobs never delete from).
@@ -71,9 +73,50 @@ def run_monthly_depreciation(period=None):
 
 
 def run_daily_backup():
-    from services.backup_service import run_database_backup
-    result = run_database_backup()
-    return {'file': result.get('file'), 'removed_old': result.get('removed_old')}
+    """Consistent backup (snapshot dump + attachments + manifest), see backup_service."""
+    from services.backup_service import create_backup
+    manifest = create_backup(upload_folder=current_app.config.get('UPLOAD_FOLDER'))
+    return {'file': manifest['database']['file'], 'size_bytes': manifest['database']['size_bytes'],
+            'uploads': manifest['uploads']['file_count'], 'removed_old': manifest['removed_old']}
+
+
+def _alert(subject, body):
+    """Log an operational alert and e-mail it when mail is configured."""
+    logger.error('%s: %s', subject, body)
+    try:
+        return _send_mail(subject, body)
+    except (OSError, smtplib.SMTPException):
+        logger.exception('Alert e-mail failed')
+        return False
+
+
+def run_verify_backups():
+    """The newest backup is younger than the RPO limit and its files are intact."""
+    from services.restore_service import backup_health
+    health = backup_health(max_age_hours=current_app.config.get('BACKUP_MAX_AGE_HOURS', 26))
+    if not health['ok']:
+        _alert('Backup check failed', '\n'.join(health['problems']))
+    return health
+
+
+def run_restore_drill():
+    """Restore the newest backup into RESTORE_DRILL_DATABASE_URL and verify it.
+
+    The drill database is emptied first, so it must be a database used for
+    nothing else; the job refuses to run against DATABASE_URL.
+    """
+    from services.restore_drill import run_drill
+    target = current_app.config.get('RESTORE_DRILL_DATABASE_URL')
+    if not target:
+        return {'skipped': 'RESTORE_DRILL_DATABASE_URL is not set'}
+    try:
+        report = run_drill(target, current_app.config['SQLALCHEMY_DATABASE_URI'], make_new_backup=False)
+    except Exception as error:
+        _alert('Restore drill failed', f'{error.__class__.__name__}: {error}')
+        raise
+    if not report['ok']:
+        _alert('Restore drill failed', '\n'.join(report['problems']))
+    return report
 
 
 def run_cleanup_auth_state():
@@ -149,6 +192,16 @@ def monthly_depreciation(period=None):
 @shared_task(name='tasks.daily_backup', autoretry_for=(OSError,), retry_backoff=True, max_retries=2)
 def daily_backup():
     return _tracked('daily_backup', run_daily_backup)
+
+
+@shared_task(name='tasks.verify_backups')
+def verify_backups():
+    return _tracked('verify_backups', run_verify_backups)
+
+
+@shared_task(name='tasks.restore_drill')
+def restore_drill():
+    return _tracked('restore_drill', run_restore_drill)
 
 
 @shared_task(name='tasks.cleanup_auth_state')

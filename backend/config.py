@@ -62,7 +62,19 @@ class Config:
     CELERY_TASK_ALWAYS_EAGER = os.environ.get('CELERY_TASK_ALWAYS_EAGER', 'false').lower() == 'true'
     # Scheduled jobs act as this user (default: the first active administrator)
     SYSTEM_TASK_USERNAME = os.environ.get('SYSTEM_TASK_USERNAME')
-    ORG_EMAIL = os.environ.get('ORG_EMAIL')  # where grant expiry alerts are sent
+    # Public address of the web app: the base of links in password reset e-mails
+    FRONTEND_URL = (os.environ.get('FRONTEND_URL') or 'http://localhost:3000').rstrip('/')
+    ORG_EMAIL = os.environ.get('ORG_EMAIL')  # where grant expiry and backup alerts are sent
+
+    # Dashboard overview shared by all users for this many seconds (0 = off);
+    # see utils/ttl_cache.py
+    DASHBOARD_CACHE_SECONDS = int(os.environ.get('DASHBOARD_CACHE_SECONDS', '60'))
+
+    # Backup and restore (Phase 6). The newest backup may be at most
+    # BACKUP_MAX_AGE_HOURS old (the RPO limit) before the daily check alerts.
+    BACKUP_MAX_AGE_HOURS = int(os.environ.get('BACKUP_MAX_AGE_HOURS', '26'))
+    # A database used for nothing else: the weekly drill empties it and restores into it
+    RESTORE_DRILL_DATABASE_URL = os.environ.get('RESTORE_DRILL_DATABASE_URL')
     
     # CORS Configuration
     CORS_ORIGINS = [
@@ -182,6 +194,7 @@ class TestingConfig(Config):
     AUTH_TOKENS_IN_BODY = True
     CELERY_TASK_ALWAYS_EAGER = True
     CELERY_BROKER_URL = None
+    DASHBOARD_CACHE_SECONDS = 0  # tests check fresh figures
     METRICS_TOKEN = 'testing-metrics-token'
 
 config = {

@@ -17,6 +17,15 @@ import os
 from celery import Celery, Task
 from celery.schedules import crontab
 
+def _backup_schedule():
+    hours = int(os.environ.get('BACKUP_INTERVAL_HOURS', '24'))
+    if hours >= 24:
+        return crontab(minute=30, hour=1)
+    if hours < 1 or 24 % hours:
+        raise ValueError('BACKUP_INTERVAL_HOURS must divide 24 (1, 2, 3, 4, 6, 8, 12) or be 24')
+    return crontab(minute=30, hour=f'*/{hours}')
+
+
 # Schedules are in UTC. Depreciation runs early on the 1st for the month
 # that just ended; nothing here deletes audit logs (they are append-only).
 BEAT_SCHEDULE = {
@@ -24,9 +33,21 @@ BEAT_SCHEDULE = {
         'task': 'tasks.monthly_depreciation',
         'schedule': crontab(minute=0, hour=2, day_of_month=1),
     },
+    # Backups every BACKUP_INTERVAL_HOURS (default 24, at 01:30): this sets the
+    # RPO. The check runs at 07:00 and alerts when the newest backup is older
+    # than BACKUP_MAX_AGE_HOURS or damaged. The restore drill (Sundays 03:00)
+    # runs only when RESTORE_DRILL_DATABASE_URL is set.
     'daily-backup': {
         'task': 'tasks.daily_backup',
-        'schedule': crontab(minute=30, hour=1),
+        'schedule': _backup_schedule(),
+    },
+    'verify-backups': {
+        'task': 'tasks.verify_backups',
+        'schedule': crontab(minute=0, hour=7),
+    },
+    'weekly-restore-drill': {
+        'task': 'tasks.restore_drill',
+        'schedule': crontab(minute=0, hour=3, day_of_week='sun'),
     },
     'auth-state-cleanup': {
         'task': 'tasks.cleanup_auth_state',

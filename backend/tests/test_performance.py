@@ -121,3 +121,25 @@ def test_list_and_report_queries_do_not_grow_with_rows(client, login, create_ent
     add_grants(range(1, 6))
     large = {url: _queries_for(client, admin, url) for url in urls}
     assert large == small
+
+
+def test_dashboard_overview_cache_shares_results_for_its_lifetime(app, client, login):
+    """Phase 6 load test: the overview is cached org-wide for DASHBOARD_CACHE_SECONDS."""
+    from utils import ttl_cache
+    calls = []
+    assert ttl_cache.cached('k', 0, lambda: calls.append(1) or len(calls)) == 1   # disabled: always computes
+    assert ttl_cache.cached('k', 0, lambda: calls.append(1) or len(calls)) == 2
+    ttl_cache.clear()
+    assert ttl_cache.cached('k', 60, lambda: 'first') == 'first'
+    assert ttl_cache.cached('k', 60, lambda: 'second') == 'first'                  # within the lifetime
+
+    headers = login('admin')
+    app.config['DASHBOARD_CACHE_SECONDS'] = 60
+    try:
+        ttl_cache.clear()
+        first = client.get('/api/v1/dashboard/overview', headers=headers)
+        assert first.status_code == 200
+        assert client.get('/api/v1/dashboard/overview', headers=headers).get_json() == first.get_json()
+    finally:
+        app.config['DASHBOARD_CACHE_SECONDS'] = 0
+        ttl_cache.clear()

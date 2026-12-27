@@ -273,13 +273,6 @@ const LoginPage = () => {
               </button>
             </div>
 
-            <div className="text-center">
-              <div className="text-sm text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 p-3 rounded-md">
-                <p className="font-medium">Demo Credentials:</p>
-                <p>Username: admin</p>
-                <p>Password: admin123</p>
-              </div>
-            </div>
           </form>
         )}
       </div>

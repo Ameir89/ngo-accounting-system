@@ -179,6 +179,30 @@ export const useExportReport = () => {
   });
 };
 
+/**
+ * Parallel run (Phase 6): reconcile a legacy trial balance with this system's.
+ * mutate({ legacyFile, mappingFile, asOfDate, tolerance, excel })
+ * -> the reconciliation JSON, or downloads the Excel workbook when excel is true.
+ */
+export const useParallelRunCompare = () => {
+  return useMutation({
+    mutationFn: async ({ legacyFile, mappingFile, asOfDate, tolerance, excel }) => {
+      const form = new FormData();
+      form.append("legacy_file", legacyFile);
+      if (mappingFile) form.append("mapping_file", mappingFile);
+      form.append("as_of_date", asOfDate);
+      if (tolerance) form.append("tolerance", tolerance);
+      if (excel) form.append("format", "excel");
+      const response = await apiService.dataExchange.compareParallelRun(form, excel);
+      if (excel) {
+        downloadBlob(response.data, `parallel_run_${asOfDate.replace(/-/g, "")}.xlsx`);
+        return null;
+      }
+      return response.data;
+    },
+  });
+};
+
 // Selector options for report filters; only fetched when the user may read them.
 export const useReportProjects = (enabled = true) => {
   return useQuery({

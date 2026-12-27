@@ -4,7 +4,7 @@
 import sys
 import os
 from flask import Flask
-from flask_migrate import Migrate, upgrade as alembic_upgrade, stamp as alembic_stamp
+from flask_migrate import Migrate, upgrade as alembic_upgrade, stamp as alembic_stamp, downgrade as alembic_downgrade
 from sqlalchemy import text, inspect
 from sqlalchemy.engine import make_url
 from models import db, Role, User, Currency, Account, AccountType, OrganizationSettings
@@ -64,6 +64,30 @@ def schema_drift():
     with db.engine.connect() as connection:
         context = MigrationContext.configure(connection, opts={'compare_type': True})
         return compare_metadata(context, db.metadata)
+
+
+def migration_status():
+    """Current and head Alembic revisions, pending revisions and drift (for deploys and rollbacks)."""
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    config = Config(os.path.join(MIGRATIONS_DIR, 'alembic.ini'))
+    config.set_main_option('script_location', MIGRATIONS_DIR)
+    script = ScriptDirectory.from_config(config)
+    head = script.get_current_head()
+    with db.engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    known = {rev.revision for rev in script.walk_revisions()}
+    unknown = current is not None and current not in known
+    pending = [rev.revision for rev in script.iterate_revisions(head, current)]         if current != head and not unknown else []
+    return {
+        'current': current,
+        'head': head,
+        'pending': list(reversed(pending)),
+        # A database newer than this code (after a code-only rollback, for instance)
+        'unknown_revision': unknown,
+        'drift': [str(item) for item in schema_drift()] if current == head else None,
+    }
 
 
 def migrate_database():
@@ -351,6 +375,10 @@ def main():
             print("\nYou can now start the application with:")
             print("python app.py")
         elif command == 'reset':
+            # Deletes every table: never against production by accident
+            if os.environ.get('FLASK_ENV') == 'production' and '--yes-delete-all-data' not in sys.argv:
+                print("Refusing to reset a production database. Add --yes-delete-all-data if you really mean it.")
+                sys.exit(2)
             print("Dropping all tables...")
             db.drop_all()
             db.session.execute(text('DROP TABLE IF EXISTS alembic_version'))
@@ -373,6 +401,35 @@ def main():
                 print(f"  {difference}")
             print("Schema differs from the models." if drift else "Schema matches the models.")
             sys.exit(1 if drift else 0)
+        elif command == 'status':
+            import json
+            status = migration_status()
+            print(json.dumps(status, indent=2))
+            sys.exit(0 if status['current'] == status['head'] and not status['drift'] else 1)
+        elif command == 'backup':
+            # Consistent backup (dump + attachments + manifest), e.g. before a deploy
+            import json
+            from services.backup_service import BackupError, create_backup
+            try:
+                manifest = create_backup(upload_folder=os.environ.get('UPLOAD_FOLDER') or
+                                         os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads'))
+            except BackupError as error:
+                print(f"Backup failed: {error}")
+                sys.exit(2)
+            print(json.dumps({key: manifest[key] for key in ('manifest', 'created_at', 'alembic_revision',
+                                                              'posted_base_debit', 'posted_base_credit')}, indent=2))
+        elif command == 'downgrade':
+            # Schema rollback to an earlier revision. Columns and tables added
+            # after that revision are dropped with their data, so a backup is
+            # required first (see docs/operations-runbook.md, "Rollback").
+            if len(sys.argv) < 3 or '--confirm' not in sys.argv:
+                print("Usage: python database_setup.py downgrade <revision> --confirm  "
+                      "(take a backup first: python database_setup.py backup)")
+                sys.exit(2)
+            target = sys.argv[2]
+            print(f"Downgrading from {migration_status()['current']} to {target}...")
+            alembic_downgrade(directory=MIGRATIONS_DIR, revision=target)
+            print(f"Database is now at revision {migration_status()['current']}.")
         elif command == 'sync-roles':
             migrate_database()
             sync_default_roles()
@@ -382,7 +439,7 @@ def main():
             removed = purge_expired_tokens() + purge_expired_auth_state()
             print(f"Removed {removed} expired authentication record(s).")
         else:
-            print("Usage: python database_setup.py [create|upgrade|check|reset|sync-roles|cleanup]")
+            print("Usage: python database_setup.py [create|upgrade|status|check|backup|downgrade <rev> --confirm|reset|sync-roles|cleanup]")
 
 if __name__ == '__main__':
     main()
