@@ -483,6 +483,10 @@ echo "REACT_APP_API_URL=http://localhost:5000/api/v1" > .env.local   # optional:
 npm start                                                              # http://localhost:3000
 ```
 
+Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 18), for example
+`npx npm@10 install <package>`: npm 11 writes optional peer dependencies differently, and `npm ci` in
+CI then refuses the lock file as out of sync.
+
 `REACT_APP_API_URL` is read at build time; the production build defaults to the relative `/api/v1`, which
 nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`.
 
