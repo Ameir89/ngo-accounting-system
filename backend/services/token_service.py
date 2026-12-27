@@ -4,7 +4,10 @@
 Database storage (not process memory) makes revocation consistent across
 Gunicorn workers and restarts.
 """
+import time
 from datetime import datetime, timezone
+
+ISSUED_AT_CLAIM = 'iat_us'  # microseconds since the epoch, UTC
 
 from models import db, TokenBlocklist, UserTokenRevocation
 from services.session_service import is_session_revoked
@@ -12,6 +15,11 @@ from services.session_service import is_session_revoked
 
 def _utc_naive(timestamp):
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).replace(tzinfo=None)
+
+
+def issue_time_claim():
+    """Added to every token (app.py additional_claims_loader)."""
+    return {ISSUED_AT_CLAIM: time.time_ns() // 1000}
 
 
 def revoke_token(jwt_payload, commit=True):
@@ -56,9 +64,15 @@ def is_token_revoked(jwt_payload):
     except (TypeError, ValueError):
         return True
     revocation = db.session.get(UserTokenRevocation, user_id)
-    if revocation and 'iat' in jwt_payload:
-        # iat has 1-second resolution: a token issued in the same second as the
-        # revocation counts as revoked.
+    if revocation is None:
+        return False
+    issued_us = jwt_payload.get(ISSUED_AT_CLAIM)
+    if isinstance(issued_us, int):
+        # Microsecond issue time: only tokens issued before the revocation
+        return _utc_naive(issued_us / 1_000_000) < revocation.revoked_before
+    if 'iat' in jwt_payload:
+        # Older tokens carry only "iat" (1-second resolution): a token issued
+        # in the same second as the revocation counts as revoked.
         return _utc_naive(jwt_payload['iat']) <= revocation.revoked_before
     return False
 

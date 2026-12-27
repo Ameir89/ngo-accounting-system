@@ -451,16 +451,36 @@ Closes the open findings of the security guide (section 12):
 4. Behaviour users will notice: reversals wait for a second person, new accounts change their password at first login, and a locked account shows "Account temporarily locked".
 5. The frontend must be built with `INLINE_RUNTIME_CHUNK=false` (the Dockerfile and CI do this); otherwise the Content-Security-Policy blocks the inline runtime script.
 
+## 🧩 Remaining technical gaps (Phase 8)
+
+| Gap | Now |
+|---|---|
+| Backups not encrypted, manifest not signed (security guide, gap 11) | With `BACKUP_ENCRYPTION_KEY` the dump and uploads archive are encrypted (AES-256-GCM, in chunks) and the manifest is signed (HMAC-SHA256); restores check the signature first and decrypt into a private temporary folder. Key rotation through `BACKUP_PREVIOUS_KEYS` |
+| Signing in again in the same second as a revocation failed (gap 17) | Tokens carry a microsecond issue time (`iat_us`) |
+| nginx `/health` always answered 200 (gap 14) | Passed to the backend: `503` when the database is down, `502` when the backend is |
+| No frontend unit tests | Jest + React Testing Library (`npm run test:ci`, in CI): password rules, mandatory password change, forgot/reset password, auth context events, the API layer's CSRF, refresh and 403 handling |
+| `api/reports.py` (1000 lines) | The package `api/reports/`: statement builders, core statements, programme reports, aging, budget; same URLs and endpoint names, pinned by a test |
+
+Also: the deploy script's Redis check authenticates (it failed with `NOAUTH`), and its web and API checks use HTTPS (port 80 only redirects, which `curl -f` counted as success).
+
+### Upgrading to Phase 8
+1. Generate `BACKUP_ENCRYPTION_KEY` (see `.env.production.example`), store it in two places off the server, and set `BACKUP_REQUIRE_ENCRYPTION=true`. The deploy script refuses the `CHANGE_ME` placeholder. **A lost key means the encrypted backups cannot be restored** ([runbook](docs/operations-runbook.md) section 3.5).
+2. Older, unsigned backups restore with `scripts/restore_backup.py --allow-unsigned` while a key is configured.
+3. Tokens issued before the upgrade keep working until they expire. No migration.
+
 ## 🧪 Tests
 
 ```bash
 cd backend
 python -m pytest
+
+cd frontend
+npm run test:ci
 ```
 
 CI (`.github/workflows/ci.yml`) runs the backend tests, the migrations and a real backup/restore on
-PostgreSQL 15 (`MIGRATION_TEST_DATABASE_URL`, `RESTORE_TEST_DATABASE_URL`) and a frontend production
-build on pushes to `main` and on pull requests. The backend tests also
+PostgreSQL 15 (`MIGRATION_TEST_DATABASE_URL`, `RESTORE_TEST_DATABASE_URL`), the frontend unit tests and a
+frontend production build on pushes to `main` and on pull requests. The backend tests also
 check that every request in `frontend/src/services/api.js` matches a backend route.
 
 ## 📚 Documentation

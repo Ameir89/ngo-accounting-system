@@ -97,6 +97,14 @@ def create_app(config_name=None, config_overrides=None):
     jwt = JWTManager(app)
 
     # Reject revoked tokens (logout, logout-all, password change, deactivation)
+    # Issue time in microseconds (Phase 8): "iat" has one-second resolution, so
+    # a token issued in the same second as a revocation (password change,
+    # log out everywhere) used to count as revoked. See token_service.
+    @jwt.additional_claims_loader
+    def _issue_time_claim(identity):
+        from services.token_service import issue_time_claim
+        return issue_time_claim()
+
     @jwt.token_in_blocklist_loader
     def check_if_token_revoked(jwt_header, jwt_payload):
         return is_token_revoked(jwt_payload)

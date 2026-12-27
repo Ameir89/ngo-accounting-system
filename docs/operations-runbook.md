@@ -52,8 +52,11 @@ acceptable.
    the data counted in step 2. The database stays online and nothing is
    locked;
 4. archives `uploads/attachments`;
-5. writes the manifest `backup_<stamp>.json` with the SHA-256 of both files and
-   the pg_dump/server versions.
+5. with `BACKUP_ENCRYPTION_KEY` set (Phase 8), encrypts the dump and the
+   archive in place (AES-256-GCM; the plaintext dump is deleted);
+6. writes the manifest `backup_<stamp>.json` with the SHA-256 of both files (as
+   stored, so encrypted), the pg_dump/server versions, and, when encrypted,
+   the `key_id` and an HMAC-SHA256 signature.
 
 Retention (`BACKUP_RETENTION_DAYS`) deletes only files this service created:
 the dump, its manifest and its uploads archive.
@@ -70,7 +73,8 @@ the dump, its manifest and its uploads archive.
 
 * **Daily 07:00 UTC** `verify-backups` job: alerts by e-mail (`MAIL_*`,
   `ORG_EMAIL`) if there is no backup, if the newest one is older than
-  `BACKUP_MAX_AGE_HOURS`, or if a checksum does not match.
+  `BACKUP_MAX_AGE_HOURS`, if a checksum or the manifest signature does not
+  match, or (with `BACKUP_REQUIRE_ENCRYPTION=true`) if it is not encrypted.
 * **API**: `GET /api/v1/data-exchange/backups` (administrator) lists the backups and their health.
 * **Command line**: `dc exec backend python scripts/restore_backup.py --list`.
 
@@ -86,12 +90,37 @@ with restic to object storage:
 ```
 
 * The backups hold all the organization's financial data and the users'
-  password hashes. Encrypt them and limit access to the off-site storage.
+  password hashes. With `BACKUP_ENCRYPTION_KEY` they are already encrypted
+  when they leave the server; restic's own encryption adds a second layer.
+  Limit access to the off-site storage all the same.
+* **Never store `BACKUP_ENCRYPTION_KEY` with the backups.** Keep it in two
+  places off the server (section 3.5).
 * Keep a sealed copy of `.env` (and of `TWO_FACTOR_ENCRYPTION_KEY` in
   particular) in the organization's password manager. Without that key, the
   restored users' two-factor secrets cannot be read, and two-factor
   authentication has to be reset for everyone.
 * `chmod 700 /opt/ngo-accounting/backups`.
+
+### 3.5 Backup encryption key (Phase 8)
+
+```bash
+# Create the key once and put it in .env (BACKUP_ENCRYPTION_KEY=...), then in the password manager
+python3 -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
+# Check: the next backup's manifest has "encryption" and "signature"
+dc exec backend python database_setup.py backup
+```
+
+* **Lost key = lost backups.** Keep two copies off the server (password
+  manager and a sealed copy with the director or the board).
+* **Rotation** (yearly, when someone who knew it leaves, or if it may have
+  leaked): put the old value in `BACKUP_PREVIOUS_KEYS` (comma-separated), the
+  new one in `BACKUP_ENCRYPTION_KEY`, `dc up -d backend celery celery-beat`.
+  New backups use the new key; older ones still restore. Remove an old key
+  once the last backup made with it has passed retention, both locally and
+  off-site.
+* Backups made **before** the key was set are unsigned. While a key is
+  configured they restore only with `--allow-unsigned`; use it only for a
+  backup you know predates encryption.
 
 ## 4. Restore
 
@@ -139,7 +168,7 @@ sudo mv uploads/restored_<stamp>/attachments uploads/attachments
 dc start backend celery celery-beat
 dc exec backend python database_setup.py grant-app-role ngo_app   # only with APP_DB_USER set
 dc exec backend python database_setup.py status     # revision = head, no drift
-curl -fsS http://localhost/api/v1/health
+curl -fsSk https://localhost/api/v1/health
 ```
 
 6. Tell the users which date and time the data was restored to. Ask them to
@@ -158,6 +187,8 @@ After step 5, run `dc exec backend python database_setup.py upgrade`.
    `/opt/backups/releases` are lost with the server, so check the
    `alembic_revision` in the manifest.
 2. Copy the newest backup set (`.dump`, `.json`, `_uploads.tar.gz`) from the off-site storage into `./backups`.
+   The sealed `.env` must hold the `BACKUP_ENCRYPTION_KEY` the set was made with (its `key_id` is in the
+   manifest), or that key must be in `BACKUP_PREVIOUS_KEYS`.
 3. Restore as in 4.1, steps 2 to 5. On a fresh install, `ngo_accounting` holds only the setup data, so rename it away first.
 4. Re-point DNS, then check that HTTPS works and that users can sign in.
 
@@ -275,9 +306,9 @@ routes above 2 s, no successful `daily_backup` task in 26 h, and disk usage of
 
 | Incident | First steps |
 |---|---|
-| Site down | `dc ps`, `dc logs --tail=200 backend nginx`, `curl localhost/api/v1/health`; if right after a deploy, see section 6 |
+| Site down | `dc ps`, `dc logs --tail=200 backend nginx`, `curl -k https://localhost/api/v1/health`; if right after a deploy, see section 6 |
 | Wrong or missing financial data | Stop: do not "fix" by hand in SQL. Find the change in the audit log, then decide between a correcting entry and a restore (4.1) |
-| Backup alert | Run `restore_backup.py --list`, check disk space, run `dc exec backend python database_setup.py backup` and read the error |
+| Backup alert | Run `restore_backup.py --list`, check disk space, run `dc exec backend python database_setup.py backup` and read the error. "signature is invalid" means a manifest was changed: treat the backup folder as tampered with (security guide 14.2) |
 | Suspected account compromise | See [security-guide.md](security-guide.md): revoke the user's sessions, reset their two-factor authentication, review the audit log |
 | Many accounts locked at once | A guessing attack: see section 9 for the source IPs, block them at the firewall, then unlock the accounts |
 | Server lost | Section 4.2 |

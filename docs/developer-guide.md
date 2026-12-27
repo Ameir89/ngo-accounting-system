@@ -18,7 +18,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `backend/app.py` | Application factory `create_app()` and the module-level `app` used by gunicorn (`app:app`) |
 | `backend/config.py` | `Config`, `DevelopmentConfig`, `ProductionConfig`, `TestingConfig`; every setting is read from the environment |
 | `backend/models.py` | All SQLAlchemy models (one file), plus `_index_foreign_keys()` which indexes every foreign key |
-| `backend/api/` | One Flask blueprint per area (`auth.py`, `journals.py`, `reports.py`, `treasury.py`, ...) |
+| `backend/api/` | One Flask blueprint per area (`auth.py`, `journals.py`, `treasury.py`, ...); `reports/` is a package (see 2.1) |
 | `backend/services/` | Business logic used by the blueprints and the jobs (posting, actuals, budget control, depreciation, backups, ...) |
 | `backend/utils/` | Cross-cutting helpers: permission decorator, permissions catalogue, request schemas, error handlers, observability, CORS, rate limiter |
 | `backend/migrations/` | Alembic (Flask-Migrate) environment and the revisions `0001` ... `0008` |
@@ -64,7 +64,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `/api/v1/auth` | `api/auth.py` |
 | `/api/v1/accounts` | `api/accounts.py` |
 | `/api/v1/journal-entries` | `api/journals.py` |
-| `/api/v1/reports` | `api/reports.py` |
+| `/api/v1/reports` | `api/reports/` (package: `blueprint.py`, `financial_data.py` builders, `statements.py`, `programme.py`, `aging.py`, `budget.py`) |
 | `/api/v1/grants` | `api/grants.py` and `api/grant_management.py` |
 | `/api/v1/projects` | `api/projects.py` and `api/project_management.py` |
 | `/api/v1/suppliers` | `api/suppliers.py` |
@@ -538,11 +538,28 @@ RESTORE_TEST_DATABASE_URL=postgresql://postgres:pw@localhost:5432/restore_test p
 not crash. It is skipped when the frontend sources are absent. When you add or rename a route used by the
 frontend, update `api.js` in the same change.
 
-### 8.5 Other notable tests
+### 8.5 Frontend unit tests
+
+Jest and React Testing Library through `react-scripts test`; `src/setupTests.js` loads `jest-dom`.
+
+```bash
+cd frontend
+npm test            # watch mode
+npm run test:ci     # once, as CI runs it
+```
+
+Tests live in `src/__tests__/` (and `src/components/__tests__/`). Mock `useAuth`
+(`jest.mock('../contexts/AuthContext')` or `'../hooks/useAuth'`) to test a screen alone, and wrap it in
+`LanguageProvider`, which returns the English text. `api.test.js` replaces `api.defaults.adapter` to answer
+requests without a server. `package.json` maps `axios` to its CommonJS build because Jest 27 cannot load
+its ES module.
+
+### 8.6 Other notable tests
 
 `test_permissions.py` (permission catalogue and role matrix), `test_performance.py` (query counts must
 not grow with the number of rows: N+1 guard), `test_security.py`, `test_auth_state.py`,
-`test_cookie_auth_2fa.py`, `test_observability.py`, `test_backup.py`, `test_e2e_core_flows.py`.
+`test_cookie_auth_2fa.py`, `test_observability.py`, `test_backup.py`, `test_backup_encryption.py`,
+`test_reports_package.py` (the report URLs and endpoint names), `test_e2e_core_flows.py`.
 
 ---
 
@@ -554,7 +571,7 @@ Runs on pushes to `main` and on every pull request, with `permissions: contents:
 |---|---|
 | `backend` (Backend tests) | Python 3.11, `pip install -r requirements.txt`, `python -m pytest` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
 | `migrations` (Migrations on PostgreSQL) | `postgres:15` service; `pytest tests/test_migrations.py` with `MIGRATION_TEST_DATABASE_URL`; then `pytest tests/test_restore.py -rs` with `RESTORE_TEST_DATABASE_URL` (real backup/restore round trips) |
-| `frontend` (Frontend build) | Node 18, `npm ci`, `npm run build` with `CI=true` (warnings fail the build) and `REACT_APP_API_URL=/api/v1` |
+| `frontend` (Frontend tests and build) | Node 18, `npm ci`, `npm run test:ci`, then `npm run build` with `CI=true` (warnings fail the build), `REACT_APP_API_URL=/api/v1` and `INLINE_RUNTIME_CHUNK=false`; fails on an inline `<script>` in `index.html` |
 
 CI does not run `pip-audit` or `npm audit`; run them before each release (see the security guide).
 

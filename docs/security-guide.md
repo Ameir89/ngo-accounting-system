@@ -436,8 +436,27 @@ How they are made (`backend/services/backup_service.py`):
 - Triggered by the `daily-backup` job, `python database_setup.py backup`, the deploy script, or
   `POST /api/v1/data-exchange/backup/database` (`system_admin`).
 
-Restores (`backend/services/restore_service.py`, `backend/scripts/restore_backup.py`): checksums are
-verified first; `pg_restore` / `psql` run without a shell with `PGPASSWORD`; the target database must be
+Encryption and signing (Phase 8, `backend/services/backup_crypto.py`), when `BACKUP_ENCRYPTION_KEY` is set:
+
+- The dump and the uploads archive are encrypted with AES-256-GCM in 1 MiB chunks. Each chunk has its own
+  nonce (random prefix, chunk counter, last-chunk flag) and tag, and the file header is authenticated with
+  every chunk, so a changed, reordered or truncated file fails to decrypt. The plaintext dump exists only
+  until it is encrypted (in the backup folder, mode `600`); a failed encryption deletes it.
+- The manifest is signed with HMAC-SHA256 over its canonical JSON. It holds the checksums of both files,
+  so a valid signature covers the whole backup set: without the key nobody can swap a dump or edit the
+  recorded row counts and totals unnoticed.
+- File and signing keys are derived from `BACKUP_ENCRYPTION_KEY` with HKDF. The manifest names the key by
+  `key_id` (a hash). `BACKUP_PREVIOUS_KEYS` keeps older backups restorable after a key change.
+- `BACKUP_REQUIRE_ENCRYPTION=true` refuses to make a backup without a key, and the daily check alerts
+  when the newest backup is not encrypted. The production example sets it. A malformed key stops the
+  backend from starting, and the deploy script refuses `CHANGE_ME`.
+
+Restores (`backend/services/restore_service.py`, `backend/scripts/restore_backup.py`): the manifest
+signature is checked first (a signed manifest needs its key; while a key is configured an unsigned manifest
+is refused unless `--allow-unsigned` is given for a backup made before encryption was turned on); encrypted
+files are decrypted into a private temporary folder (`RESTORE_WORK_FOLDER`, default the system temporary
+folder), removed afterwards; checksums are
+verified before anything is restored; `pg_restore` / `psql` run without a shell with `PGPASSWORD`; the target database must be
 empty and the uploads target folder empty; archives containing path traversal or links are refused; row
 counts and ledger totals are compared with the manifest.
 
@@ -445,13 +464,14 @@ Operator duties:
 
 1. Restrict `./backups` on the host: owned by the container user, mode `700` for the folder (`600` for
    files); only administrators may read it. The backup service sets each dump, archive and manifest to mode `600`.
-2. Backups are **not encrypted** by the application. Encrypt every off-site copy (for example with `gpg` or
-   `age` before upload, or an encrypted object store with restricted keys). The off-site procedure is in
-   the [operations runbook](operations-runbook.md), section 3.4.
-3. Keep the encryption key and `TWO_FACTOR_ENCRYPTION_KEY` (needed to use restored 2FA secrets) in a secret
-   store separate from the backups.
-4. The manifest checksums detect corruption, not tampering (the manifest is stored next to the dump and is
-   not signed). Keep off-site copies write-once or versioned.
+2. Set `BACKUP_ENCRYPTION_KEY` (and keep `BACKUP_REQUIRE_ENCRYPTION=true`): the files leaving the
+   server are then already encrypted. The off-site procedure is in the
+   [operations runbook](operations-runbook.md), section 3.4.
+3. Keep `BACKUP_ENCRYPTION_KEY` and `TWO_FACTOR_ENCRYPTION_KEY` (needed to use restored 2FA secrets) in a
+   secret store separate from the backups. **A lost backup key makes the encrypted backups unusable**: keep
+   at least two copies (for example the password manager and a sealed copy with the director).
+4. The signature detects tampering by anyone without the key; it cannot stop someone deleting backups.
+   Keep off-site copies write-once or versioned.
 5. The restore scripts read database URLs from environment variables (`RESTORE_TARGET_DATABASE_URL`,
    `RESTORE_DRILL_DATABASE_URL`, `DATABASE_URL`), so passwords stay off the command line. `--target` and
    `--source` still exist: avoid them on shared hosts.
@@ -505,13 +525,13 @@ control.
 | 8 | Temporary passwords | **Fixed in Phase 7:** passwords set by an administrator must be changed at the next login (section 2.1) | — |
 | 9 | Audit immutability | **Fixed in Phase 7:** triggers reject `UPDATE`/`DELETE`/`TRUNCATE` on `audit_logs`; a least-privilege application role is available (section 6.4). The table owner can still drop the triggers | Use the application role; ship logs and backups off the server |
 | 10 | Error text | **Fixed in Phase 7:** import/export/template/validation handlers answer with a `request_id`; only file-format errors (missing columns, bad values) are described. `validate_request` no longer catches errors raised by the view itself (they used to come back as `400` with the exception text) | — |
-| 11 | Backups | Not encrypted by the application; manifest not signed. (Files are mode `600` since Phase 6) | Section 10: encrypted off-site copy |
+| 11 | Backups | **Fixed in Phase 8:** with `BACKUP_ENCRYPTION_KEY` the dump and uploads archive are encrypted (AES-256-GCM) and the manifest is signed (HMAC-SHA256); restores check the signature and refuse unsigned sets while a key is configured (section 10). Whoever holds the key (the server) can still read and re-sign backups | Keep the key off the backup storage; versioned off-site copies |
 | 12 | Session lifetime | **Fixed in Phase 7:** a session lasts as long as the refresh token (`JWT_REFRESH_DAYS`) | — |
 | 13 | 2FA key | **Fixed in Phase 7:** `TWO_FACTOR_PREVIOUS_KEYS` and `database_setup.py rotate-2fa-key` (section 6.3) | — |
-| 14 | Public health data | **Fixed in Phase 7:** the anonymous health check returns only status, database and time; details need the metrics token. nginx's own `/health` still always answers 200 | Monitor the backend health check (`/api/v1/health`) |
+| 14 | Public health data | **Fixed in Phase 7:** the anonymous health check returns only status, database and time; details need the metrics token. **Phase 8:** nginx's `/health` is passed to the backend, so it answers `503` when the database is down and `502` when the backend is, instead of always `200` | — |
 | 15 | Container build | **Fixed in Phase 6:** `.dockerignore` keeps `.env` files, uploads, backups, logs, databases and `node_modules` out of the build context | — |
 | 16 | Compose variables | **Fixed in Phase 7:** one `x-app-environment` block gives the backend, worker and beat every variable the code reads; `.env.production.example` lists only variables that are used | `docker compose -f docker-compose.prod.yml config` |
-| 17 | Token revocation timing | A token issued in the same second as a revocation (password change, reset, log out everywhere) is treated as revoked, so signing in again within that second fails once | Sign in again |
+| 17 | Token revocation timing | **Fixed in Phase 8:** tokens carry their issue time in microseconds (`iat_us`) and are compared with the revocation time at that precision, so a token issued right after a revocation (password change, reset, log out everywhere), even in the same second, works. Tokens issued before Phase 8 (no `iat_us`) keep the whole-second rule until they expire | — |
 ---
 
 ## 13. Hardening checklist before go-live
@@ -533,7 +553,7 @@ control.
 | 13 | `METRICS_TOKEN` set and Prometheus config file mode `600` (done by `scripts/deploy-production.sh`) | `/metrics` without token answers 401 |
 | 14 | Least-privilege database role in use (section 6.4): `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL` set; the deploy log shows "Granting data access to the application role" | `\du` in `psql`: `ngo_app` is not a superuser; `docker compose exec backend env` shows `ngo_app` in `DATABASE_URL` |
 | 15 | `./backups`, `./uploads`, `./logs` mode `700`, owned by the container user | `ls -ld` |
-| 16 | Off-site, encrypted, versioned backup copy configured and a restore tested (`RESTORE_DRILL_DATABASE_URL` set for the weekly drill) | [Operations runbook](operations-runbook.md) sections 3.4 and 5 |
+| 16 | `BACKUP_ENCRYPTION_KEY` set, stored in two places off the server, `BACKUP_REQUIRE_ENCRYPTION=true`; off-site, versioned backup copy configured and a restore tested (`RESTORE_DRILL_DATABASE_URL` set for the weekly drill) | [Operations runbook](operations-runbook.md) sections 3.4 and 5 |
 | 17 | `ORG_EMAIL` and mail settings configured for the worker so backup and drill alerts arrive | Trigger `tasks.verify_backups` |
 | 18 | `pip-audit` and `npm audit --omit=dev` run on the release; images pulled fresh | Section 11 |
 | 19 | Logs collected centrally (including the `ngo.security` logger) and retained per policy | Log platform |
@@ -581,9 +601,11 @@ to freeze the state.
 
 ### 14.3 Lost or stolen backup
 
-1. Identify which backups (dates) and whether the copy was encrypted.
+1. Identify which backups (dates) and whether the copy was encrypted (the manifest's `encryption` field;
+   backups made with `BACKUP_ENCRYPTION_KEY` since Phase 8 are).
 2. Unencrypted copy: handle as a data breach (14.2), steps 2 to 6. The backup contains the password
    hashes and the encrypted 2FA secrets; their protection depends on `TWO_FACTOR_ENCRYPTION_KEY` (or
    `SECRET_KEY` when no dedicated key is set) not being stored with it.
-3. Encrypted copy: confirm the encryption key was not exposed; rotate it for future backups.
+3. Encrypted copy: confirm the encryption key was not exposed; rotate it for future backups (operations
+   runbook, "Backup encryption key").
 4. Review who had access to the backup location and tighten it (section 10).

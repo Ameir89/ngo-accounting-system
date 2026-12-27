@@ -355,3 +355,38 @@ def test_drill_measures_rpo_and_rto(pg_databases, tmp_path):
     # A second drill empties the drill database first
     assert restore_drill.run_drill(pg_databases['target'], pg_databases['source'],
                                    folder=str(tmp_path / 'backups'))['ok']
+
+
+@postgres_only
+def test_real_encrypted_backup_restores_and_tampering_is_refused(pg_databases, tmp_path, monkeypatch):
+    """Phase 8: the files on disk are ciphertext, the manifest is signed, and restore decrypts."""
+    from services import backup_crypto
+    old_key, new_key = backup_crypto.generate_key(), backup_crypto.generate_key()
+    monkeypatch.setenv('BACKUP_ENCRYPTION_KEY', old_key)
+    monkeypatch.setattr(restore_service, 'tool_major_version', lambda tool: 99)  # works with any server
+    uploads = tmp_path / 'uploads' / 'attachments' / '1'
+    uploads.mkdir(parents=True)
+    (uploads / 'receipt.pdf').write_bytes(b'%PDF-1.7 secret receipt')
+    folder = tmp_path / 'backups'
+    manifest = create_backup(pg_databases['source'], folder=str(folder), upload_folder=str(tmp_path / 'uploads'))
+    assert manifest['encryption']['key_id'] == backup_crypto.key_id(backup_crypto.current_key())
+    assert manifest['signature']['algorithm'] == 'HMAC-SHA256'
+    dump = (folder / manifest['database']['file']).read_bytes()
+    assert dump.startswith(backup_crypto.MAGIC) and b'PGDMP' not in dump
+    assert b'secret receipt' not in (folder / manifest['uploads']['file']).read_bytes()
+    assert sorted(os.listdir(folder)) == sorted([manifest['database']['file'], manifest['uploads']['file'],
+                                                 manifest['manifest']])  # no plaintext left behind
+
+    # Key rotated: the old key restores through BACKUP_PREVIOUS_KEYS
+    monkeypatch.setenv('BACKUP_ENCRYPTION_KEY', new_key)
+    monkeypatch.setenv('BACKUP_PREVIOUS_KEYS', old_key)
+    report = restore_service.restore_backup(str(folder / manifest['manifest']), pg_databases['target'],
+                                            uploads_target=str(tmp_path / 'restored'))
+    assert report['ok'] and report['encrypted'] and report['signed']
+    assert report['row_counts'] == manifest['row_counts']
+    assert (tmp_path / 'restored' / 'attachments' / '1' / 'receipt.pdf').read_bytes() == b'%PDF-1.7 secret receipt'
+
+    # Without the key nothing is restored
+    monkeypatch.delenv('BACKUP_PREVIOUS_KEYS')
+    with pytest.raises(RestoreError, match='no configured backup key'):
+        restore_service.restore_backup(str(folder / manifest['manifest']), pg_databases['target'])
