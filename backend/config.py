@@ -44,6 +44,9 @@ class Config:
     # SECRET_KEY when it is not set: rotating SECRET_KEY then requires users
     # to set up 2FA again, so set a dedicated key in production.
     TWO_FACTOR_ENCRYPTION_KEY = os.environ.get('TWO_FACTOR_ENCRYPTION_KEY')
+    # Old keys (comma-separated) still accepted for decryption while
+    # "database_setup.py rotate-2fa-key" re-encrypts the secrets.
+    TWO_FACTOR_PREVIOUS_KEYS = os.environ.get('TWO_FACTOR_PREVIOUS_KEYS', '')
     TWO_FACTOR_ISSUER = os.environ.get('TWO_FACTOR_ISSUER', 'NGO Accounting')
     MFA_TOKEN_MAX_AGE = 300  # seconds between the password step and the code step
 
@@ -105,6 +108,10 @@ class Config:
     RATELIMIT_IN_MEMORY_FALLBACK_ENABLED = True  # keep limiting if Redis is unreachable
     RATELIMIT_HEADERS_ENABLED = True
     LOGIN_RATE_LIMIT = os.environ.get('LOGIN_RATE_LIMIT', '10 per minute;50 per hour')
+    # Lockout (services/session_service.py): an account is locked for 15 minutes
+    # after this many failures, from any IP; an IP for 30 minutes after its own limit.
+    LOGIN_MAX_FAILURES_PER_ACCOUNT = int(os.environ.get('LOGIN_MAX_FAILURES_PER_ACCOUNT', '5'))
+    LOGIN_MAX_FAILURES_PER_IP = int(os.environ.get('LOGIN_MAX_FAILURES_PER_IP', '20'))
 
     # Security headers / HTTPS. FORCE_HTTPS redirects HTTP to HTTPS and enables HSTS:
     # turn it on only once the site is served over TLS.

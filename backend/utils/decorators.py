@@ -35,6 +35,14 @@ def check_permission(permission):
                 current_app.logger.error("Invalid permissions JSON for role id=%s", user.role_id)
                 return jsonify({'message': 'Permission configuration error'}), 500
 
+            # A password handed out by an administrator must be replaced first
+            # (POST /auth/change-password only needs a login).
+            if getattr(user, 'must_change_password', False):
+                return jsonify({
+                    'message': 'Change the temporary password to continue.',
+                    'code': 'password_change_required'
+                }), 403
+
             # A role that requires 2FA gets no permissions until the user turns it on
             # (the /auth/2fa endpoints only need a login, so setup stays possible).
             if user.role and user.role.require_two_factor and not user.two_factor_enabled:

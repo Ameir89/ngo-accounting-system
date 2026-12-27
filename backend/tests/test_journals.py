@@ -139,7 +139,19 @@ def test_reverse_posted_entry(client, login, create_entry):
     original = create_entry(headers=headers, post=True)
     response = client.post(f"{URL}/{original['id']}/reverse", headers=headers, json={'reason': 'duplicate'})
     assert response.status_code == 201, response.get_json()
-    reversal = response.get_json()
+    pending = response.get_json()
+    # Phase 7: a second person posts the reversal (segregation of duties is on)
+    assert pending['pending_review'] is True and pending['status'] == 'submitted'
+    assert pending['is_posted'] is False
+    tb = client.get('/api/v1/reports/trial-balance', headers=headers).get_json()
+    assert tb['summary']['total_debit'] > 0  # nothing reversed yet
+    own = client.post(f"{URL}/{pending['id']}/post", headers=headers)
+    assert own.status_code == 403  # the requester cannot post their own reversal
+    manager = login('manager')
+    assert client.post(f"{URL}/{pending['id']}/approve", headers=manager).status_code == 200
+    posted = client.post(f"{URL}/{pending['id']}/post", headers=manager)
+    assert posted.status_code == 200, posted.get_json()
+    reversal = posted.get_json()['entry']
     assert reversal['is_posted'] is True and reversal['is_reversal'] is True
     assert reversal['reference_number'] == f"REV:{original['entry_number']}"
     original_lines = {l['account_id']: l for l in original['lines']}

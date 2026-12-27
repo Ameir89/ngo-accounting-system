@@ -45,12 +45,23 @@ no password expiry, history or breached-password check.
 Password changes and resets close every session of the user and revoke all their tokens. A self-service
 change requires the current password.
 
+**Temporary passwords (Phase 7).** A password chosen by somebody else must be replaced by its owner:
+`users.must_change_password` is set by an administrator reset (`POST /users/<id>/reset-password`), by a
+password an administrator sets for another user (`POST /users/<id>/change-password`), by a new account
+(`POST /users`, unless the request sends `must_change_password: false`, for example for a service account)
+and by the generated first `admin` password. Until the user changes it with `POST /auth/change-password`,
+login and `GET /auth/me` return `password_change_required: true` and every permission-protected endpoint
+answers `403 {code: "password_change_required"}`; the frontend shows a mandatory change screen. The change
+ends every session, so the user then signs in with the new password. `users.password_changed_at` records
+the last change.
+
 ### 2.2 Login throttling and lockout
 
 | Control | Where | Value |
 |---|---|---|
 | Per-route rate limit on `/auth/login` and `/auth/login/2fa` | Flask-Limiter, `LOGIN_RATE_LIMIT` | `10 per minute;50 per hour` per client IP |
-| IP lockout | `services/session_service.py` | 5 failed logins (password or 2FA code) from one IP within 15 minutes lock that IP for 30 minutes (`429`) |
+| Account lockout (Phase 7) | `services/session_service.py` | `LOGIN_MAX_FAILURES_PER_ACCOUNT` (default 5) failed logins (password or 2FA code) for one username within 15 minutes, **from any IP**, lock that account for 15 minutes (`429`, `code: account_locked`). Unknown usernames are counted the same way, so the answer does not reveal which accounts exist. The password is not checked while the account is locked. An administrator can unlock it: `POST /api/v1/users/<id>/unlock` (`ACCOUNT_UNLOCKED` in the audit log) |
+| IP lockout | `services/session_service.py` | `LOGIN_MAX_FAILURES_PER_IP` (default 20) failed logins from one IP within 15 minutes lock that IP for 30 minutes (`429`, `code: ip_locked`). Higher than the account limit so that a few typos behind a shared office address do not lock everybody out. A successful login clears only that account's failures |
 | `/auth/forgot-password` | Flask-Limiter + database counter | 5 per hour (limiter) and 3 reset requests per IP per hour |
 | `/auth/reset-password`, `/auth/change-password`, `/auth/2fa/*` changes | Flask-Limiter | 10 per hour |
 | nginx | `docker/nginx.conf` | `/api/` 10 r/s (burst 20); `/api/v1/auth/login` 1 r/s (burst 5) per IP |
@@ -67,7 +78,7 @@ endpoint always answers with the same message (no e-mail enumeration).
 
 - Login creates a database session (`user_sessions`, id from `secrets.token_urlsafe(32)`); a user keeps at
   most 3 open sessions (the oldest is closed). Access tokens last `JWT_ACCESS_MINUTES` (default 30) and
-  refresh tokens `JWT_REFRESH_DAYS` (default 7).
+  refresh tokens `JWT_REFRESH_DAYS` (default 7); the session lasts as long as the refresh token.
 - On every request `services/token_service.is_token_revoked()` rejects a token when its `jti` is in
   `token_blocklist`, when its session has been revoked, or when it was issued before the user's
   `user_token_revocations.revoked_before`.
@@ -110,8 +121,13 @@ stored and stolen by the client.
 
 `POST /api/v1/auth/forgot-password` stores only the SHA-256 of a random token (`secrets.token_urlsafe(32)`),
 invalidates earlier unused tokens of the user, and e-mails a link valid for 60 minutes. The token is
-single-use. E-mail needs `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME` and `MAIL_PASSWORD`; see section 12
-for limitations of the link and of the compose file.
+single-use. E-mail needs `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USERNAME` and `MAIL_PASSWORD`; the link is
+`FRONTEND_URL/reset-password?token=...`.
+
+The frontend (Phase 7) has the "Forgot your password?" link on the login page (`/forgot-password`) and the
+page the e-mail opens (`/reset-password`). That page removes the token from the address bar as soon as it
+loads, so it does not stay in the browser history; `Referrer-Policy: strict-origin-when-cross-origin`
+keeps it out of `Referer` headers.
 
 ---
 
@@ -195,6 +211,10 @@ scope.
   `enforce_segregation_of_duties` is on (default). Entries whose base total reaches
   `journal_approval_threshold` (default `0`: all entries) must be approved before posting.
 - Posted entries cannot be edited, deleted or un-posted (`/unpost` answers `410`); they are reversed.
+  **Reversals need a second person (Phase 7):** with `enforce_segregation_of_duties` on,
+  `POST /journal-entries/<id>/reverse` creates the reversal *submitted* (`pending_review: true`); another
+  user approves it (above `journal_approval_threshold`) and posts it, like any manual entry. A rejected
+  reversal can be resubmitted or deleted, not edited. With the setting off the reversal is posted at once.
 - Supplier invoices, vouchers, advances, purchase orders, requisitions and budgets apply the same
   "not the preparer" rule in their approval paths (`check_reviewer_id`, `ap_service`,
   `procurement_service`, `api/budgets.py`).
@@ -205,7 +225,23 @@ scope.
   `attachment_required_threshold`).
 
 **Auditor check:** confirm that `enforce_segregation_of_duties` is on and review who holds both
-`journal_create` and `journal_post`, and who holds `user_admin` (section 12).
+`journal_create` and `journal_post`, and who holds `user_admin` (section 4.5).
+
+### 4.5 User and role administration (Phase 7)
+
+Whoever manages users and roles can only hand out, or act on accounts that hold, permissions they hold
+themselves (`utils/permissions.py`, `api/users.py`). A full administrator (`'*'`) is not limited. For
+anybody else, `403 {code: "privilege_escalation", missing_permissions}` answers an attempt to:
+
+- create or edit a role with a permission they lack (or `'*'`), or edit a role stronger than them;
+- create a user with, or move a user to, such a role;
+- edit, deactivate, reset the password or 2FA of, or unlock an account stronger than them;
+- change the data scope of such an account (`PUT /governance/users/<id>/scope`), which also needs an
+  organization-wide scope, so a unit-scoped user cannot widen their own.
+
+Role permission lists accept only real permission names (`ALL_PERMISSIONS`) or `'*'`: anything else is
+refused with `400 unknown_permissions`. `user_admin` therefore no longer equals full administration, but it
+still lets its holder manage every account up to their own level: grant it to few people and require 2FA.
 
 ---
 
@@ -226,10 +262,13 @@ old and new values (JSON), timestamp (UTC), IP address and user agent.
 - Events without a known user (for example a failed login with an unknown username, or an invalid
   reset token) cannot be stored (`audit_logs.user_id` is NOT NULL); they go to the `ngo.security` logger
   instead. Collect the application logs to keep them.
-- **Append-only by design of the application:** no API endpoint updates or deletes `audit_logs`, and no
-  scheduled job deletes from it (`celery_app.py`, `tasks.py`; the hourly cleanup only touches sessions,
-  lockouts, reset tokens and the token blocklist). This is not enforced by the database: anyone with
-  write access to the database can change it. See the hardening checklist.
+- **Append-only, enforced by the database (Phase 7):** no API endpoint or job updates or deletes
+  `audit_logs`, and migration 0009 adds triggers that reject `UPDATE`, `DELETE` and `TRUNCATE` on the table
+  for everybody, the superuser included (`audit_logs is append-only`). A superuser or the table owner can
+  still drop the triggers (a DDL statement, visible in the PostgreSQL log), so in production the
+  application should also connect as the least-privilege role of section 6.4, which has only `SELECT` and
+  `INSERT` on `audit_logs` and cannot run DDL. `db.create_all()` (tests, first setup) installs the same
+  triggers (`utils/audit_guard.py`).
 - Read access: `audit_read` (Administrator, Auditor) via `GET /api/v1/audit/logs`, `/logs/<id>`,
   `/analytics`, `/user-activity/<user_id>`, `/security-alerts`, `/export`.
 - Backups include `audit_logs`; the restore check compares its row count with the manifest.
@@ -260,6 +299,12 @@ substitution) and replace every `CHANGE_ME`. Never commit `.env` or `.env.produc
 | `SENTRY_DSN` | Optional | Error reporting (section 9) |
 | `ADMIN_PASSWORD` | Optional | Initial `admin` password for `database_setup.py create` |
 | `RESTORE_DRILL_DATABASE_URL` | Optional | Weekly restore drill target (contains a password) |
+| `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL` | Recommended (Phase 7) | Least-privilege application role (section 6.4) |
+| `TWO_FACTOR_PREVIOUS_KEYS` | Only while rotating | Old 2FA keys still accepted for reading (section 6.3) |
+| `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_IP` | Optional | Lockout limits (defaults 5 and 20, section 2.2) |
+
+`docker-compose.prod.yml` passes these to the backend, the worker and beat through one shared block
+(`x-app-environment`). A variable that is not in that block does not reach the containers.
 
 ### 6.2 Production validation (`backend/config.py`)
 
@@ -283,12 +328,32 @@ Rotate after staff changes, after any suspected leak, and on a schedule set by y
 |---|---|---|
 | `JWT_SECRET_KEY` | New value in `.env`, recreate `backend`, `celery`, `celery-beat` | Every access and refresh token: all users sign in again |
 | `SECRET_KEY` | Same | Pending 2FA login challenges (users repeat the password step). If `TWO_FACTOR_ENCRYPTION_KEY` is **not** set, every 2FA secret becomes unreadable: set a dedicated key first |
-| `TWO_FACTOR_ENCRYPTION_KEY` | No re-encryption tool exists | Every enrolled 2FA secret: users must use recovery codes or be reset (`POST /users/<id>/two-factor/reset`) and enroll again. Rotate only when the key is compromised |
+| `TWO_FACTOR_ENCRYPTION_KEY` | (Phase 7) Put the current key in `TWO_FACTOR_PREVIOUS_KEYS` and a new Fernet key in `TWO_FACTOR_ENCRYPTION_KEY`, recreate `backend`, `celery`, `celery-beat`, then run `docker compose -f docker-compose.prod.yml exec backend python database_setup.py rotate-2fa-key`. It re-encrypts every secret with the new key and reports secrets no key could read. Then remove the old key from `TWO_FACTOR_PREVIOUS_KEYS` and recreate the services again | Nothing, if done in this order. Secrets that no configured key can read need a 2FA reset (`POST /users/<id>/two-factor/reset`) |
 | `DB_PASSWORD` | `POSTGRES_PASSWORD` only applies when the volume is first initialised. First run `ALTER USER ngo_user WITH PASSWORD '...'` in PostgreSQL, then update `.env` (and `RESTORE_DRILL_DATABASE_URL`), then recreate the services | Open database connections (services restart); no user impact |
 | `REDIS_PASSWORD` | Update `.env`, recreate `redis`, `backend`, `celery`, `celery-beat` together | Rate-limit counters may reset; queued tasks stay in the Redis volume |
 | `METRICS_TOKEN` | Update `.env`, regenerate `monitoring/prometheus.yml` (written by `scripts/deploy-production.sh`), restart `backend` and `monitoring` | Prometheus scraping until both sides match |
 | `MAIL_PASSWORD`, `SENTRY_DSN` | Update and restart | Nothing for users |
 | User passwords | Users change them; admins use `POST /users/<id>/reset-password` | That user's sessions |
+
+
+### 6.4 Least-privilege database role (Phase 7)
+
+The PostgreSQL image makes `ngo_user` a superuser, which ignores every grant. Run the application as a
+separate role instead:
+
+1. Create the role once (as `ngo_user`):
+   `docker compose -f docker-compose.prod.yml exec -T postgres psql -U ngo_user -d ngo_accounting -v app_password="$APP_DB_PASSWORD" -f - < backend/scripts/db/least_privilege.sql`
+2. In `.env` set `APP_DB_USER=ngo_app`, `APP_DB_PASSWORD` and
+   `APP_DATABASE_URL=postgresql://ngo_app:<password>@postgres:5432/ngo_accounting`.
+3. Deploy. `scripts/deploy-production.sh` runs `python database_setup.py grant-app-role ngo_app` after every
+   migration: data access on every table (`SELECT`, `INSERT`, `UPDATE`, `DELETE`), sequences, no `CREATE`
+   on the schema, only `SELECT`/`INSERT` on `audit_logs`, read-only `alembic_version`, and default
+   privileges for tables that later migrations add. The command refuses a superuser or the owner itself.
+
+The backend, worker and beat then connect with `APP_DATABASE_URL`; migrations, backups and restores keep
+using the owner (`DATABASE_OWNER_URL`, built from `DB_PASSWORD`). Checked on PostgreSQL 16: the role
+reads and writes data, `UPDATE`/`DELETE`/`TRUNCATE` on `audit_logs`, `CREATE TABLE` and `DROP TRIGGER`
+are refused.
 
 ---
 
@@ -326,6 +391,9 @@ Rotate after staff changes, after any suspected leak, and on a schedule set by y
 - Downloads are sent with `Content-Disposition: attachment` (never rendered inline) and `nosniff`.
 - Permissions: `attachment_read`, `attachment_upload`, `attachment_delete`. Attachments of posted entries
   and of approved invoices, vouchers and advances cannot be deleted. Uploads and deletions are audited.
+- Data scope (Phase 7): a unit-scoped user reaches only the attachments of documents they can see (a
+  journal entry visible to them, or a document they prepared or that is tied to one of their projects).
+  Others answer `404`, without revealing the document.
 - There is no content inspection or malware scanning; the stored MIME type is the one the browser sent.
   Scan the uploads folder on the host if your policy requires it.
 - Put `./uploads` on a persistent volume and include it in backups (the backup job archives it).
@@ -337,7 +405,7 @@ Rotate after staff changes, after any suspected leak, and on a schedule set by y
 | Endpoint | Protection | Content |
 |---|---|---|
 | `/metrics` | `Authorization: Bearer <METRICS_TOKEN>`, compared in constant time; `404` when no token is set | Prometheus metrics by route template (no ids, no user data). Not proxied by nginx: Prometheus scrapes `backend:5000` inside the network |
-| `/health`, `/api/v1/health` | None | Database status, CPU and memory usage, version |
+| `/health`, `/api/v1/health` | None for the short answer (Phase 7) | `status`, `database`, `timestamp`; `503` when the database does not answer. Version, CPU and memory only with `Authorization: Bearer <METRICS_TOKEN>` |
 | `/api/docs` | None | List of API prefixes |
 
 - Request logs (`LOG_FORMAT=json` in production compose) contain method, route template, status,
@@ -427,23 +495,23 @@ control.
 
 | # | Area | Finding | Compensating control until fixed |
 |---|---|---|---|
-| 1 | nginx headers | **Fixed in Phase 6:** the security headers are repeated in the `location /` and static-file blocks of `docker/nginx.conf`. Still open: no Content-Security-Policy for the SPA (the CRA build inlines its runtime chunk, so a CSP needs `INLINE_RUNTIME_CHUNK=false` or a hash) | — |
+| 1 | nginx headers | **Fixed in Phase 6 and 7:** the security headers are repeated in every nginx block, and nginx sends a Content-Security-Policy: scripts only from the site (`script-src 'self'`; the build uses `INLINE_RUNTIME_CHUNK=false` and `index.html` has no inline script, which CI checks), API calls only to the site, Google Fonts for fonts. Inline styles stay allowed (`style-src 'unsafe-inline'`, used by React components). The old service worker, which answered requests from a cache and would have been blocked by the policy, is retired: `sw.js` only unregisters itself and clears its cache, and `boot.js`/`sw.js` are served with `Cache-Control: no-cache` | — |
 | 2 | Prometheus | **Fixed in Phase 6:** port 9090 is bound to `127.0.0.1` | — |
-| 3 | `user_admin` | Role permission lists are not validated (`'*'` is accepted) and `user_admin` can assign any role, including Administrator (`api/users.py` create/update role and user). `user_admin` is therefore equivalent to full administrator; `user_create` can also create a user with any role | Grant `user_admin` / `user_create` only to administrators; require 2FA; review `roles` changes in the audit log |
-| 4 | Data scope | Attachments (`/api/v1/attachments`) do not apply the unit data scope. (**Fixed in Phase 6:** the trial balance and financial statement exports and `/parallel-run/compare` now require an organization-wide scope, like `/reports/*`) | Do not give `attachment_read` to unit-scoped users who must not see other units' attachments |
-| 5 | Reversals | `POST /journal-entries/<id>/reverse` posts the reversal immediately (system entry) without a second person, by anyone with `journal_post` | Review `REVERSED` audit events regularly |
-| 6 | Lockout | Lockout is per IP only, not per account: distributed guessing is not stopped, and 5 failures from a shared office IP lock everyone behind it for 30 minutes | Rate limits in nginx; 2FA for privileged roles |
-| 7 | Password reset e-mail | **Fixed in Phase 6:** `FRONTEND_URL` is defined in `config.py` and passed to the backend with the `MAIL_*` variables in `docker-compose.prod.yml`. Set it in `.env` | — |
-| 8 | Temporary passwords | The admin reset returns a temporary password and says the user "must change this password on next login", but no forced change exists | Tell the user to change it at once; consider 2FA |
-| 9 | Audit immutability | Append-only is an application rule only; the application connects as `ngo_user`, which the PostgreSQL image creates as a superuser | Use a least-privilege application role; ship logs and backups off the server |
-| 10 | Error text | `api/data_exchange.py` import/export/template/validation handlers return `str(e)` to the client | Restrict `data_import` and export permissions |
-| 11 | Backups | Not encrypted by the application; manifest not signed. (Files are mode `600` since Phase 6) | Section 10 |
-| 12 | Session lifetime | Database sessions last 30 days (`SESSION_LIFETIME`) although refresh tokens last 7; the comment says they are the same | None needed for security (tokens expire first) |
-| 13 | 2FA key | No key rotation support for `TWO_FACTOR_ENCRYPTION_KEY` | Protect the key; plan re-enrolment |
-| 14 | Public health data | `/health` and `/api/v1/health` disclose CPU, memory and version without authentication; nginx's own `/health` always answers 200 | Acceptable for most deployments; monitor the backend health check instead of nginx's |
+| 3 | `user_admin` | **Fixed in Phase 7** (section 4.5): no one can grant or act on permissions they do not hold; unknown permission names are refused. `user_admin` still manages every account up to its holder's level | Grant `user_admin` to few people; require 2FA |
+| 4 | Data scope | **Fixed in Phase 6 and 7:** attachments follow the document's data scope (list, upload, download, delete answer `404` outside it); the trial balance and statement exports and `/parallel-run/compare` require an organization-wide scope | — |
+| 5 | Reversals | **Fixed in Phase 7:** with segregation of duties on, a reversal is submitted and another user posts it (section 4.4) | — |
+| 6 | Lockout | **Fixed in Phase 7:** per account (5 failures, any IP, 15 minutes) and per IP (20 failures, 30 minutes); administrators can unlock. A known username can still be locked on purpose by someone guessing it (denial of service for 15 minutes) | 2FA for privileged roles; nginx rate limits; unlock from User Management |
+| 7 | Password reset e-mail | **Fixed in Phase 6 and 7:** `FRONTEND_URL` reaches the backend, and the frontend has the forgot-password and reset-password pages | — |
+| 8 | Temporary passwords | **Fixed in Phase 7:** passwords set by an administrator must be changed at the next login (section 2.1) | — |
+| 9 | Audit immutability | **Fixed in Phase 7:** triggers reject `UPDATE`/`DELETE`/`TRUNCATE` on `audit_logs`; a least-privilege application role is available (section 6.4). The table owner can still drop the triggers | Use the application role; ship logs and backups off the server |
+| 10 | Error text | **Fixed in Phase 7:** import/export/template/validation handlers answer with a `request_id`; only file-format errors (missing columns, bad values) are described. `validate_request` no longer catches errors raised by the view itself (they used to come back as `400` with the exception text) | — |
+| 11 | Backups | Not encrypted by the application; manifest not signed. (Files are mode `600` since Phase 6) | Section 10: encrypted off-site copy |
+| 12 | Session lifetime | **Fixed in Phase 7:** a session lasts as long as the refresh token (`JWT_REFRESH_DAYS`) | — |
+| 13 | 2FA key | **Fixed in Phase 7:** `TWO_FACTOR_PREVIOUS_KEYS` and `database_setup.py rotate-2fa-key` (section 6.3) | — |
+| 14 | Public health data | **Fixed in Phase 7:** the anonymous health check returns only status, database and time; details need the metrics token. nginx's own `/health` still always answers 200 | Monitor the backend health check (`/api/v1/health`) |
 | 15 | Container build | **Fixed in Phase 6:** `.dockerignore` keeps `.env` files, uploads, backups, logs, databases and `node_modules` out of the build context | — |
-| 16 | Compose variables | `docker-compose.prod.yml` has no `env_file`: variables in `.env` that are not listed per service (for example `JWT_ACCESS_MINUTES`, `AUTH_TOKENS_IN_BODY`, `LOGIN_RATE_LIMIT`, `MAIL_*` for the backend, `UPLOAD_FOLDER`, `MAX_ATTACHMENT_BYTES`) do not reach the containers; several template variables (`SSL_REDIRECT`, `API_RATE_LIMIT`, `CACHE_TIMEOUT`, `LOG_LEVEL`, `LOG_FILE`, `ORG_NAME`, `MAX_CONTENT_LENGTH`, `MAIL_USE_TLS`) are not read by the code at all | Check the effective configuration with `docker compose config` |
-
+| 16 | Compose variables | **Fixed in Phase 7:** one `x-app-environment` block gives the backend, worker and beat every variable the code reads; `.env.production.example` lists only variables that are used | `docker compose -f docker-compose.prod.yml config` |
+| 17 | Token revocation timing | A token issued in the same second as a revocation (password change, reset, log out everywhere) is treated as revoked, so signing in again within that second fails once | Sign in again |
 ---
 
 ## 13. Hardening checklist before go-live
@@ -458,12 +526,12 @@ control.
 | 6 | `user_admin`, `user_create` and `system_admin` held only by administrators | Role review |
 | 7 | `enforce_segregation_of_duties` on; `journal_approval_threshold` set by policy | Organization settings |
 | 8 | Valid TLS certificate in `./nginx/ssl/`, `server_name` set, `FORCE_HTTPS=true`, `JWT_COOKIE_SECURE=true`, `TRUSTED_PROXY_COUNT=1` | `curl -I http://<host>` redirects; `curl -I https://<host>/api/v1/health` shows HSTS |
-| 9 | Security headers added to nginx's `location /` and static blocks (gap 1) | `curl -I https://<host>/` |
+| 9 | Security headers, including Content-Security-Policy, on every response (gap 1) | `curl -I https://<host>/`; the browser console shows no CSP violation |
 | 10 | Only 80 and 443 reachable from outside. Prometheus is bound to `127.0.0.1:9090`; PostgreSQL and Redis stay unpublished (never use the development `docker-compose.yml`, which publishes 5432, 6379 and 5000, in production) | `docker compose ps`; external port scan |
 | 11 | Host firewall (for example `ufw` or the cloud security group): allow 443 (and 80 for the redirect) from users, SSH only from administration addresses, deny everything else | Firewall rules |
 | 12 | `CORS_ORIGINS` empty (same-origin) or an explicit list; `AUTH_TOKENS_IN_BODY=false` | `.env` |
 | 13 | `METRICS_TOKEN` set and Prometheus config file mode `600` (done by `scripts/deploy-production.sh`) | `/metrics` without token answers 401 |
-| 14 | Least-privilege database user: the application connects as a role that owns no superuser rights; migrations run with an owner role; consider revoking `UPDATE`/`DELETE` on `audit_logs` from the runtime role | `\du` in `psql` |
+| 14 | Least-privilege database role in use (section 6.4): `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL` set; the deploy log shows "Granting data access to the application role" | `\du` in `psql`: `ngo_app` is not a superuser; `docker compose exec backend env` shows `ngo_app` in `DATABASE_URL` |
 | 15 | `./backups`, `./uploads`, `./logs` mode `700`, owned by the container user | `ls -ld` |
 | 16 | Off-site, encrypted, versioned backup copy configured and a restore tested (`RESTORE_DRILL_DATABASE_URL` set for the weekly drill) | [Operations runbook](operations-runbook.md) sections 3.4 and 5 |
 | 17 | `ORG_EMAIL` and mail settings configured for the worker so backup and drill alerts arrive | Trigger `tasks.verify_backups` |

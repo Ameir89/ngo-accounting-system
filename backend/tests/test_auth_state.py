@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 
 import api.auth as auth_module
-from models import db, UserSession, PasswordResetToken, IpLockout
+from models import db, UserSession, PasswordResetToken, IpLockout, LoginAttempt
 from tests.conftest import PASSWORD, make_app, seed_reference_data
 
 LOGIN = '/api/v1/auth/login'
@@ -68,17 +68,52 @@ def test_lockout_is_shared_between_workers(workers):
     assert response.get_json()['locked_until']
 
 
-def test_lockout_is_per_ip_and_expires(workers):
+def test_account_lockout_applies_from_every_ip_and_expires(workers):
+    """Phase 7: guessing one account's password from many addresses is stopped."""
+    first, _ = workers
+    client = first.test_client()
+    for n in range(5):
+        _login(client, password='wrong', ip=f'10.9.9.{n}')
+    locked = _login(client, ip='10.1.1.1')  # correct password, fresh address
+    assert locked.status_code == 429 and locked.get_json()['code'] == 'account_locked'
+    assert _login(client, username='manager', ip='10.9.9.1').status_code == 200  # other accounts unaffected
+    with first.app_context():
+        LoginAttempt.query.filter_by(username='admin').update(
+            {'attempted_at': datetime.utcnow() - timedelta(minutes=16)})
+        db.session.commit()
+    assert _login(client, ip='10.1.1.1').status_code == 200
+
+
+def test_unknown_usernames_lock_like_real_ones(workers):
+    """The answer does not reveal which usernames exist."""
     first, _ = workers
     client = first.test_client()
     for _ in range(5):
-        _login(client, password='wrong', ip='10.9.9.9')
-    assert _login(client, ip='10.9.9.9').status_code == 429
-    assert _login(client, ip='10.1.1.1').status_code == 200
+        _login(client, username='nobody', password='wrong', ip='10.7.7.7')
+    response = _login(client, username='nobody', password='wrong', ip='10.7.7.8')
+    assert response.status_code == 429 and response.get_json()['code'] == 'account_locked'
+
+
+def test_ip_lockout_needs_more_failures_and_expires(workers):
+    """A few typos behind a shared office address do not lock everyone out;
+    an address trying many usernames is locked."""
+    first, _ = workers
+    # The default limit is 20; a smaller one keeps the test under the login
+    # rate limit (10 requests a minute per address)
+    first.config['LOGIN_MAX_FAILURES_PER_IP'] = 6
+    client = first.test_client()
+    for n in range(4):
+        _login(client, username=f'typo{n}', password='wrong', ip='10.9.9.9')
+    assert _login(client, ip='10.9.9.9').status_code == 200
+    for n in range(2):
+        _login(client, username=f'guess{n}', password='wrong', ip='10.9.9.9')
+    blocked = _login(client, username='manager', ip='10.9.9.9')
+    assert blocked.status_code == 429 and blocked.get_json()['code'] == 'ip_locked'
+    assert _login(client, username='manager', ip='10.1.1.1').status_code == 200
     with first.app_context():
         db.session.get(IpLockout, '10.9.9.9').locked_until = datetime.utcnow() - timedelta(seconds=1)
         db.session.commit()
-    assert _login(client, ip='10.9.9.9').status_code == 200
+    assert _login(client, username='manager', ip='10.9.9.9').status_code == 200
 
 
 # ---------------------------------------------------------------- sessions

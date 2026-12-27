@@ -60,8 +60,12 @@ def test_journal_lifecycle_from_draft_to_reversal(client, login):
     assert travel['debit_amount'] == 320
 
     # A mistake in a posted entry is corrected by reversal, not by editing
-    _ok(client.post(f"{API}/journal-entries/{entry['id']}/reverse", headers=manager,
-                    json={'reason': 'charged to the wrong period', 'reversal_date': IN_PERIOD}), 201)
+    # (Phase 7) the reversal is submitted; another person approves and posts it
+    reversal = _ok(client.post(f"{API}/journal-entries/{entry['id']}/reverse", headers=manager,
+                               json={'reason': 'charged to the wrong period', 'reversal_date': IN_PERIOD}), 201)
+    assert reversal['pending_review'] is True
+    _ok(client.post(f"{API}/journal-entries/{reversal['id']}/approve", headers=admin))
+    _ok(client.post(f"{API}/journal-entries/{reversal['id']}/post", headers=admin))
     trial_balance = _ok(client.get(f'{API}/reports/trial-balance?as_of_date=2026-12-31', headers=auditor))
     assert all(a['account_code'] != '5420' for a in trial_balance['all_accounts'])
 

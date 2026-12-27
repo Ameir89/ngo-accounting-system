@@ -3,7 +3,7 @@
 from flask import Blueprint, g, jsonify, request, send_file
 
 from models import db, Attachment, User
-from services import attachment_service
+from services import attachment_service, scope_service
 from services.audit_service import log_audit_trail
 from services.posting_service import PostingError
 from utils.decorators import check_permission
@@ -23,6 +23,29 @@ def _serialize(attachment):
     }
 
 
+def _visible_entity(entity_type, entity_id):
+    """The document, or a PostingError (404 when it is outside the data scope:
+    the document is not revealed)."""
+    record = attachment_service.entity(entity_type, entity_id)
+    if not scope_service.document_visible(entity_type, record):
+        raise PostingError(f'{entity_type} {entity_id} not found', 404)
+    return record
+
+
+def _visible_attachment(attachment_id):
+    """The attachment, or None when it does not exist or its document is
+    outside the user's data scope."""
+    attachment = db.session.get(Attachment, attachment_id)
+    if attachment is None:
+        return None
+    if scope_service.is_limited():
+        try:
+            _visible_entity(attachment.entity_type, attachment.entity_id)
+        except PostingError:
+            return None
+    return attachment
+
+
 def _failed(error):
     db.session.rollback()
     return jsonify({'message': error.message}), error.status
@@ -36,7 +59,7 @@ def list_attachments():
     if not entity_type or entity_id is None:
         return jsonify({'message': 'entity_type and entity_id are required'}), 400
     try:
-        attachment_service.entity(entity_type, entity_id)
+        _visible_entity(entity_type, entity_id)
     except PostingError as error:
         return _failed(error)
     rows = Attachment.query.filter_by(entity_type=entity_type, entity_id=entity_id).order_by(Attachment.id).all()
@@ -56,6 +79,7 @@ def upload_attachment():
     except ValueError:
         return jsonify({'message': 'entity_id must be a numeric id'}), 400
     try:
+        _visible_entity(request.form.get('entity_type', ''), entity_id)
         attachment = attachment_service.save(upload, request.form.get('entity_type', ''), entity_id,
                                              g.current_user, description=request.form.get('description'))
     except PostingError as error:
@@ -70,7 +94,9 @@ def upload_attachment():
 @attachments_bp.route('/<int:attachment_id>/download', methods=['GET'])
 @check_permission('attachment_read')
 def download_attachment(attachment_id):
-    attachment = Attachment.query.get_or_404(attachment_id)
+    attachment = _visible_attachment(attachment_id)
+    if attachment is None:
+        return jsonify({'message': 'Attachment not found'}), 404
     try:
         return send_file(attachment_service.path_of(attachment), mimetype=attachment.content_type,
                          as_attachment=True, download_name=attachment.filename)
@@ -81,7 +107,9 @@ def download_attachment(attachment_id):
 @attachments_bp.route('/<int:attachment_id>', methods=['DELETE'])
 @check_permission('attachment_delete')
 def delete_attachment(attachment_id):
-    attachment = Attachment.query.get_or_404(attachment_id)
+    attachment = _visible_attachment(attachment_id)
+    if attachment is None:
+        return jsonify({'message': 'Attachment not found'}), 404
     try:
         record = attachment_service.entity(attachment.entity_type, attachment.entity_id)
     except PostingError:

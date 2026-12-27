@@ -21,7 +21,9 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout/Layout";
 import LoadingSpinner from "./components/UI/LoadingSpinner";
 import TwoFactorSetupRequired from "./components/Security/TwoFactorSetupRequired";
+import PasswordChangeRequired from "./components/Security/PasswordChangeRequired";
 import LoginPage from "./pages/Login";
+import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordReset";
 
 // Hooks
 import { useAuth } from "./hooks/useAuth";
@@ -69,9 +71,10 @@ const RequirePermission = ({ permission, anyOf, children }) => {
 };
 
 // Protected Route: waits for the session check (GET /auth/me), then shows the
-// app, the mandatory 2FA setup, or sends the visitor to the login page.
+// app, the mandatory password change or 2FA setup, or sends the visitor to
+// the login page.
 const ProtectedRoute = ({ children }) => {
-  const { user, loading, twoFactorSetupRequired } = useAuth();
+  const { user, loading, twoFactorSetupRequired, passwordChangeRequired } = useAuth();
 
   if (loading) {
     return (
@@ -82,6 +85,7 @@ const ProtectedRoute = ({ children }) => {
   }
 
   if (!user) return <Navigate to="/login" replace />;
+  if (passwordChangeRequired) return <PasswordChangeRequired />;
   if (twoFactorSetupRequired) return <TwoFactorSetupRequired />;
   return children;
 };
@@ -152,6 +156,8 @@ const App = () => {
                 >
                   <Routes>
                     <Route path="/login" element={<LoginPage />} />
+                    <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                    <Route path="/reset-password" element={<ResetPasswordPage />} />
                     <Route
                       path="/*"
                       element={

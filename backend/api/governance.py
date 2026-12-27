@@ -17,6 +17,7 @@ from models import db, ApprovalRule, Delegation, OrgUnit, Project, Role, User
 from services import approval_service, scope_service
 from services.audit_service import log_audit_trail
 from utils.decorators import check_permission
+from utils.permissions import missing_for, user_permission_set
 from utils.query_params import parse_bool
 
 governance_bp = Blueprint('governance', __name__)
@@ -165,10 +166,19 @@ def update_unit(unit_id):
 
 @governance_bp.route('/users/<int:user_id>/scope', methods=['PUT'])
 @check_permission('org_unit_manage')
+@scope_service.organization_wide
 def set_user_scope(user_id):
+    """Only organization-wide users set scopes (a unit-scoped user could
+    otherwise widen their own), and only for accounts holding no more
+    permissions than they do."""
     user = db.session.get(User, user_id)
     if user is None:
         return jsonify({'message': 'User not found'}), 404
+    if user.id != g.current_user.id:
+        missing = missing_for(user_permission_set(g.current_user), user_permission_set(user))
+        if missing:
+            return jsonify({'message': 'You cannot change the scope of an account with permissions you do not hold',
+                            'code': 'privilege_escalation'}), 403
     data = request.get_json(silent=True) or {}
     old = {'org_unit_id': user.org_unit_id, 'data_scope': user.data_scope}
     try:

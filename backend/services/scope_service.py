@@ -152,3 +152,31 @@ def organization_wide(view):
             return refused
         return view(*args, **kwargs)
     return wrapper
+
+
+def document_visible(entity_type, record, user=None):
+    """Whether a unit-scoped user may see a document and its attachments.
+
+    A document is visible when the user prepared it or when it is tied to a
+    visible project (its own project, or a project on one of its lines).
+    Documents with no project (for example bank statements) are
+    organization-wide, so outside a unit scope.
+    """
+    user = user or current_user()
+    ids = visible_project_ids(user)
+    if ids is None:
+        return True
+    if record is None:
+        return False
+    if entity_type == 'journal_entry':
+        return entry_visible(record, user)
+    owner = getattr(record, 'created_by', None) or getattr(record, 'imported_by', None)
+    if owner is not None and owner == user.id:
+        return True
+    projects = set()
+    if getattr(record, 'project_id', None) is not None:
+        projects.add(record.project_id)
+    for line in getattr(record, 'lines', None) or []:
+        if getattr(line, 'project_id', None) is not None:
+            projects.add(line.project_id)
+    return bool(projects & ids)

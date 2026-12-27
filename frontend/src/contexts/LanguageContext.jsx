@@ -446,12 +446,58 @@ const DEPRECIATION_EN = Object.fromEntries(
 );
 // ---- end Phase 5: monthly depreciation ----
 
+// ---- Phase 7: password reset, forced password change, account lockout ----
+const SECURITY_AR = {
+    "Account locked": "الحساب مقفل",
+    "Account temporarily locked due to multiple failed attempts": "الحساب مقفل مؤقتاً بسبب محاولات فاشلة متعددة",
+    "Account unlocked": "تم فتح الحساب",
+    "Ask for a new link": "اطلب رابطاً جديداً",
+    "At least 8 characters": "8 أحرف على الأقل",
+    "At least one number": "رقم واحد على الأقل",
+    "At least one special character": "رمز خاص واحد على الأقل",
+    "Change password": "تغيير كلمة المرور",
+    "Change the temporary password to continue.": "غيّر كلمة المرور المؤقتة للمتابعة.",
+    "Change your password": "غيّر كلمة المرور",
+    "Choose a new password": "اختر كلمة مرور جديدة",
+    "Confirm new password": "تأكيد كلمة المرور الجديدة",
+    "Current password is incorrect": "كلمة المرور الحالية غير صحيحة",
+    "Email": "البريد الإلكتروني",
+    "Enter the e-mail address of your account.": "أدخل عنوان البريد الإلكتروني لحسابك.",
+    "Every open session is signed out when the password changes.": "تُنهى جميع الجلسات المفتوحة عند تغيير كلمة المرور.",
+    "Failed to change password": "تعذر تغيير كلمة المرور",
+    "Failed to request password reset": "تعذر طلب إعادة تعيين كلمة المرور",
+    "Failed to reset password": "تعذر إعادة تعيين كلمة المرور",
+    "Forgot your password?": "نسيت كلمة المرور؟",
+    "IP temporarily blocked due to multiple failed attempts": "تم حظر العنوان مؤقتاً بسبب محاولات فاشلة متعددة",
+    "If an account uses this address, a reset link is on its way. The link works once, for 60 minutes.": "إذا كان هناك حساب بهذا العنوان فسيصله رابط إعادة التعيين. يعمل الرابط مرة واحدة خلال 60 دقيقة.",
+    "Invalid or expired reset token": "رابط إعادة التعيين غير صالح أو منتهي الصلاحية",
+    "Locked": "مقفل",
+    "Must change password": "يجب تغيير كلمة المرور",
+    "New password": "كلمة المرور الجديدة",
+    "New password must be different from current password": "يجب أن تختلف كلمة المرور الجديدة عن الحالية",
+    "Password changed. Sign in with your new password.": "تم تغيير كلمة المرور. سجّل الدخول بكلمة المرور الجديدة.",
+    "Reset token has expired": "انتهت صلاحية رابط إعادة التعيين",
+    "Reset your password": "إعادة تعيين كلمة المرور",
+    "Send reset link": "إرسال رابط إعادة التعيين",
+    "Temporary password": "كلمة المرور المؤقتة",
+    "The passwords do not match": "كلمتا المرور غير متطابقتين",
+    "This reset link is not valid. Ask for a new one.": "رابط إعادة التعيين هذا غير صالح. اطلب رابطاً جديداً.",
+    "Unlock account": "فتح الحساب",
+    "Upper- and lower-case letters": "أحرف كبيرة وصغيرة",
+    "Your password was set by an administrator. Choose your own password to continue.": "عيّن المسؤول كلمة المرور الخاصة بك. اختر كلمة مرور خاصة بك للمتابعة.",
+};
+const SECURITY_EN = Object.fromEntries(
+  Object.keys(SECURITY_AR).map((key) => [key, key])
+);
+// ---- end Phase 7 ----
+
 // Translation data
 const translations = {
   en: {
     ...PROCUREMENT_GOVERNANCE_EN, // Phase 4: procurement and governance
     ...TWO_FACTOR_EN, // Phase 5: two-factor authentication
     ...DEPRECIATION_EN, // Phase 5: monthly depreciation
+    ...SECURITY_EN, // Phase 7: password reset and lockout
     // Navigation
     dashboard: 'Dashboard',
     generalLedger: 'General Ledger',
@@ -792,6 +838,7 @@ const translations = {
     ...PROCUREMENT_GOVERNANCE_AR, // Phase 4: procurement and governance
     ...TWO_FACTOR_AR, // Phase 5: two-factor authentication
     ...DEPRECIATION_AR, // Phase 5: monthly depreciation
+    ...SECURITY_AR, // Phase 7: password reset and lockout
     // Navigation
     dashboard: 'لوحة التحكم',
     generalLedger: 'دفتر الأستاذ العام',

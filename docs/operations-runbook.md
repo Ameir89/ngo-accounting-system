@@ -133,8 +133,11 @@ dc exec postgres psql -U ngo_user -d postgres -c "ALTER DATABASE ngo_restored RE
 sudo mv uploads/attachments uploads/attachments_damaged_<date>
 sudo mv uploads/restored_<stamp>/attachments uploads/attachments
 
-# 5. Start and check
+# 5. Start and check. A restore does not carry grants (pg_restore
+#    --no-privileges): with a least-privilege application role (APP_DB_USER,
+#    security guide 6.4), grant it access to the restored database first
 dc start backend celery celery-beat
+dc exec backend python database_setup.py grant-app-role ngo_app   # only with APP_DB_USER set
 dc exec backend python database_setup.py status     # revision = head, no drift
 curl -fsS http://localhost/api/v1/health
 ```
@@ -257,7 +260,18 @@ Suggested alerts: 5xx rate above 1 % for 5 minutes, p95 latency of report
 routes above 2 s, no successful `daily_backup` task in 26 h, and disk usage of
 `./backups` above 80 %.
 
-## 9. Incident quick reference
+## 9. Accounts and access (Phase 7)
+
+| Task | How |
+|---|---|
+| A user is locked out (5 failed logins on the account, 15 minutes) | User Management: «Unlock account», or `POST /api/v1/users/<id>/unlock`. If the user did not make the attempts, treat it as a suspected attack: check `LOGIN_FAILED` in the audit log and the `ngo.security` log for the source IPs |
+| An office address is blocked (20 failures from one IP, 30 minutes) | Wait, or delete the row for that IP from `ip_lockouts` (`dc exec postgres psql -U ngo_user -d ngo_accounting -c "DELETE FROM ip_lockouts WHERE ip_address = '<ip>'"`) after checking the failures are typos |
+| A user forgot their password | The «Forgot your password?» link (needs `MAIL_*` and `FRONTEND_URL`), or User Management «Reset Password»: the temporary password must be changed at the next login |
+| Rotate the 2FA encryption key | [Security guide](security-guide.md) section 6.3: `TWO_FACTOR_PREVIOUS_KEYS`, then `dc exec backend python database_setup.py rotate-2fa-key` |
+| Set up the least-privilege database role | Security guide section 6.4. After any restore or new database: `dc exec backend python database_setup.py grant-app-role ngo_app` |
+| A reversal is waiting | Reversals are created *submitted*; another user with `journal_post` (and `journal_approve` above the threshold) posts them from Journal Entries |
+
+## 10. Incident quick reference
 
 | Incident | First steps |
 |---|---|
@@ -265,4 +279,5 @@ routes above 2 s, no successful `daily_backup` task in 26 h, and disk usage of
 | Wrong or missing financial data | Stop: do not "fix" by hand in SQL. Find the change in the audit log, then decide between a correcting entry and a restore (4.1) |
 | Backup alert | Run `restore_backup.py --list`, check disk space, run `dc exec backend python database_setup.py backup` and read the error |
 | Suspected account compromise | See [security-guide.md](security-guide.md): revoke the user's sessions, reset their two-factor authentication, review the audit log |
+| Many accounts locked at once | A guessing attack: see section 9 for the source IPs, block them at the firewall, then unlock the accounts |
 | Server lost | Section 4.2 |

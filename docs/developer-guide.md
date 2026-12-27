@@ -187,13 +187,19 @@ browser / API client
 
 1. runs `@jwt_required()`;
 2. loads the user (`401` if missing or inactive);
-3. returns `403 {"code": "two_factor_setup_required"}` when the user's role has `require_two_factor` and
-   the user has not enabled 2FA;
+3. returns `403 {"code": "password_change_required"}` while `users.must_change_password` is set (a
+   password set by an administrator, Phase 7), then `403 {"code": "two_factor_setup_required"}` when the
+   user's role has `require_two_factor` and the user has not enabled 2FA;
 4. returns `403` unless the permission or `'*'` is in the role's JSON permission list;
 5. sets `g.current_user`.
 
-The endpoints under `/auth/2fa`, `/auth/me`, `/auth/sessions` and `/auth/logout-all` use
-`@jwt_required()` only, so a user who must set up 2FA can still reach them.
+The endpoints under `/auth/2fa`, `/auth/me`, `/auth/sessions`, `/auth/logout-all` and
+`/auth/change-password` use `@jwt_required()` only, so a user who must set up 2FA or change a temporary
+password can still reach them.
+
+Endpoints that let one user change another's account or role call `_beyond_actor` / `_target_guard`
+(`api/users.py`, built on `utils/permissions.missing_for`): nobody may hand out, or act on accounts holding,
+permissions they do not hold. Use them in any new user or role endpoint.
 
 Every permission used in `check_permission('...')` must be declared in `PERMISSION_GROUPS`;
 `tests/test_permissions.py` scans `api/*.py` with the regex `check_permission\('([a-z_]+)'\)`, so write the
@@ -257,7 +263,7 @@ per request on `g`), `base_currency()`, `rate_for(currency, date)`.
 | `POST /<id>/approve` | `journal_approve` | `submitted` -> `approved`; not by the preparer; approval matrix (`approval_service.authorize`) |
 | `POST /<id>/reject` | `journal_approve` | `submitted`/`approved` -> `draft`, reason required |
 | `POST /<id>/post` | `journal_post` | required attachment check, `budget_control.check_spending`, `post_entry` |
-| `POST /<id>/reverse` | `journal_post` | new posted entry with swapped lines (`create_system_entry(source='reversal')`), reason required |
+| `POST /<id>/reverse` | `journal_post` | new entry with swapped lines (`create_system_entry(source='reversal')`), reason required. With segregation of duties on it is created *submitted* (`post=False`, `pending_review: true`) and another user posts it; a rejected reversal can be resubmitted or deleted, not edited |
 | `POST /<id>/unpost` | `journal_post` | always `410`: use reverse |
 | `DELETE /<id>` | `journal_delete` | drafts only |
 
@@ -507,7 +513,10 @@ app at import time.
 
 `TestingConfig` sets `AUTH_TOKENS_IN_BODY=True`, `JWT_COOKIE_SECURE=False`, `CELERY_TASK_ALWAYS_EAGER=True`,
 `METRICS_TOKEN='testing-metrics-token'` and an in-memory rate-limit store. Use a different `ip` in `login()`
-when a test triggers the login lockout.
+when a test triggers the IP lockout; the account lockout (5 failures for one username, Phase 7) applies
+from every IP. The `reverse_entry(entry_id, headers, **body)` fixture requests a reversal and has another
+user approve and post it. `audit_logs` rejects `UPDATE`/`DELETE` in the test database too
+(`utils/audit_guard.py`): a test cannot clean it up by hand.
 
 ### 8.3 PostgreSQL-only tests
 

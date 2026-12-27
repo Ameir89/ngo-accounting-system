@@ -5,7 +5,7 @@
 import { ArrowLeft, Eye, EyeOff, Loader, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import toast from 'react-hot-toast';
-import { Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { cleanRecoveryCode, cleanTotpCode } from '../components/Security/TwoFactorEnrollment';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
@@ -271,6 +271,14 @@ const LoginPage = () => {
                 {loading && <Loader className="h-4 w-4 animate-spin" />}
                 {loading ? t('Signing in...') : t('login')}
               </button>
+              <div className="mt-3 text-center">
+                <Link
+                  to="/forgot-password"
+                  className="text-sm text-indigo-600 hover:underline dark:text-indigo-400"
+                >
+                  {t('Forgot your password?')}
+                </Link>
+              </div>
             </div>
 
           </form>

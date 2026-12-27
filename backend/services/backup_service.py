@@ -76,7 +76,7 @@ def run_database_backup(database_url=None, folder=None, retention_days=None, tim
     """Create a dump file. Returns {'file', 'size_bytes', 'created_at', 'removed_old'}.
 
     The low-level step; create_backup() adds the snapshot, manifest and uploads."""
-    database_url = database_url or os.environ.get('DATABASE_URL')
+    database_url = database_url or os.environ.get('DATABASE_OWNER_URL') or os.environ.get('DATABASE_URL')
     if not database_url:
         raise BackupError('DATABASE_URL is not configured')
     if shutil.which('pg_dump') is None:
@@ -187,7 +187,7 @@ def create_backup(database_url=None, folder=None, upload_folder=None, retention_
     Returns the manifest (dict). Raises BackupError.
     """
     from sqlalchemy import create_engine
-    database_url = database_url or os.environ.get('DATABASE_URL')
+    database_url = database_url or os.environ.get('DATABASE_OWNER_URL') or os.environ.get('DATABASE_URL')
     if not database_url:
         raise BackupError('DATABASE_URL is not configured')
     if not make_url(database_url).drivername.startswith('postgresql'):

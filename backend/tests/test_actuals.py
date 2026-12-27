@@ -28,7 +28,7 @@ IN_PERIOD, BEFORE_PERIOD = date(2026, 4, 15), date(2026, 1, 10)
 
 
 @pytest.fixture
-def scenario(app, client, login, create_entry):
+def scenario(app, client, login, create_entry, reverse_entry):
     db.session.add(Account(code='1500', name='Equipment', account_type=AccountType.ASSET))
     db.session.commit()
     project = Project.query.filter_by(code='CC1-P001').one()
@@ -41,9 +41,7 @@ def scenario(app, client, login, create_entry):
     create_entry(balanced_lines(30, '1111', '5410', **tag), IN_PERIOD, post=True, headers=headers)
     reversed_entry = create_entry(balanced_lines(40, '5410', '1111', **tag), IN_PERIOD, post=True,
                                   headers=headers)
-    response = client.post(f"/api/v1/journal-entries/{reversed_entry['id']}/reverse", headers=headers,
-                           json={'reason': 'duplicate', 'reversal_date': IN_PERIOD.isoformat()})
-    assert response.status_code == 201, response.get_json()
+    reverse_entry(reversed_entry['id'], headers, reason='duplicate', reversal_date=IN_PERIOD.isoformat())
     eur = Currency.query.filter_by(code='EUR').one()
     create_entry(balanced_lines(10, '5410', '1111', **tag), IN_PERIOD, post=True, headers=headers,
                  currency_id=eur.id, exchange_rate=1.1)

@@ -183,49 +183,41 @@ def create_app(config_name=None, config_overrides=None):
     app.register_blueprint(governance_bp, url_prefix=api_prefix + '/governance')
 
     
-    # Enhanced health check endpoint
+    # Health check. Anonymous callers (load balancers, the deploy script, the
+    # frontend) only learn whether the service and its database answer;
+    # version and CPU/memory figures need "Authorization: Bearer <METRICS_TOKEN>"
+    # (Phase 7, security guide gap 14). 503 when the database does not answer.
     @app.route('/health')
     @app.route('/api/v1/health')  # the frontend calls it under the API prefix
-    # @limiter.limit("10 per minute")
     def health_check():
+        import secrets as _secrets
+        now = datetime.utcnow().isoformat()
         try:
-            # Check database connection
             db.session.execute(text('SELECT 1'))
             db.session.commit()
-            
-            # Check system resources
+        except Exception as e:
+            db.session.rollback()
+            app.logger.error("Health check failed: %s", e.__class__.__name__)
+            return jsonify({'status': 'unhealthy', 'database': 'unavailable', 'timestamp': now}), 503
+
+        health_status = {'status': 'healthy', 'database': 'connected', 'timestamp': now}
+        token = app.config.get('METRICS_TOKEN')
+        supplied = request.headers.get('Authorization', '')
+        if token and _secrets.compare_digest(supplied.encode(), f'Bearer {token}'.encode()):
             import psutil
             cpu_percent = psutil.cpu_percent()
             memory_percent = psutil.virtual_memory().percent
-            
-            health_status = {
-                'status': 'healthy',
-                'timestamp': datetime.utcnow().isoformat(),
-                'version': app.config.get('VERSION', '1.0.0'),
-                'database': 'connected',
-                'system': {
-                    'cpu_usage': f"{cpu_percent}%",
-                    'memory_usage': f"{memory_percent}%"
-                }
-            }
-            
-            # Warning if resources are high
-            if cpu_percent > 80 or memory_percent > 85:
+            health_status['version'] = app.config.get('VERSION', '1.0.0')
+            health_status['system'] = {'cpu_usage': f"{cpu_percent}%", 'memory_usage': f"{memory_percent}%"}
+            alerts = []
+            if cpu_percent > 80:
+                alerts.append(f"High CPU usage: {cpu_percent}%")
+            if memory_percent > 85:
+                alerts.append(f"High memory usage: {memory_percent}%")
+            if alerts:
                 health_status['status'] = 'warning'
-                health_status['alerts'] = []
-                if cpu_percent > 80:
-                    health_status['alerts'].append(f"High CPU usage: {cpu_percent}%")
-                if memory_percent > 85:
-                    health_status['alerts'].append(f"High memory usage: {memory_percent}%")
-            
-            return jsonify(health_status)
-            
-        except Exception as e:
-            app.logger.error("Health check failed: %s", e)
-            return jsonify({
-                'status': 'unhealthy',
-                'timestamp': datetime.utcnow().isoformat()
-            }), 500
+                health_status['alerts'] = alerts
+        return jsonify(health_status)
     
     # API documentation endpoint
     @app.route('/api/docs')

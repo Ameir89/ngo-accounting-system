@@ -13,7 +13,9 @@
   approved before posting; smaller ones can be posted once submitted.
 * Posting checks the accounting period (G10) and base-currency balance (G16)
   in services.posting_service.
-* Posted entries are never changed: they are reversed.
+* Posted entries are never changed: they are reversed. With segregation of
+  duties on, the reversal is created *submitted* and another user posts it
+  (Phase 7); a rejected reversal can be resubmitted or deleted, not edited.
 """
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
@@ -404,7 +406,9 @@ def get_journal_entry(entry_id):
 def _require_draft(entry, action):
     if entry.is_posted:
         return jsonify({'message': f'Posted journal entries cannot be {action}. Reverse the entry instead.'}), 400
-    if entry.entry_type != JournalEntryType.MANUAL or entry.source not in EDITABLE_SOURCES:
+    pending_reversal = entry.source == 'reversal' and action in ('submitted', 'deleted')
+    if not pending_reversal and (entry.entry_type != JournalEntryType.MANUAL
+                                 or entry.source not in EDITABLE_SOURCES):
         return jsonify({'message': f'Automated journal entries cannot be {action}'}), 400
     if entry.status != posting.STATUS_DRAFT:
         return jsonify({'message': f'Only draft entries can be {action}; this entry is {entry.status}. '
@@ -543,10 +547,13 @@ def _budget_items(entry):
 @journals_bp.route('/<int:entry_id>/reverse', methods=['POST'])
 @check_permission('journal_post')
 def reverse_journal_entry(entry_id):
-    """Reverse a posted entry with a new posted entry that swaps debits and credits.
+    """Reverse a posted entry with a new entry that swaps debits and credits.
 
     The original entry stays untouched, so the audit trail shows both. The
-    reversal date must be in an open period.
+    reversal date must be in an open period. With segregation of duties on
+    (the default) the reversal is created submitted and must be posted (and,
+    above the approval threshold, approved) by another user, like any manual
+    entry; otherwise it is posted at once.
     """
     entry = _visible_entry(JournalEntry.query.get_or_404(entry_id))
     data = request.get_json(silent=True) or {}
@@ -586,24 +593,34 @@ def reverse_journal_entry(entry_id):
         **{name: getattr(line, name) for name in _line_dimension_fields()},
     } for line in sorted(entry.lines, key=lambda l: l.line_number)]
 
+    needs_reviewer = posting.segregation_enforced()
     try:
         reversal = posting.create_system_entry(
             reversal_date, f"Reversal of {entry.entry_number}: {reason}", lines, g.current_user,
             source='reversal', reference_number=f"{REVERSAL_PREFIX}{entry.entry_number}",
-            currency=entry.currency, exchange_rate=entry.exchange_rate, commit=False)
+            currency=entry.currency, exchange_rate=entry.exchange_rate, commit=False,
+            post=not needs_reviewer)
     except PostingError as error:
         db.session.rollback()
         return _posting_error(error)
     log_audit_trail('journal_entries', entry.id, 'REVERSED',
                     new_values={'reversal_entry_number': reversal.entry_number, 'reason': reason,
-                                'reversal_date': reversal_date.isoformat()}, commit=False)
+                                'reversal_date': reversal_date.isoformat(),
+                                'status': reversal.status}, commit=False)
     try:
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         return jsonify({'message': 'Could not create reversal entry. Please retry.'}), 409
 
-    return jsonify(_serialize_entry(reversal, f'Journal entry {entry.entry_number} reversed successfully')), 201
+    if needs_reviewer:
+        message = (f'Reversal of {entry.entry_number} created and submitted; '
+                   'another user must post it')
+    else:
+        message = f'Journal entry {entry.entry_number} reversed successfully'
+    body = _serialize_entry(reversal, message)
+    body['pending_review'] = needs_reviewer
+    return jsonify(body), 201
 
 
 @journals_bp.route('/<int:entry_id>/unpost', methods=['POST'])
