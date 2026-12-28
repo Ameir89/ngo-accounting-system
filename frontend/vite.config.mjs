@@ -17,6 +17,15 @@ export default defineConfig({
   build: {
     outDir: "build", // served by nginx (docker/Dockerfile.frontend, scripts/deploy-production.sh)
     // Vite puts no inline script in index.html, so nginx's CSP can keep script-src 'self'
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // React in its own file: it changes only on a React upgrade, so browsers keep it
+          // cached across releases, and the app's main file stays under the 500 kB warning.
+          groups: [{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

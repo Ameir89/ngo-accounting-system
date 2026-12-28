@@ -327,7 +327,7 @@ const DataTable = ({
               </div>
               <input
                 type="text"
-                className="form-input pl-10 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600"
+                className="form-input pl-10! bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600"
                 placeholder={t('search')}
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}

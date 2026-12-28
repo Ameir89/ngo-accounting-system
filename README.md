@@ -487,7 +487,7 @@ No migration and no new settings. Developers install `requirements-dev.txt` inst
 
 | Before | Now |
 |---|---|
-| react-router-dom 6, with advisories fixed only in v7 | react-router 7.18.8 (same React 18, same component routes); `npm audit --omit=dev`: no vulnerabilities. The CI gate is raised from `critical` to `high` |
+| react-router-dom 6, with advisories fixed only in v7 | react-router 7.18.8 (still React 18 then, same component routes); `npm audit --omit=dev`: no vulnerabilities. The CI gate is raised from `critical` to `high` |
 | Node 18 (out of support since April 2025) in CI and the frontend image | Node 22 LTS; `package.json` declares Node 20 or newer, which react-router 7 needs |
 | CI actions on versions that run on the deprecated Node 20 | `actions/checkout`, `setup-python`, `setup-node` v7 |
 | Route guards and the 15 page routes inline in `App.jsx`, untested | `src/routes.jsx` (`APP_ROUTES`: page, permission) and `components/Auth/RouteGuards.jsx`; tests for the guards (session check, login redirect, mandatory password change, 2FA setup, permissions) and a test that the menu offers exactly the pages each permission opens |
@@ -524,6 +524,23 @@ The pages look as before. The Tailwind 3 colors are kept (Tailwind 4's default p
 
 ### Upgrading to Phase 12
 No backend change. Rebuild the frontend image. Developers run `npm ci` again. Check that the organization's browsers meet the versions above.
+
+## ⚛️ React 19 (Phase 13)
+
+| Before | Now |
+|---|---|
+| React 18.3 | React 19.3; the code used none of the APIs React 19 removed (`ReactDOM.render`, `defaultProps` on function components, `propTypes`, string refs, legacy context, `react-dom/test-utils`) |
+| `@testing-library/react` 14 (React 18 only) | 16, with `@testing-library/dom` 10 declared; the same 70 tests pass, with no warnings |
+| One main JavaScript file (would reach 525 kB with React 19, over Vite's 500 kB warning) | React in its own file (`build/assets/react-*.js`, 218 kB): it changes only on a React upgrade, so browsers keep it cached across releases; the app's main file is 306 kB. Both load in parallel (`modulepreload`) |
+| Search fields: the magnifier icon covered the start of the text (the `form-input` padding overrode `pl-10`; already the case with Tailwind 3) | Fixed in the 10 search fields (`pl-10!`) |
+| `manifest.json` and `index.html` pointed to icons and screenshots that did not exist, a browser warning on every page | References removed; `favicon.ico` stays the app icon |
+
+Checked by logging in through the login form on a seeded training database and opening all 15 pages with the React 18 and the React 19 build: the same text and the same screenshots (apart from clock times and new audit entries), and no exception or console error on any page.
+
+Minor updates: react-hook-form 7.94, react-hot-toast 2.6.1, date-fns 4.4, `@tailwindcss/forms` 0.5.11. `@tanstack/react-query` stays on 4 (it supports React 19; version 5 changes its API and is a separate step).
+
+### Upgrading to Phase 13
+No backend change. Rebuild the frontend image. Developers run `npm ci` again.
 
 ## 🧪 Tests
 

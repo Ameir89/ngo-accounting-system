@@ -27,7 +27,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `backend/gunicorn.conf.py` | Production process settings (bind, workers, Prometheus multiprocess hooks) |
 | `backend/scripts/` | `benchmark_reports.py`, `restore_backup.py`, `restore_drill.py`, `seed_training_data.py` |
 | `backend/tests/` | pytest suite (`conftest.py` holds the shared fixtures) |
-| `frontend/` | React 18 app built with Vite (`vite.config.mjs`; entry `index.html` and `src/index.jsx`, output `build/`), tested with Vitest, linted with ESLint (`eslint.config.mjs`), routing with react-router 7, Node 22.12 or newer; all HTTP calls are in `frontend/src/services/api.js` |
+| `frontend/` | React 19 app built with Vite (`vite.config.mjs`; entry `index.html` and `src/index.jsx`, output `build/`), tested with Vitest, linted with ESLint (`eslint.config.mjs`), routing with react-router 7, Node 22.12 or newer; all HTTP calls are in `frontend/src/services/api.js` |
 | `frontend/src/routes.jsx` | The signed-in pages and the permission each needs (`APP_ROUTES`); guards in `src/components/Auth/RouteGuards.jsx` |
 | `docker/` | `Dockerfile.backend`, `Dockerfile.frontend`, `nginx.conf` (production TLS + `/api` proxy) |
 | `docker-compose.yml` / `docker-compose.prod.yml` | Development stack / production stack |
@@ -500,6 +500,15 @@ saturated default. Write custom CSS inside the `@layer utilities { ... }` block 
 unlayered CSS outranks every Tailwind class in Tailwind 4, so a global rule outside the layer (such as the
 `:focus-visible` outline) would override classes like `focus:outline-hidden`. `@apply` accepts Tailwind
 classes only; to reuse a custom class, declare it with `@utility`.
+
+**Custom classes and utilities.** The custom classes in `src/index.css` (`form-input`, `card-body`,
+`btn-*`...) come after Tailwind's utilities, so where both set the same property the custom class wins:
+`form-input pl-10` keeps the `form-input` padding. Mark the utility important (`pl-10!`) when it must win,
+as the search fields with an icon do.
+
+**Build chunks.** `vite.config.mjs` puts React (`react`, `react-dom`, `scheduler`) in its own file
+(`build.rolldownOptions.output.codeSplitting.groups`), so it stays cached across releases. Pages are
+already split by route (`React.lazy` in `src/routes.jsx`).
 
 `REACT_APP_API_URL` is read at build time; the production build defaults to the relative `/api/v1`, which
 nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`. The name is kept from Create React App (Phase 11

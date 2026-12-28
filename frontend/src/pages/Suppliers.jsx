@@ -193,7 +193,7 @@ const Suppliers = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search suppliers..."
                   value={searchTerm}
                   onChange={(e) => {

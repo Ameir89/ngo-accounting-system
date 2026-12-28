@@ -260,7 +260,7 @@ const Grants = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search grants..."
                   value={searchTerm}
                   onChange={(e) => {

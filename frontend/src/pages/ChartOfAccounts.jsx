@@ -143,7 +143,7 @@ const ChartOfAccounts = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search accounts..."
                   value={searchTerm}
                   onChange={withPageReset(setSearchTerm)}
