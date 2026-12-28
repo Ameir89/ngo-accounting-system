@@ -147,7 +147,7 @@ const Modal = memo(({
 
   const modalContent = (
     <div 
-      className={`fixed inset-0 z-50 overflow-y-auto ${overlay ? 'bg-black bg-opacity-50' : ''} 
+      className={`fixed inset-0 z-50 overflow-y-auto ${overlay ? 'bg-black/50' : ''} 
                   transition-all duration-${animationDuration} ${isOpen ? 'opacity-100' : 'opacity-0'}`}
       role="dialog"
       aria-modal="true"
@@ -176,7 +176,7 @@ const Modal = memo(({
         >
           {/* Loading Overlay */}
           {loading && (
-            <div className="absolute inset-0 bg-white bg-opacity-75 dark:bg-gray-800 dark:bg-opacity-75 
+            <div className="absolute inset-0 bg-white/75 dark:bg-gray-800/75 
                           flex items-center justify-center z-10 rounded-lg">
               <div className="flex flex-col items-center">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
@@ -202,7 +202,7 @@ const Modal = memo(({
                 <button
                   onClick={handleClose}
                   className="rounded-md text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 
-                           focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
+                           focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
                            dark:focus:ring-offset-gray-800 p-1 transition-colors duration-200"
                   aria-label="Close modal"
                   type="button"

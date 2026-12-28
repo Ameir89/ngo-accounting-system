@@ -150,7 +150,7 @@ const AttachmentsPanel = ({ entityType, entityId, locked = false, title = "Suppo
             {attachments.map((attachment) => (
               <li key={attachment.id} className="py-2 flex items-center justify-between gap-3">
                 <div className="flex items-start min-w-0">
-                  <FileText className="h-4 w-4 mr-2 mt-0.5 text-gray-400 flex-shrink-0" />
+                  <FileText className="h-4 w-4 mr-2 mt-0.5 text-gray-400 shrink-0" />
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-900 dark:text-white truncate">
                       {attachment.filename}
@@ -169,7 +169,7 @@ const AttachmentsPanel = ({ entityType, entityId, locked = false, title = "Suppo
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400"

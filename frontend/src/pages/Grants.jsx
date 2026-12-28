@@ -556,7 +556,7 @@ const SummaryCard = ({ icon: Icon, color, label, value }) => (
   <div className="card">
     <div className="card-body">
       <div className="flex items-center">
-        <div className="flex-shrink-0">
+        <div className="shrink-0">
           <div className={`${color} rounded-md p-3`}>
             <Icon className="h-6 w-6 text-white" />
           </div>

@@ -492,8 +492,8 @@ From the README ("Dependency audit"):
   7.18.8, which fixes the remaining react-router advisories (open redirect through `<Link>` / `navigate`,
   SSR hydration). `npm audit --omit=dev` reports no vulnerabilities.
 - **Build tooling.** Since Phase 11 (Vite instead of `react-scripts`) the full `npm audit` has no high or
-  critical finding; two moderate ones (`postcss-selector-parser` through Tailwind 3) remain in build
-  tooling, which is not part of the static build that nginx serves.
+  critical finding. Since Phase 12 (Tailwind CSS 4; `@tailwindcss/typography`, which nothing used, removed)
+  it has none at all: the two moderate `postcss-selector-parser` findings are gone.
 
 CI runs both on every push and pull request (the `audit` job in `.github/workflows/ci.yml`):
 
@@ -501,7 +501,8 @@ CI runs both on every push and pull request (the `audit` job in `.github/workflo
   Pillow advisory above, which is ignored by its ID until a fixed release exists.
 - `npm audit --omit=dev` fails on any advisory, of any level, in the packages that ship in the browser
   build (gate `critical` until Phase 10, `high` in Phase 10, any level since Phase 11).
-- `npm audit --audit-level=high` fails on a high or critical advisory in the build tools as well (Phase 11).
+- `npm audit --audit-level=moderate` fails on a moderate, high or critical advisory in the build tools as
+  well (gate `high` in Phase 11, `moderate` since Phase 12).
 - `npm run check:csp` fails the build when `build/index.html` holds an inline script or event handler,
   which the Content-Security-Policy would block (Dockerfile and CI).
 - Phase 9 removed the one critical runtime finding: `recharts` 3.5 listed `eslint` (and through it

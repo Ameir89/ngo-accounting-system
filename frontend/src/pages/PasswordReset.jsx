@@ -14,7 +14,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
 
 const INPUT_CLASS =
-  'mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-none focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400';
+  'mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-hidden focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:placeholder-gray-400';
 const BUTTON_CLASS =
   'inline-flex w-full items-center justify-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -83,7 +83,7 @@ export const ForgotPasswordPage = () => {
       {sent ? (
         <div className="space-y-6">
           <div className="flex items-start gap-3 rounded-md border border-green-200 bg-green-50 p-4 text-sm text-green-800 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300">
-            <MailCheck className="h-5 w-5 flex-shrink-0" />
+            <MailCheck className="h-5 w-5 shrink-0" />
             <p>{t('If an account uses this address, a reset link is on its way. The link works once, for 60 minutes.')}</p>
           </div>
           <BackToSignIn />

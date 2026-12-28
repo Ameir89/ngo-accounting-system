@@ -104,7 +104,7 @@ const TwoFactorEnrollment = ({ onComplete, onCancel, autoStart = false, doneLabe
             <p className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('Setup key')}</p>
             <code
               dir="ltr"
-              className="block break-all rounded bg-gray-100 px-3 py-2 font-mono text-sm text-gray-900 select-all dark:bg-gray-700 dark:text-gray-100"
+              className="block break-all rounded-sm bg-gray-100 px-3 py-2 font-mono text-sm text-gray-900 select-all dark:bg-gray-700 dark:text-gray-100"
             >
               {secretInfo.secret}
             </code>

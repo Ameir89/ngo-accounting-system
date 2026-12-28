@@ -88,7 +88,7 @@ const ProjectLogframe = ({ project, can }) => {
             )}
           </div>
           {can.update && (
-            <div className="flex items-center gap-x-2 flex-shrink-0">
+            <div className="flex items-center gap-x-2 shrink-0">
               {CHILD_LEVEL[node.level] && (
                 <button
                   className="text-indigo-600 hover:text-indigo-900 text-xs flex items-center"

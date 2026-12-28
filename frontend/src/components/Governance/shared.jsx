@@ -42,7 +42,7 @@ export const OrgWideScopeNotice = ({ className = "" }) => {
     <div
       className={`rounded-lg border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900 dark:border-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-200 flex items-start ${className}`}
     >
-      <Building2 className="h-5 w-5 mr-2 rtl:ml-2 rtl:mr-0 flex-shrink-0" />
+      <Building2 className="h-5 w-5 mr-2 rtl:ml-2 rtl:mr-0 shrink-0" />
       <div>
         <p className="font-medium">{t("Organization-wide figures need an organization-wide data scope")}</p>
         <p className="mt-1 text-xs">

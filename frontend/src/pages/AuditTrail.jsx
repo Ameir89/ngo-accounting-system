@@ -359,7 +359,7 @@ const AuditTrail = () => {
           { icon: Filter, bg: "bg-red-100 dark:bg-red-900/20", fg: "text-red-600 dark:text-red-400", label: t("Security Events (30 days)"), value: overview?.security_events },
           { icon: Calendar, bg: "bg-yellow-100 dark:bg-yellow-900/20", fg: "text-yellow-600 dark:text-yellow-400", label: t("Average per Day"), value: overview?.average_daily_activity },
         ].map(({ icon: Icon, bg, fg, label, value }) => (
-          <div key={label} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+          <div key={label} className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
             <div className="flex items-center">
               <div className={`p-2 rounded-lg ${bg}`}>
                 <Icon className={`h-5 w-5 ${fg}`} />
@@ -376,7 +376,7 @@ const AuditTrail = () => {
       </div>
 
       {/* Filters */}
-      <form onSubmit={applyFilters} className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+      <form onSubmit={applyFilters} className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
         <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
           {canListUsers && (
             <div>

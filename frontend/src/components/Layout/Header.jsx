@@ -12,11 +12,11 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
   };
 
   return (
-    <div className="relative z-10 flex-shrink-0 flex h-16 bg-white dark:bg-gray-800 shadow">
+    <div className="relative z-10 shrink-0 flex h-16 bg-white dark:bg-gray-800 shadow-sm">
       {/* Mobile menu button */}
       <button
         type="button"
-        className="px-4 border-r border-gray-200 dark:border-gray-700 text-gray-400 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 lg:hidden"
+        className="px-4 border-r border-gray-200 dark:border-gray-700 text-gray-400 focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-indigo-500 lg:hidden"
         onClick={() => setSidebarOpen(true)}
       >
         <span className="sr-only">Open sidebar</span>
@@ -36,7 +36,7 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
           {/* Language toggle */}
           <button
             onClick={toggleLanguage}
-            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
             title={`Switch to ${language === 'en' ? 'Arabic' : 'English'}`}
           >
             <Globe className="h-6 w-6" />
@@ -45,7 +45,7 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
           {/* Dark mode toggle */}
           <button
             onClick={toggleDarkMode}
-            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
             title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
           >
             {isDarkMode ? (
@@ -58,7 +58,7 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
           {/* Notifications */}
           <button
             type="button"
-            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+            className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
           >
             <span className="sr-only">View notifications</span>
             <Bell className="h-6 w-6" />
@@ -67,7 +67,7 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
           {/* User menu */}
           <div className="flex items-center space-x-3">
             <div className="flex items-center space-x-2">
-              <div className="flex-shrink-0">
+              <div className="shrink-0">
                 <div className="h-8 w-8 rounded-full bg-indigo-500 flex items-center justify-center">
                   <User className="h-5 w-5 text-white" />
                 </div>
@@ -85,7 +85,7 @@ const Header = ({ setSidebarOpen, toggleDarkMode, isDarkMode }) => {
             {/* Logout button */}
             <button
               onClick={logout}
-              className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              className="p-1 rounded-full text-gray-400 hover:text-gray-500 dark:text-gray-300 dark:hover:text-gray-200 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
               title={t('logout')}
             >
               <LogOut className="h-5 w-5" />

@@ -234,7 +234,7 @@ const CostCenters = () => {
                   <tr key={center.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
                     <td className="table-cell">
                       <div className="flex items-center">
-                        <div className="flex-shrink-0 h-10 w-10 rounded-full bg-indigo-500 flex items-center justify-center">
+                        <div className="shrink-0 h-10 w-10 rounded-full bg-indigo-500 flex items-center justify-center">
                           <Target className="h-6 w-6 text-white" />
                         </div>
                         <div className="ml-4">
@@ -375,7 +375,7 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
   <div className="card">
     <div className="card-body">
       <div className="flex items-center">
-        <div className="flex-shrink-0">
+        <div className="shrink-0">
           <div className={`${color} rounded-md p-3`}>
             <Icon className="h-6 w-6 text-white" />
           </div>

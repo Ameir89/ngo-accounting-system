@@ -386,9 +386,8 @@ sync-roles`.
   write QR codes and PDFs from data the server generates.
 - **Frontend.** axios is raised to 1.23. Phase 10 moved routing to react-router 7.18.8, which fixes the
   remaining react-router advisories; `npm audit --omit=dev` reports no vulnerabilities.
-- **Build tooling.** Since Phase 11 (Vite instead of `react-scripts`) the full `npm audit` has no high or
-  critical finding; two moderate ones remain in Tailwind 3's build tooling, which is not part of the
-  static build that nginx serves.
+- **Build tooling.** Since Phase 12 (Tailwind CSS 4) the full `npm audit`, build tools included, reports
+  no vulnerabilities.
 - **CI runs both** (the `audit` job, Phase 9); run them by hand before each release too: `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
 
 ### Upgrading to Phase 5
@@ -510,6 +509,21 @@ Unchanged: `REACT_APP_API_URL` (Docker, CI, deployment), the output folder `buil
 
 ### Upgrading to Phase 11
 No backend change. Rebuild the frontend image. Developers need Node 22.12 or newer, run `npm ci` again, and use `npm run lint`; `npm start`, `npm test` and `npm run build` keep their names.
+
+## 🎨 Styles: Tailwind CSS 4 (Phase 12)
+
+| Before | Now |
+|---|---|
+| Tailwind CSS 3 through PostCSS and autoprefixer, configured in `tailwind.config.js` and `postcss.config.js` | Tailwind CSS 4 through its Vite plugin (`@tailwindcss/vite`), configured in `src/index.css` (`@theme`, `@plugin`); the two config files, PostCSS and autoprefixer are removed |
+| Full `npm audit`: 2 moderate findings (`postcss-selector-parser` through Tailwind 3 and `@tailwindcss/typography`) | No vulnerabilities. `@tailwindcss/typography` is removed: no page used its `prose` classes. CI now fails on a moderate advisory in the build tools too |
+| | Class names renamed where Tailwind 4 changed them (`shadow-sm` → `shadow-xs`, `shadow` → `shadow-sm`, `rounded` → `rounded-sm`, `outline-none` → `outline-hidden`, `flex-shrink-0` → `shrink-0`, `bg-opacity-50` → `bg-black/50`...) |
+
+The pages look as before. The Tailwind 3 colors are kept (Tailwind 4's default palette is more saturated, red most of all), and so are Tailwind 3's default border color, placeholder color and pointer cursor on buttons. Screenshots of the login and password-reset pages and of a sample of 98 classes, light and dark, match the Tailwind 3 build apart from text antialiasing.
+
+**Supported browsers.** Tailwind 4 needs Safari 16.4, Chrome 111 or Firefox 128, or newer (all released in 2023 or 2024). Older browsers show the pages without part of their styling.
+
+### Upgrading to Phase 12
+No backend change. Rebuild the frontend image. Developers run `npm ci` again. Check that the organization's browsers meet the versions above.
 
 ## 🧪 Tests
 

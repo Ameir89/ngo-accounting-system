@@ -43,7 +43,7 @@ const RecoveryCodes = ({ codes = [], username, onDone, doneLabel }) => {
   return (
     <div className="space-y-4">
       <div className="flex items-start gap-3 rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/20 dark:text-yellow-200">
-        <AlertTriangle className="h-5 w-5 flex-shrink-0" />
+        <AlertTriangle className="h-5 w-5 shrink-0" />
         <div>
           <p className="font-medium">{t('Store these recovery codes safely')}</p>
           <p className="mt-1">
@@ -77,7 +77,7 @@ const RecoveryCodes = ({ codes = [], username, onDone, doneLabel }) => {
           <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input
               type="checkbox"
-              className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+              className="h-4 w-4 rounded-sm border-gray-300 text-indigo-600 focus:ring-indigo-500"
               checked={saved}
               onChange={(e) => setSaved(e.target.checked)}
             />

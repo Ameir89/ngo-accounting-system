@@ -11,7 +11,7 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
 
 const INPUT_CLASS =
-  'appearance-none relative block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 placeholder-gray-500 dark:placeholder-gray-400 text-gray-900 dark:text-white dark:bg-gray-700 rounded-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm';
+  'appearance-none relative block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 placeholder-gray-500 dark:placeholder-gray-400 text-gray-900 dark:text-white dark:bg-gray-700 rounded-md focus:outline-hidden focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm';
 
 const LoginPage = () => {
   const [credentials, setCredentials] = useState({
@@ -143,7 +143,7 @@ const LoginPage = () => {
         {challenge ? (
           <form className="mt-8 space-y-6" onSubmit={handleCodeSubmit}>
             <div className="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-300">
-              <ShieldCheck className="h-5 w-5 flex-shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <ShieldCheck className="h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
               <p>
                 {useRecovery
                   ? t('Enter one of your recovery codes. Each code works only once.')
@@ -192,7 +192,7 @@ const LoginPage = () => {
               <button
                 type="submit"
                 disabled={loading || (useRecovery ? code.length < 10 : code.length !== 6)}
-                className="group relative w-full flex justify-center items-center gap-2 py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="group relative w-full flex justify-center items-center gap-2 py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading && <Loader className="h-4 w-4 animate-spin" />}
                 {loading ? t('Verifying...') : t('Verify')}
@@ -249,7 +249,7 @@ const LoginPage = () => {
                   />
                   <button
                     type="button"
-                    className="absolute inset-y-0 end-0 pe-3 flex items-center"
+                    className="absolute inset-y-0 inset-e-0 pe-3 flex items-center"
                     onClick={() => setShowPassword(!showPassword)}
                   >
                     {showPassword ? (
@@ -266,7 +266,7 @@ const LoginPage = () => {
               <button
                 type="submit"
                 disabled={loading}
-                className="group relative w-full flex justify-center items-center gap-2 py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="group relative w-full flex justify-center items-center gap-2 py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading && <Loader className="h-4 w-4 animate-spin" />}
                 {loading ? t('Signing in...') : t('login')}

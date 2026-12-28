@@ -237,7 +237,7 @@ const Suppliers = () => {
                   >
                     <td className="table-cell">
                       <div className="flex items-center">
-                        <div className="flex-shrink-0 h-10 w-10">
+                        <div className="shrink-0 h-10 w-10">
                           <div className="h-10 w-10 rounded-full bg-indigo-500 flex items-center justify-center">
                             <User className="h-6 w-6 text-white" />
                           </div>

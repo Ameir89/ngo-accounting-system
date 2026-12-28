@@ -287,7 +287,7 @@ const FixedAssets = () => {
                   >
                     <td className="table-cell">
                       <div className="flex items-center">
-                        <div className="flex-shrink-0 h-10 w-10">
+                        <div className="shrink-0 h-10 w-10">
                           <div className="h-10 w-10 rounded-full bg-indigo-500 flex items-center justify-center">
                             <Monitor className="h-6 w-6 text-white" />
                           </div>
@@ -499,7 +499,7 @@ const SummaryCard = ({ color, label, value, icon: Icon = Monitor }) => (
   <div className="card">
     <div className="card-body">
       <div className="flex items-center">
-        <div className="flex-shrink-0">
+        <div className="shrink-0">
           <div className={`${color} rounded-md p-3`}>
             <Icon className="h-6 w-6 text-white" />
           </div>

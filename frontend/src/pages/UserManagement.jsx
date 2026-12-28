@@ -407,7 +407,7 @@ const UserForm = ({
             checked={formData.is_active}
             onChange={(e) => handleChange("is_active", e.target.checked)}
             disabled={isSelf}
-            className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+            className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded-sm"
           />
           <label
             htmlFor="is_active"
@@ -518,7 +518,7 @@ const RoleForm = ({ role = null, availablePermissions, onSubmit, onCancel, loadi
                       type="checkbox"
                       checked={permissions.has(permission)}
                       onChange={() => togglePermission(permission)}
-                      className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded mr-2"
+                      className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded-sm mr-2"
                     />
                     <span className="font-mono text-xs">{permission}</span>
                   </label>
@@ -555,7 +555,7 @@ const STAT_COLORS = {
 const StatCard = ({ icon: Icon, color, label, value }) => {
   const [bg, fg] = STAT_COLORS[color];
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+    <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
       <div className="flex items-center">
         <div className={`p-2 rounded-lg ${bg}`}>
           <Icon className={`h-5 w-5 ${fg}`} />
@@ -995,12 +995,12 @@ const UserManagement = () => {
               e.stopPropagation();
               setRoleTwoFactorChange({ role, required: !value });
             }}
-            className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
               value ? "bg-indigo-600" : "bg-gray-300 dark:bg-gray-600"
             }`}
           >
             <span
-              className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+              className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
                 value ? "translate-x-6 rtl:-translate-x-6" : "translate-x-1 rtl:-translate-x-1"
               }`}
             />
@@ -1101,7 +1101,7 @@ const UserManagement = () => {
       {activeTab === "users" && (
         <>
           {/* Server-side filters */}
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
             <input
               type="text"
               value={searchInput}
@@ -1292,7 +1292,7 @@ const UserManagement = () => {
               shown only once.
             </p>
             <div className="flex items-center space-x-2">
-              <code className="flex-1 font-mono text-sm bg-gray-100 dark:bg-gray-700 px-3 py-2 rounded select-all break-all">
+              <code className="flex-1 font-mono text-sm bg-gray-100 dark:bg-gray-700 px-3 py-2 rounded-sm select-all break-all">
                 {resetResult.temporaryPassword}
               </code>
               <button type="button" onClick={copyTemporaryPassword} className="btn-secondary" title={t("Copy")}>
