@@ -101,24 +101,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint          # ESLint, fails on any warning
+
       - name: Unit tests
-        env:
-          CI: 'true'
-        run: npm run test:ci
+        run: npm run test:ci       # Vitest
 
       - name: Build
         env:
-          CI: 'true'               # warnings fail the build
           REACT_APP_API_URL: /api/v1
-          INLINE_RUNTIME_CHUNK: 'false'   # as docker/Dockerfile.frontend (CSP: script-src 'self')
         run: |
           npm run build
-          # The Content-Security-Policy allows no inline script
-          if grep -q '<script>' build/index.html; then echo "inline <script> in build/index.html"; exit 1; fi
+          # The Content-Security-Policy (script-src 'self') allows no inline script or event handler
+          npm run check:csp
 
   # Known vulnerabilities in what is deployed (Phase 9). pip-audit checks the
   # pinned Python packages; npm audit checks the libraries shipped to the
-  # browser (build tooling such as react-scripts is a devDependency).
+  # browser (build tooling such as Vite is a devDependency).
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
@@ -142,4 +141,8 @@ jobs:
 
       - name: Frontend runtime packages
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev            # shipped to the browser: no advisory of any level
+
+      - name: Frontend build tools
+        working-directory: frontend
+        run: npm audit --audit-level=high    # Vite, ESLint, Tailwind...: nothing high or critical

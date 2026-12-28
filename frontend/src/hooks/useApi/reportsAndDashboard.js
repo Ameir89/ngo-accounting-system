@@ -1,5 +1,5 @@
 // frontend/src/hooks/useApi/reportsAndDashboard.js - Dashboard and reports hooks
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiService } from "../../services/api";
 import { createOptimisticUpdate, handleMutationError } from "./core";
 
@@ -237,8 +237,6 @@ export const useApiHealth = () => {
 };
 
 export const useAdvancedApi = () => {
-  const queryClient = useQueryClient();
-
   const useAdvancedQuery = (key, queryFn, options = {}) => {
     return useQuery({
       queryKey: key,

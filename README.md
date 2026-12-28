@@ -386,8 +386,9 @@ sync-roles`.
   write QR codes and PDFs from data the server generates.
 - **Frontend.** axios is raised to 1.23. Phase 10 moved routing to react-router 7.18.8, which fixes the
   remaining react-router advisories; `npm audit --omit=dev` reports no vulnerabilities.
-- **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
-  part of the static build that nginx serves.
+- **Build tooling.** Since Phase 11 (Vite instead of `react-scripts`) the full `npm audit` has no high or
+  critical finding; two moderate ones remain in Tailwind 3's build tooling, which is not part of the
+  static build that nginx serves.
 - **CI runs both** (the `audit` job, Phase 9); run them by hand before each release too: `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
 
 ### Upgrading to Phase 5
@@ -447,7 +448,7 @@ Closes the open findings of the security guide (section 12):
 2. `docker-compose.prod.yml` now has one `x-app-environment` block. Check the effective values with `docker compose -f docker-compose.prod.yml config` before deploying. `.env.production.example` gained `APP_DB_USER`, `APP_DB_PASSWORD`, `APP_DATABASE_URL`, `TWO_FACTOR_PREVIOUS_KEYS`, `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_IP` and `MAX_ATTACHMENT_BYTES`, and lost the variables the code never read.
 3. Recommended: the least-privilege database role ([security guide](docs/security-guide.md) section 6.4).
 4. Behaviour users will notice: reversals wait for a second person, new accounts change their password at first login, and a locked account shows "Account temporarily locked".
-5. The frontend must be built with `INLINE_RUNTIME_CHUNK=false` (the Dockerfile and CI do this); otherwise the Content-Security-Policy blocks the inline runtime script.
+5. The frontend build must contain no inline script, or the Content-Security-Policy blocks it. Since Phase 11 the Vite build writes none, and `npm run check:csp` (run by the Dockerfile and CI) fails the build if one appears.
 
 ## 🧩 Remaining technical gaps (Phase 8)
 
@@ -456,7 +457,7 @@ Closes the open findings of the security guide (section 12):
 | Backups not encrypted, manifest not signed (security guide, gap 11) | With `BACKUP_ENCRYPTION_KEY` the dump and uploads archive are encrypted (AES-256-GCM, in chunks) and the manifest is signed (HMAC-SHA256); restores check the signature first and decrypt into a private temporary folder. Key rotation through `BACKUP_PREVIOUS_KEYS` |
 | Signing in again in the same second as a revocation failed (gap 17) | Tokens carry a microsecond issue time (`iat_us`) |
 | nginx `/health` always answered 200 (gap 14) | Passed to the backend: `503` when the database is down, `502` when the backend is |
-| No frontend unit tests | Jest + React Testing Library (`npm run test:ci`, in CI): password rules, mandatory password change, forgot/reset password, auth context events, the API layer's CSRF, refresh and 403 handling |
+| No frontend unit tests | Jest (Vitest since Phase 11) + React Testing Library (`npm run test:ci`, in CI): password rules, mandatory password change, forgot/reset password, auth context events, the API layer's CSRF, refresh and 403 handling |
 | `api/reports.py` (1000 lines) | The package `api/reports/`: statement builders, core statements, programme reports, aging, budget; same URLs and endpoint names, pinned by a test |
 
 Also: the deploy script's Redis check authenticates (it failed with `NOAUTH`), and its web and API checks use HTTPS (port 80 only redirects, which `curl -f` counted as success).
@@ -494,6 +495,21 @@ No migration and no new settings. Developers install `requirements-dev.txt` inst
 
 ### Upgrading to Phase 10
 No backend change. Rebuild the frontend image (`node:22-alpine`). Developers need Node 20 or newer.
+
+## ⚡ Build tooling: Vite (Phase 11)
+
+| Before | Now |
+|---|---|
+| Create React App (`react-scripts` 5), no longer maintained; about 1,100 build packages | Vite 8 (`vite.config.mjs`); 1,138 packages removed, 157 added. A production build takes about 5 seconds |
+| Jest 27 through `react-scripts test`, with workarounds for axios and `TextEncoder` | Vitest 5 with jsdom; the same 70 tests, no workarounds |
+| Lint only inside the build, only on bundled files | `npm run lint` (ESLint 10, rules of hooks), a CI step that fails on any warning. It covers every file: it found 11 modules nothing imported (removed) and 3 undefined names in them, plus unused variables, missing hook dependencies and a pointless `try/catch` (fixed) |
+| `INLINE_RUNTIME_CHUNK=false` to keep inline script out of `index.html`, checked with a `grep` | Vite writes none; `npm run check:csp` checks for any inline script or event handler (comments ignored) in the Dockerfile and CI |
+| Full `npm audit` (build tools included): 71 findings (4 critical, 39 high) | 2 moderate (Tailwind 3), none high or critical; CI now fails on any advisory in the runtime packages and on high/critical ones in the build tools |
+
+Unchanged: `REACT_APP_API_URL` (Docker, CI, deployment), the output folder `build/`, the dev server port 3000, the routes, and what the browser receives apart from file names (`build/assets/` instead of `build/static/`; nginx caches by extension).
+
+### Upgrading to Phase 11
+No backend change. Rebuild the frontend image. Developers need Node 22.12 or newer, run `npm ci` again, and use `npm run lint`; `npm start`, `npm test` and `npm run build` keep their names.
 
 ## 🧪 Tests
 

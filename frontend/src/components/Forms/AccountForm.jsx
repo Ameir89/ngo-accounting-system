@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useForm } from "react-hook-form";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { useAccounts } from "../../hooks/useApi/accounts";
@@ -74,13 +74,17 @@ const AccountForm = ({ onSubmit, onCancel, loading, editData = null }) => {
   const accountType = watch("account_type") || editData?.account_type;
 
   // Parents must be active accounts of the same type
-  const availableParents =
-    accountsData?.accounts?.filter(
-      (account) =>
-        account.is_active &&
-        account.account_type === accountType &&
-        account.id !== editData?.id
-    ) || [];
+  const editId = editData?.id;
+  const availableParents = useMemo(
+    () =>
+      accountsData?.accounts?.filter(
+        (account) =>
+          account.is_active &&
+          account.account_type === accountType &&
+          account.id !== editId
+      ) || [],
+    [accountsData, accountType, editId]
+  );
 
   // Changing the type invalidates a classification of another type
   useEffect(() => {

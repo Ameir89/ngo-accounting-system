@@ -5,7 +5,7 @@
 //   adjusted statement = statement balance + ledger items not on the statement
 //   adjusted ledger    = ledger balance + statement items not in the ledger
 import { CheckCircle, Link2, Unlink, Upload, Wand2, XCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import {
@@ -177,7 +177,9 @@ const UnmatchedLineRow = ({ line, candidates, currency, canReconcile }) => {
 
   useEffect(() => {
     if (sameAmount.length === 1) setChoice(String(sameAmount[0].journal_entry_line_id));
-    // Only when the candidates change
+    // Only when the number of candidates changes: depending on sameAmount (a new array every
+    // render) would overwrite the user's own choice on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sameAmount.length]);
 
   return (
@@ -341,7 +343,7 @@ const ReconciliationTab = () => {
   const { hasPermission } = useAuth();
   const canReconcile = hasPermission("bank_reconcile");
   const { data: banksData, isLoading, error, refetch } = useBankAccounts();
-  const banks = banksData?.bank_accounts || [];
+  const banks = useMemo(() => banksData?.bank_accounts || [], [banksData]);
   const [bankId, setBankId] = useState("");
   const [asOfDate, setAsOfDate] = useState(todayIso());
   const [statementId, setStatementId] = useState(null);

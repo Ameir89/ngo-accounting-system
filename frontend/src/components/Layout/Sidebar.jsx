@@ -1,11 +1,8 @@
 // frontend/src/components/Layout/Sidebar.jsx - Updated for Dark Mode
 import { X } from "lucide-react";
-import { useLanguage } from "../../contexts/LanguageContext";
 import EnhancedNavigation from "./Navigation";
 
 const Sidebar = ({ sidebarOpen, setSidebarOpen, isRTL }) => {
-  const { t } = useLanguage();
-
   const handleItemClick = () => {
     // Close mobile sidebar when item is clicked
     setSidebarOpen(false);

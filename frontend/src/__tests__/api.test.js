@@ -3,7 +3,7 @@
 import axios from 'axios';
 import api, { apiService, CSRF_ACCESS_COOKIE, CSRF_REFRESH_COOKIE } from '../services/api';
 
-jest.mock('react-hot-toast', () => ({ __esModule: true, default: { success: jest.fn(), error: jest.fn() } }));
+vi.mock('react-hot-toast', () => ({ __esModule: true, default: { success: vi.fn(), error: vi.fn() } }));
 
 const clearCookies = () => {
   document.cookie.split(';').forEach((cookie) => {
@@ -15,7 +15,7 @@ const clearCookies = () => {
 // An adapter that answers from a list of [status, data] pairs, recording each request.
 const answer = (...responses) => {
   const sent = [];
-  api.defaults.adapter = jest.fn((config) => {
+  api.defaults.adapter = vi.fn((config) => {
     sent.push(config);
     const [status, data] = responses.shift() || [200, {}];
     const response = { status, data, headers: {}, config, statusText: String(status) };
@@ -42,13 +42,13 @@ beforeEach(async () => {
   await apiService.auth.login({ username: 'clerk', password: 'x' });
   events = [];
   EVENTS.forEach((name) => window.addEventListener(name, record));
-  jest.spyOn(console, 'error').mockImplementation(() => {});
-  jest.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 
 afterEach(() => {
   EVENTS.forEach((name) => window.removeEventListener(name, record));
-  jest.restoreAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('CSRF', () => {
@@ -66,7 +66,7 @@ describe('CSRF', () => {
 describe('401', () => {
   it('refreshes once and retries the request', async () => {
     document.cookie = `${CSRF_REFRESH_COOKIE}=refresh-csrf; path=/`;
-    const refresh = jest.spyOn(axios, 'post').mockResolvedValue({ data: { expires_in: 900 } });
+    const refresh = vi.spyOn(axios, 'post').mockResolvedValue({ data: { expires_in: 900 } });
     const sent = answer([401, { message: 'expired' }], [200, { ok: true }]);
     const response = await api.get('/accounts');
     expect(response.data).toEqual({ ok: true });
@@ -78,7 +78,7 @@ describe('401', () => {
   });
 
   it('signs out when there is no refresh session', async () => {
-    const refresh = jest.spyOn(axios, 'post');
+    const refresh = vi.spyOn(axios, 'post');
     answer([401, {}]);
     await expect(api.get('/accounts')).rejects.toHaveProperty('response.status', 401);
     expect(refresh).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe('401', () => {
 
   it('signs out when the request is still refused after a refresh', async () => {
     document.cookie = `${CSRF_REFRESH_COOKIE}=refresh-csrf; path=/`;
-    jest.spyOn(axios, 'post').mockResolvedValue({ data: { expires_in: 900 } });
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { expires_in: 900 } });
     answer([401, {}], [401, {}]);
     await expect(api.get('/accounts')).rejects.toHaveProperty('response.status', 401);
     expect(events).toEqual(['auth:logout']);
@@ -95,7 +95,7 @@ describe('401', () => {
 
   it('does not refresh for the login request itself', async () => {
     document.cookie = `${CSRF_REFRESH_COOKIE}=refresh-csrf; path=/`;
-    const refresh = jest.spyOn(axios, 'post');
+    const refresh = vi.spyOn(axios, 'post');
     answer([401, { message: 'Invalid credentials' }]);
     await expect(api.post('/auth/login', {})).rejects.toHaveProperty('response.status', 401);
     expect(refresh).not.toHaveBeenCalled();

@@ -4,15 +4,15 @@ import PasswordChangeRequired from '../components/Security/PasswordChangeRequire
 import { useAuth } from '../contexts/AuthContext';
 import { LanguageProvider } from '../contexts/LanguageContext';
 
-jest.mock('../contexts/AuthContext', () => ({ useAuth: jest.fn() }));
-jest.mock('react-hot-toast', () => ({ __esModule: true, default: { success: jest.fn(), error: jest.fn() } }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: vi.fn() }));
+vi.mock('react-hot-toast', () => ({ __esModule: true, default: { success: vi.fn(), error: vi.fn() } }));
 
 const renderScreen = (auth = {}) => {
   const value = {
     user: { username: 'clerk' },
-    logout: jest.fn(),
-    changePassword: jest.fn().mockResolvedValue({}),
-    endSessionLocally: jest.fn(),
+    logout: vi.fn(),
+    changePassword: vi.fn().mockResolvedValue({}),
+    endSessionLocally: vi.fn(),
     ...auth,
   };
   useAuth.mockReturnValue(value);
@@ -59,7 +59,7 @@ describe('<PasswordChangeRequired />', () => {
   });
 
   it('shows the server error and keeps the session', async () => {
-    const auth = renderScreen({ changePassword: jest.fn().mockRejectedValue(new Error('Current password is incorrect')) });
+    const auth = renderScreen({ changePassword: vi.fn().mockRejectedValue(new Error('Current password is incorrect')) });
     fill('wrong', 'N3w!Password', 'N3w!Password');
     fireEvent.click(submitButton());
     expect(await screen.findByRole('alert')).toHaveTextContent('Current password is incorrect');

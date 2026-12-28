@@ -27,7 +27,7 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `backend/gunicorn.conf.py` | Production process settings (bind, workers, Prometheus multiprocess hooks) |
 | `backend/scripts/` | `benchmark_reports.py`, `restore_backup.py`, `restore_drill.py`, `seed_training_data.py` |
 | `backend/tests/` | pytest suite (`conftest.py` holds the shared fixtures) |
-| `frontend/` | React 18 app built with Create React App (`react-scripts`), routing with react-router 7, Node 20 or newer (CI and the image use 22); all HTTP calls are in `frontend/src/services/api.js` |
+| `frontend/` | React 18 app built with Vite (`vite.config.mjs`; entry `index.html` and `src/index.jsx`, output `build/`), tested with Vitest, linted with ESLint (`eslint.config.mjs`), routing with react-router 7, Node 22.12 or newer; all HTTP calls are in `frontend/src/services/api.js` |
 | `frontend/src/routes.jsx` | The signed-in pages and the permission each needs (`APP_ROUTES`); guards in `src/components/Auth/RouteGuards.jsx` |
 | `docker/` | `Dockerfile.backend`, `Dockerfile.frontend`, `nginx.conf` (production TLS + `/api` proxy) |
 | `docker-compose.yml` / `docker-compose.prod.yml` | Development stack / production stack |
@@ -481,7 +481,10 @@ counts on its own.
 cd frontend
 npm ci
 echo "REACT_APP_API_URL=http://localhost:5000/api/v1" > .env.local   # optional: this is the development default
-npm start                                                              # http://localhost:3000
+npm start                                                              # Vite dev server, http://localhost:3000
+npm run lint                                                           # ESLint, as CI runs it (no warning allowed)
+npm run build && npm run check:csp                                     # build/ and the inline-script check
+npm run preview                                                        # serve build/ locally
 ```
 
 Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 22), for example
@@ -489,7 +492,13 @@ Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 
 CI then refuses the lock file as out of sync.
 
 `REACT_APP_API_URL` is read at build time; the production build defaults to the relative `/api/v1`, which
-nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`.
+nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`. The name is kept from Create React App (Phase 11
+moved to Vite): `vite.config.mjs` exposes variables starting with `VITE_` or `REACT_APP_`, and the code
+reads them as `import.meta.env.REACT_APP_API_URL`. Use `import.meta.env.MODE === "development"` (or
+`import.meta.env.PROD`), not `process.env.NODE_ENV`. Files that contain JSX end in `.jsx`.
+
+Under Git Bash on Windows, set `MSYS_NO_PATHCONV=1` when passing a path-like value
+(`REACT_APP_API_URL=/api/v1 npm run build`): otherwise Git Bash turns it into a Windows path.
 
 ---
 
@@ -555,7 +564,8 @@ frontend, update `api.js` in the same change.
 
 ### 8.5 Frontend unit tests
 
-Jest and React Testing Library through `react-scripts test`; `src/setupTests.js` loads `jest-dom`.
+Vitest (settings under `test` in `vite.config.mjs`: jsdom, globals) and React Testing Library;
+`src/setupTests.js` loads `@testing-library/jest-dom/vitest`.
 
 ```bash
 cd frontend
@@ -564,11 +574,10 @@ npm run test:ci     # once, as CI runs it
 ```
 
 Tests live in `src/__tests__/` (and `src/components/__tests__/`). Mock `useAuth`
-(`jest.mock('../contexts/AuthContext')` or `'../hooks/useAuth'`) to test a screen alone, and wrap it in
-`LanguageProvider`, which returns the English text. `api.test.js` replaces `api.defaults.adapter` to answer
-requests without a server. `package.json` maps `axios` to its CommonJS build because Jest 27 cannot load
-its ES module, and `setupTests.js` provides `TextEncoder`, which react-router 7 needs and Jest 27's jsdom
-lacks.
+(`vi.mock('../contexts/AuthContext')` or `'../hooks/useAuth'`) to test a screen alone, and wrap it in
+`LanguageProvider`, which returns the English text. A mocked default export is written
+`vi.mock(path, () => ({ default: ... }))`. `api.test.js` replaces `api.defaults.adapter` to answer requests
+without a server. `vi`, `describe`, `it` and `expect` are globals.
 
 **Adding a page.** Add it to `APP_ROUTES` in `src/routes.jsx` with the permission its API needs
 (`permission`, or `anyOf` when one of several is enough), and add the menu item in
@@ -595,8 +604,8 @@ Runs on pushes to `main` and on every pull request, with `permissions: contents:
 |---|---|
 | `backend` (Backend tests) | Python 3.11, `pip install -r requirements-dev.txt`, `flake8 --select=F --exclude=migrations .`, then `python -m pytest --cov --cov-fail-under=70` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
 | `migrations` (Migrations on PostgreSQL) | `postgres:15` service; `pytest tests/test_migrations.py` with `MIGRATION_TEST_DATABASE_URL`; then `pytest tests/test_restore.py -rs` with `RESTORE_TEST_DATABASE_URL` (real backup/restore round trips) |
-| `frontend` (Frontend tests and build) | Node 22, `npm ci`, `npm run test:ci`, then `npm run build` with `CI=true` (warnings fail the build), `REACT_APP_API_URL=/api/v1` and `INLINE_RUNTIME_CHUNK=false`; fails on an inline `<script>` in `index.html` |
-| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins) and `npm audit --omit=dev --audit-level=high` in `frontend/` |
+| `frontend` (Frontend tests and build) | Node 22, `npm ci`, `npm run lint` (ESLint, no warning allowed), `npm run test:ci` (Vitest), `npm run build` with `REACT_APP_API_URL=/api/v1`, then `npm run check:csp`: fails on an inline script or inline event handler in `build/index.html` (the CSP allows neither) |
+| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins); in `frontend/`, `npm audit --omit=dev` (any advisory in what ships to the browser fails) and `npm audit --audit-level=high` (build tools included) |
 
 The actions are on their current major versions (`checkout`, `setup-python`, `setup-node` v7, running on
 Node 24).

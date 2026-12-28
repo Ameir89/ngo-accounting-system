@@ -87,7 +87,7 @@ export const authService = {
       });
       return response.data;
     } catch (error) {
-      throw new Error(errorMessage(error, 'Failed to change password'));
+      throw new Error(errorMessage(error, 'Failed to change password'), { cause: error });
     }
   },
 
@@ -97,7 +97,7 @@ export const authService = {
       const response = await apiService.auth.forgotPassword({ email });
       return response.data;
     } catch (error) {
-      throw new Error(errorMessage(error, 'Failed to request password reset'));
+      throw new Error(errorMessage(error, 'Failed to request password reset'), { cause: error });
     }
   },
 
@@ -112,7 +112,7 @@ export const authService = {
       });
       return response.data;
     } catch (error) {
-      throw new Error(errorMessage(error, 'Failed to reset password'));
+      throw new Error(errorMessage(error, 'Failed to reset password'), { cause: error });
     }
   },
 

@@ -96,16 +96,16 @@ const API_CONFIG = {
   // (e.g. REACT_APP_API_URL=http://localhost:5000/api/v1) or in the deployment.
   // Never hardcode a server address here.
   development: {
-    baseURL: process.env.REACT_APP_API_URL || "http://localhost:5000/api/v1",
+    baseURL: import.meta.env.REACT_APP_API_URL || "http://localhost:5000/api/v1",
     timeout: 30000,
   },
   production: {
-    baseURL: process.env.REACT_APP_API_URL || "/api/v1",
+    baseURL: import.meta.env.REACT_APP_API_URL || "/api/v1",
     timeout: 30000,
   },
 };
 
-const config = API_CONFIG[process.env.NODE_ENV] || API_CONFIG.development;
+const config = API_CONFIG[import.meta.env.MODE] || API_CONFIG.development;
 
 // Create main Axios instance. withCredentials sends the auth cookies.
 const api = axios.create({
@@ -186,7 +186,7 @@ api.interceptors.request.use(
       startTime: Date.now(),
     };
 
-    if (process.env.NODE_ENV === "development") {
+    if (import.meta.env.MODE === "development") {
       console.log(`🚀 API Request [${config.metadata.requestId}]:`, {
         method: method.toUpperCase(),
         url: config.url,
@@ -206,7 +206,7 @@ api.interceptors.request.use(
 // -----------------------------
 api.interceptors.response.use(
   (response) => {
-    if (process.env.NODE_ENV === "development") {
+    if (import.meta.env.MODE === "development") {
       const requestId = response.config.metadata?.requestId;
       const duration = Date.now() - (response.config.metadata?.startTime || 0);
       console.log(`✅ API Response [${requestId}]:`, {
@@ -325,7 +325,7 @@ function handleApiError(status, data, originalError) {
       }
   }
 
-  if (process.env.NODE_ENV === "development") {
+  if (import.meta.env.MODE === "development") {
     console.error(`❌ API Error [${status}]:`, {
       message,
       url: originalError?.config?.url,

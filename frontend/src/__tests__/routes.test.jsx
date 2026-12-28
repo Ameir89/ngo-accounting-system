@@ -6,7 +6,7 @@ import { LanguageProvider } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
 import { APP_ROUTES, AuthenticatedRoutes } from '../routes';
 
-jest.mock('../hooks/useAuth', () => ({ useAuth: jest.fn() }));
+vi.mock('../hooks/useAuth', () => ({ useAuth: vi.fn() }));
 
 const grant = (permissions) =>
   useAuth.mockReturnValue({ user: { username: 'clerk' }, hasPermission: (p) => permissions.includes(p) });

@@ -68,7 +68,7 @@ describe('DataTable Component', () => {
   });
   
   test('handles sorting', async () => {
-    const mockOnSort = jest.fn();
+    const mockOnSort = vi.fn();
     
     render(
       <DataTable

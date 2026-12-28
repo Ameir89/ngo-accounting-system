@@ -56,6 +56,8 @@ export const useDimensionOptions = () => {
     { enabled: hasPermission("grant_read") }
   );
   const budget = useApprovedBudgetLines({ enabled: hasPermission("budget_read") });
+  // budget.lines is rebuilt every render; its ids identify it
+  const budgetLinesKey = budget.lines.map((l) => l.id).join(",");
 
   return useMemo(
     () => ({
@@ -64,8 +66,8 @@ export const useDimensionOptions = () => {
       grants: grantsData?.grants || [],
       budgetLines: budget.lines,
     }),
-    // budget.lines is rebuilt every render; its length and ids identify it
-    [projectsData, costCentersData, grantsData, budget.lines.map((l) => l.id).join(",")]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on budgetLinesKey, see above
+    [projectsData, costCentersData, grantsData, budgetLinesKey]
   );
 };
 
@@ -110,7 +112,7 @@ const LineDimensions = ({ value = {}, onChange, options, disabled = false }) => 
     ) {
       onChange("budget_line_id", "");
     }
-  }, [budgetLines, value.budget_line_id]);
+  }, [budgetLines, value.budget_line_id, options?.budgetLines?.length, onChange]);
 
   // An activity belongs to one project: drop it when the project changes.
   useEffect(() => {
@@ -122,7 +124,7 @@ const LineDimensions = ({ value = {}, onChange, options, disabled = false }) => 
     ) {
       onChange("activity_id", "");
     }
-  }, [activities, projectId, value.activity_id]);
+  }, [activities, projectId, value.activity_id, onChange]);
 
   const set = (field) => (next) => {
     onChange(field, next);

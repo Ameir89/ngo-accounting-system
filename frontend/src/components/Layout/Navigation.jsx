@@ -29,7 +29,6 @@ import { useAuth } from "../../hooks/useAuth";
 
 // Memoized Navigation Item to prevent unnecessary re-renders
 const NavigationItem = memo(({ item, sectionColor, onItemClick }) => {
-  const { isRTL } = useLanguage();
   const location = useLocation();
   const ItemIcon = item.icon;
 
@@ -341,8 +340,7 @@ const getColorClasses = (color, isActive = false) => {
 
 // Main Navigation Component
 const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
-  const location = useLocation();
-  const { t, isRTL } = useLanguage();
+  const { t } = useLanguage();
   const { hasPermission } = useAuth();
 
   const [expandedSections, setExpandedSections] = useState({

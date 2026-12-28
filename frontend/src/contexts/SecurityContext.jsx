@@ -10,6 +10,31 @@ import {
 } from "react";
 import { useAuthContext } from "./AuthContext";
 
+// A rough strength label for a password (pure: no component state).
+const calculatePasswordStrength = (password) => {
+  let score = 0;
+
+  // Length
+  if (password.length >= 8) score += 1;
+  if (password.length >= 12) score += 1;
+  if (password.length >= 16) score += 1;
+
+  // Character types
+  if (/[a-z]/.test(password)) score += 1;
+  if (/[A-Z]/.test(password)) score += 1;
+  if (/\d/.test(password)) score += 1;
+  if (/[!@#$%^&*(),.?":{}|<>]/.test(password)) score += 1;
+
+  // Patterns
+  if (!/(.)\1{2,}/.test(password)) score += 1; // No repeated chars
+  if (!/123|abc|qwe|password/i.test(password)) score += 1; // No common patterns
+
+  if (score <= 3) return "weak";
+  if (score <= 6) return "medium";
+  if (score <= 8) return "strong";
+  return "very_strong";
+};
+
 const SecurityContext = createContext();
 
 export const useSecurityContext = () => {
@@ -183,29 +208,6 @@ export const SecurityProvider = ({ children }) => {
     [securitySettings]
   );
 
-  const calculatePasswordStrength = useCallback((password) => {
-    let score = 0;
-
-    // Length
-    if (password.length >= 8) score += 1;
-    if (password.length >= 12) score += 1;
-    if (password.length >= 16) score += 1;
-
-    // Character types
-    if (/[a-z]/.test(password)) score += 1;
-    if (/[A-Z]/.test(password)) score += 1;
-    if (/\d/.test(password)) score += 1;
-    if (/[!@#$%^&*(),.?":{}|<>]/.test(password)) score += 1;
-
-    // Patterns
-    if (!/(.)\1{2,}/.test(password)) score += 1; // No repeated chars
-    if (!/123|abc|qwe|password/i.test(password)) score += 1; // No common patterns
-
-    if (score <= 3) return "weak";
-    if (score <= 6) return "medium";
-    if (score <= 8) return "strong";
-    return "very_strong";
-  }, []);
 
   // Data encryption/decryption
   const encryptSensitiveData = useCallback(
@@ -238,21 +240,16 @@ export const SecurityProvider = ({ children }) => {
   );
 
   // Secure API request wrapper
+  // A 401 that survives the refresh attempt in services/api.js already ended the
+  // session (auth:logout), so errors are passed on unchanged.
   const secureApiRequest = useCallback(async (apiCall) => {
-    try {
-      const response = await apiCall();
+    const response = await apiCall();
 
-      // Update last activity
-      lastActivityRef.current = Date.now();
-      setSessionInfo((prev) => ({ ...prev, lastActivity: Date.now() }));
+    // Update last activity
+    lastActivityRef.current = Date.now();
+    setSessionInfo((prev) => ({ ...prev, lastActivity: Date.now() }));
 
-      return response;
-    } catch (error) {
-      // Handle security-related errors
-      // A 401 that survives the refresh attempt in services/api.js already
-      // ended the session (auth:logout); nothing to clear here.
-      throw error;
-    }
+    return response;
   }, []);
 
   // Audit logging
