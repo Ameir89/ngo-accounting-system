@@ -179,7 +179,7 @@ const Reports = () => {
         </div>
         <input
           type="date"
-          className="form-input pl-10"
+          className="form-input pl-10!"
           value={values[field]}
           onChange={setValue(field)}
         />

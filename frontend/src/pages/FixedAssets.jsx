@@ -243,7 +243,7 @@ const FixedAssets = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search by name, asset number or description..."
                   value={searchTerm}
                   onChange={(e) => {

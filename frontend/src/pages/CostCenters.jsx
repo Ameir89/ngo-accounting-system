@@ -170,7 +170,7 @@ const CostCenters = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search by name, code or description..."
                   value={searchTerm}
                   onChange={(e) => {

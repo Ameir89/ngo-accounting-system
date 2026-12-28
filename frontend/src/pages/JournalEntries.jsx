@@ -307,7 +307,7 @@ const JournalEntries = () => {
                 </div>
                 <input
                   type="text"
-                  className="form-input pl-10"
+                  className="form-input pl-10!"
                   placeholder="Search this page..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
@@ -329,7 +329,7 @@ const JournalEntries = () => {
                   </div>
                   <input
                     type="date"
-                    className="form-input pl-10"
+                    className="form-input pl-10!"
                     value={value}
                     onChange={withPageReset(setter)}
                   />
