@@ -9,7 +9,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 
 // Components
 import FinancialChart from "../components/Charts/FinancialChart";

@@ -384,10 +384,8 @@ sync-roles`.
   python-dotenv. They are pinned to fixed versions now.
 - **Pillow.** One Pillow advisory (CVE-2026-137940) has no fixed release yet. Pillow is only used to
   write QR codes and PDFs from data the server generates.
-- **Frontend.** axios is raised to 1.23 and react-router-dom to 6.30.6.
-- **Remaining react-router advisories** are fixed only in v7: an open redirect when untrusted paths are
-  passed to `<Link>` / `navigate`, plus SSR hydration issues. The app never navigates to a path from the
-  URL and does not use SSR.
+- **Frontend.** axios is raised to 1.23. Phase 10 moved routing to react-router 7.18.8, which fixes the
+  remaining react-router advisories; `npm audit --omit=dev` reports no vulnerabilities.
 - **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
   part of the static build that nginx serves.
 - **CI runs both** (the `audit` job, Phase 9); run them by hand before each release too: `pip-audit -r requirements.txt` and `npm audit --omit=dev`.
@@ -484,6 +482,18 @@ Also: the users' activity filter now includes the whole end day, and the audit's
 
 ### Upgrading to Phase 9
 No migration and no new settings. Developers install `requirements-dev.txt` instead of `requirements.txt`.
+
+## 🧭 Frontend platform (Phase 10)
+
+| Before | Now |
+|---|---|
+| react-router-dom 6, with advisories fixed only in v7 | react-router 7.18.8 (same React 18, same component routes); `npm audit --omit=dev`: no vulnerabilities. The CI gate is raised from `critical` to `high` |
+| Node 18 (out of support since April 2025) in CI and the frontend image | Node 22 LTS; `package.json` declares Node 20 or newer, which react-router 7 needs |
+| CI actions on versions that run on the deprecated Node 20 | `actions/checkout`, `setup-python`, `setup-node` v7 |
+| Route guards and the 15 page routes inline in `App.jsx`, untested | `src/routes.jsx` (`APP_ROUTES`: page, permission) and `components/Auth/RouteGuards.jsx`; tests for the guards (session check, login redirect, mandatory password change, 2FA setup, permissions) and a test that the menu offers exactly the pages each permission opens |
+
+### Upgrading to Phase 10
+No backend change. Rebuild the frontend image (`node:22-alpine`). Developers need Node 20 or newer.
 
 ## 🧪 Tests
 

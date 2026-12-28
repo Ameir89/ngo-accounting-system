@@ -27,7 +27,8 @@ described in the [README](../README.md); this guide links to it instead of repea
 | `backend/gunicorn.conf.py` | Production process settings (bind, workers, Prometheus multiprocess hooks) |
 | `backend/scripts/` | `benchmark_reports.py`, `restore_backup.py`, `restore_drill.py`, `seed_training_data.py` |
 | `backend/tests/` | pytest suite (`conftest.py` holds the shared fixtures) |
-| `frontend/` | React 18 app built with Create React App (`react-scripts`); all HTTP calls are in `frontend/src/services/api.js` |
+| `frontend/` | React 18 app built with Create React App (`react-scripts`), routing with react-router 7, Node 20 or newer (CI and the image use 22); all HTTP calls are in `frontend/src/services/api.js` |
+| `frontend/src/routes.jsx` | The signed-in pages and the permission each needs (`APP_ROUTES`); guards in `src/components/Auth/RouteGuards.jsx` |
 | `docker/` | `Dockerfile.backend`, `Dockerfile.frontend`, `nginx.conf` (production TLS + `/api` proxy) |
 | `docker-compose.yml` / `docker-compose.prod.yml` | Development stack / production stack |
 | `.github/workflows/ci.yml` | CI pipeline |
@@ -483,7 +484,7 @@ echo "REACT_APP_API_URL=http://localhost:5000/api/v1" > .env.local   # optional:
 npm start                                                              # http://localhost:3000
 ```
 
-Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 18), for example
+Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 22), for example
 `npx npm@10 install <package>`: npm 11 writes optional peer dependencies differently, and `npm ci` in
 CI then refuses the lock file as out of sync.
 
@@ -566,7 +567,14 @@ Tests live in `src/__tests__/` (and `src/components/__tests__/`). Mock `useAuth`
 (`jest.mock('../contexts/AuthContext')` or `'../hooks/useAuth'`) to test a screen alone, and wrap it in
 `LanguageProvider`, which returns the English text. `api.test.js` replaces `api.defaults.adapter` to answer
 requests without a server. `package.json` maps `axios` to its CommonJS build because Jest 27 cannot load
-its ES module.
+its ES module, and `setupTests.js` provides `TextEncoder`, which react-router 7 needs and Jest 27's jsdom
+lacks.
+
+**Adding a page.** Add it to `APP_ROUTES` in `src/routes.jsx` with the permission its API needs
+(`permission`, or `anyOf` when one of several is enough), and add the menu item in
+`components/Layout/Navigation.jsx` with the same permission. `routes.test.jsx` fails when the menu and the
+route table disagree: a link without a route, or a link shown to users the route would deny. Import
+routing from `react-router` (v7), not `react-router-dom`.
 
 ### 8.6 Other notable tests
 
@@ -587,11 +595,11 @@ Runs on pushes to `main` and on every pull request, with `permissions: contents:
 |---|---|
 | `backend` (Backend tests) | Python 3.11, `pip install -r requirements-dev.txt`, `flake8 --select=F --exclude=migrations .`, then `python -m pytest --cov --cov-fail-under=70` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
 | `migrations` (Migrations on PostgreSQL) | `postgres:15` service; `pytest tests/test_migrations.py` with `MIGRATION_TEST_DATABASE_URL`; then `pytest tests/test_restore.py -rs` with `RESTORE_TEST_DATABASE_URL` (real backup/restore round trips) |
-| `frontend` (Frontend tests and build) | Node 18, `npm ci`, `npm run test:ci`, then `npm run build` with `CI=true` (warnings fail the build), `REACT_APP_API_URL=/api/v1` and `INLINE_RUNTIME_CHUNK=false`; fails on an inline `<script>` in `index.html` |
-| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins) and `npm audit --omit=dev --audit-level=critical` in `frontend/` |
+| `frontend` (Frontend tests and build) | Node 22, `npm ci`, `npm run test:ci`, then `npm run build` with `CI=true` (warnings fail the build), `REACT_APP_API_URL=/api/v1` and `INLINE_RUNTIME_CHUNK=false`; fails on an inline `<script>` in `index.html` |
+| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins) and `npm audit --omit=dev --audit-level=high` in `frontend/` |
 
-The npm gate is `critical` because the remaining `react-router` 6 advisories are fixed only in v7, a
-breaking upgrade (see the security guide). Raise the level once that upgrade is done.
+The actions are on their current major versions (`checkout`, `setup-python`, `setup-node` v7, running on
+Node 24).
 
 ---
 
