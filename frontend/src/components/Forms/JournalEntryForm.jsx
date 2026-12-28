@@ -670,7 +670,7 @@ const JournalEntryForm = ({ onSubmit, onCancel, loading, editData = null }) => {
                         <button
                           type="button"
                           onClick={() => removeLine(index)}
-                          className="text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300 p-1 rounded"
+                          className="text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300 p-1 rounded-sm"
                           disabled={loading || isSubmitting}
                           aria-label={`Remove line ${index + 1}`}
                         >

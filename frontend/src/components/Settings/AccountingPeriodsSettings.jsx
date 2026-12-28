@@ -142,7 +142,7 @@ const YearEndClose = ({ year, onDone }) => {
 
       {pending.length > 0 && (
         <div className="rounded-md border border-yellow-200 bg-yellow-50 p-3 text-sm text-yellow-800 dark:border-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300 flex">
-          <AlertTriangle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
+          <AlertTriangle className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
           <div>
             <p className="font-medium">{t('Unposted entries in this year must be posted or deleted first:')}</p>
             <p>{pending.map(([status, count]) => `${count} ${status}`).join(', ')}</p>

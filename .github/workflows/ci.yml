@@ -145,4 +145,4 @@ jobs:
 
       - name: Frontend build tools
         working-directory: frontend
-        run: npm audit --audit-level=high    # Vite, ESLint, Tailwind...: nothing high or critical
+        run: npm audit --audit-level=moderate  # Vite, ESLint, Tailwind...: nothing moderate or above

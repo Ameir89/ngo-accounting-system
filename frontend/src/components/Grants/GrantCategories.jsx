@@ -321,7 +321,7 @@ const CategoryForm = ({ grantId, category, currency, onDone }) => {
               >
                 <input
                   type="checkbox"
-                  className="rounded border-gray-300 text-indigo-600"
+                  className="rounded-sm border-gray-300 text-indigo-600"
                   checked={selected.has(account.id)}
                   onChange={() => toggle(account.id)}
                 />

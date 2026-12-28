@@ -138,16 +138,16 @@ const ParallelRunPanel = () => {
             </div>
             <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-6">
               {['matched', 'different', 'missing_in_system', 'missing_in_legacy'].map((key) => (
-                <div key={key} className="rounded border p-2">
+                <div key={key} className="rounded-sm border p-2">
                   <div className="text-gray-500">{text[key]}</div>
                   <div className="text-lg font-semibold">{summary[key]}</div>
                 </div>
               ))}
-              <div className="rounded border p-2">
+              <div className="rounded-sm border p-2">
                 <div className="text-gray-500">{text.legacyNet}</div>
                 <div className="text-lg font-semibold">{summary.legacy_net}</div>
               </div>
-              <div className="rounded border p-2">
+              <div className="rounded-sm border p-2">
                 <div className="text-gray-500">{text.systemNet}</div>
                 <div className="text-lg font-semibold">{summary.system_net}</div>
               </div>

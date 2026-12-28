@@ -48,7 +48,7 @@ export const ProgressBar = ({ value, color, height = "h-2", showLabel = true }) 
   const barColor =
     color || (pct > 100 ? "bg-red-500" : pct >= 90 ? "bg-yellow-500" : "bg-green-500");
   return (
-    <div className="min-w-[6rem]">
+    <div className="min-w-24">
       {showLabel && (
         <div className="text-xs text-gray-700 dark:text-gray-300">
           {value === null || value === undefined ? "-" : `${pct.toFixed(1)}%`}

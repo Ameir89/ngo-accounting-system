@@ -403,7 +403,7 @@ const IndicatorForm = ({ projectId, indicator, items, onDone }) => {
         <label className="flex items-center gap-x-2 text-sm">
           <input
             type="checkbox"
-            className="rounded border-gray-300 text-indigo-600"
+            className="rounded-sm border-gray-300 text-indigo-600"
             checked={values.is_active}
             onChange={(e) => setField("is_active", e.target.checked)}
           />

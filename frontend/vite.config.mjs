@@ -1,9 +1,10 @@
 // frontend/vite.config.mjs - development server, production build and unit tests (Vitest).
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()], // Tailwind CSS 4: configured in src/index.css (@theme, @plugin)
   // REACT_APP_API_URL keeps its name from the Create React App days, so Docker, CI and
   // deployment settings did not change; it is read as import.meta.env.REACT_APP_API_URL.
   envPrefix: ["VITE_", "REACT_APP_"],

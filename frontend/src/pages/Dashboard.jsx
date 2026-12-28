@@ -56,13 +56,13 @@ const DashboardCard = ({
 
   if (loading) {
     return (
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
         <div className="animate-pulse">
           <div className="flex items-center">
             <div className="w-12 h-12 bg-gray-200 dark:bg-gray-700 rounded-lg"></div>
             <div className="ml-4 flex-1">
-              <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded w-3/4 mb-2"></div>
-              <div className="h-6 bg-gray-200 dark:bg-gray-700 rounded w-1/2"></div>
+              <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded-sm w-3/4 mb-2"></div>
+              <div className="h-6 bg-gray-200 dark:bg-gray-700 rounded-sm w-1/2"></div>
             </div>
           </div>
         </div>
@@ -72,7 +72,7 @@ const DashboardCard = ({
 
   if (error) {
     return (
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 border-l-4 border-red-500">
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6 border-l-4 border-red-500">
         <div className="flex items-center">
           <AlertCircle className="h-8 w-8 text-red-500" />
           <div className="ml-4">
@@ -87,9 +87,9 @@ const DashboardCard = ({
   }
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow hover:shadow-md transition-shadow duration-200 p-6">
+    <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm hover:shadow-md transition-shadow duration-200 p-6">
       <div className="flex items-center">
-        <div className={`flex-shrink-0 p-3 rounded-lg ${colorClasses[color]}`}>
+        <div className={`shrink-0 p-3 rounded-lg ${colorClasses[color]}`}>
           <Icon className="h-6 w-6" />
         </div>
         <div className="ml-4 flex-1">
@@ -309,10 +309,10 @@ const Dashboard = () => {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 h-80">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6 h-80">
             <LoadingSpinner size="md" message="Loading charts..." />
           </div>
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6 h-80">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6 h-80">
             <LoadingSpinner size="md" message="Loading data..." />
           </div>
         </div>
@@ -418,7 +418,7 @@ const Dashboard = () => {
             height={350}
           />
         ) : (
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
             <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">
               Revenue Trend (last 12 months)
             </h3>
@@ -431,7 +431,7 @@ const Dashboard = () => {
         )}
 
         {/* Expense breakdown: GET /dashboard/charts/expense-breakdown */}
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-6">
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm p-6">
           <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-1">
             Expenses by Function (year to date)
           </h3>
@@ -478,7 +478,7 @@ const Dashboard = () => {
 
       {/* KPI Details */}
       {kpis.length > 0 && (
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
+        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm">
           <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
             <h3 className="text-lg font-medium text-gray-900 dark:text-white">
               Key Performance Indicators
@@ -502,7 +502,7 @@ const Dashboard = () => {
       )}
 
       {/* Quick Actions */}
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow">
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm">
         <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
           <h3 className="text-lg font-medium text-gray-900 dark:text-white">
             Quick Actions

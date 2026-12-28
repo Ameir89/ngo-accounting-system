@@ -620,7 +620,7 @@ const OrganizationSettings = () => {
               </p>
               {!form.enforce_segregation_of_duties && (
                 <p className="mt-2 text-sm text-yellow-700 dark:text-yellow-400 flex items-start">
-                  <AlertTriangle className="h-4 w-4 mr-1 mt-0.5 flex-shrink-0" />
+                  <AlertTriangle className="h-4 w-4 mr-1 mt-0.5 shrink-0" />
                   {t('Segregation of duties is off: one person can prepare, approve and post the same entry. Auditors and donors usually expect this control to be on.')}
                 </p>
               )}
@@ -858,7 +858,7 @@ const Settings = () => {
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('Manage your account settings and preferences')}</p>
       </div>
 
-      <div className="bg-white dark:bg-gray-800 shadow rounded-lg">
+      <div className="bg-white dark:bg-gray-800 shadow-sm rounded-lg">
         <div className="border-b border-gray-200 dark:border-gray-700">
           <nav className="-mb-px flex space-x-8 px-6 overflow-x-auto">
             {tabs.map((tab) => {

@@ -498,7 +498,7 @@ const JournalEntries = () => {
 // A draft that was rejected carries the reviewer's reason in review_notes.
 const ReviewNotesNotice = ({ notes }) => (
   <div className="mb-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300 flex">
-    <AlertTriangle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
+    <AlertTriangle className="h-4 w-4 mr-2 mt-0.5 shrink-0" />
     <div>
       <p className="font-medium">Returned to draft by the reviewer</p>
       <p className="whitespace-pre-wrap">{notes}</p>

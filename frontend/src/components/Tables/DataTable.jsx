@@ -35,7 +35,7 @@ const TableRow = memo(({
         <td className="px-6 py-4 whitespace-nowrap w-12">
           <input
             type="checkbox"
-            className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded transition-colors"
+            className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded-sm transition-colors"
             checked={isSelected}
             onChange={(e) => onRowSelect(row.id, e.target.checked)}
             aria-label={`Select row ${index + 1}`}
@@ -122,7 +122,7 @@ const ActionDropdown = memo(({ actions, onAction, row }) => {
     <div className="relative" ref={dropdownRef}>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="p-1 rounded-md text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        className="p-1 rounded-md text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
         aria-label="More actions"
       >
         <MoreHorizontal className="h-4 w-4" />
@@ -306,7 +306,7 @@ const DataTable = ({
 
   if (loading) {
     return (
-      <div className={`bg-white dark:bg-gray-800 rounded-lg shadow ${className}`}>
+      <div className={`bg-white dark:bg-gray-800 rounded-lg shadow-sm ${className}`}>
         <div className="p-8 text-center">
           <LoadingSpinner size="md" message={t('loading')} />
         </div>
@@ -315,7 +315,7 @@ const DataTable = ({
   }
 
   return (
-    <div className={`bg-white dark:bg-gray-800 rounded-lg shadow overflow-hidden ${className}`}>
+    <div className={`bg-white dark:bg-gray-800 rounded-lg shadow-sm overflow-hidden ${className}`}>
       {/* Table Header Controls */}
       <div className="p-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-700/50">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -374,7 +374,7 @@ const DataTable = ({
 
             {/* Selection Info */}
             {selectedRows.size > 0 && (
-              <div className="text-sm text-gray-600 dark:text-gray-400 bg-blue-50 dark:bg-blue-900/20 px-3 py-1 rounded">
+              <div className="text-sm text-gray-600 dark:text-gray-400 bg-blue-50 dark:bg-blue-900/20 px-3 py-1 rounded-sm">
                 {selectedRows.size} {t('selected')}
               </div>
             )}
@@ -414,7 +414,7 @@ const DataTable = ({
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider w-12">
                     <input
                       type="checkbox"
-                      className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                      className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded-sm"
                       checked={selectedRows.size === processedData.length && processedData.length > 0}
                       onChange={(e) => handleSelectAll(e.target.checked)}
                       aria-label="Select all rows"

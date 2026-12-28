@@ -1005,7 +1005,7 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
   <div className="card">
     <div className="card-body">
       <div className="flex items-center">
-        <div className="flex-shrink-0">
+        <div className="shrink-0">
           <div className={`${color} rounded-md p-3`}>
             <Icon className="h-6 w-6 text-white" />
           </div>
@@ -1015,7 +1015,7 @@ const SummaryCard = ({ title, value, icon: Icon, color }) => (
             <dt className="text-sm font-medium text-gray-500 dark:text-gray-400 truncate">
               {title}
             </dt>
-            <dd className="text-xl font-semibold text-gray-900 dark:text-white break-words">
+            <dd className="text-xl font-semibold text-gray-900 dark:text-white wrap-break-word">
               {value}
             </dd>
           </dl>

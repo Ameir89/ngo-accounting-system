@@ -59,7 +59,7 @@ class ErrorBoundary extends React.Component {
       return (
         <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
           <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-            <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
+            <div className="bg-white py-8 px-4 shadow-sm sm:rounded-lg sm:px-10">
               <div className="text-center">
                 <AlertTriangle className="mx-auto h-12 w-12 text-red-500" />
                 <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">
@@ -74,7 +74,7 @@ class ErrorBoundary extends React.Component {
                     <summary className="cursor-pointer text-sm text-gray-500">
                       Error Details (Development Only)
                     </summary>
-                    <pre className="mt-2 text-xs text-red-600 whitespace-pre-wrap bg-gray-100 p-2 rounded">
+                    <pre className="mt-2 text-xs text-red-600 whitespace-pre-wrap bg-gray-100 p-2 rounded-sm">
                       {this.state.error.toString()}
                       {/* FIXED: Safe access to componentStack */}
                       {this.state.errorInfo && this.state.errorInfo.componentStack && (
@@ -90,7 +90,7 @@ class ErrorBoundary extends React.Component {
                 <div className="mt-6 flex flex-col space-y-3">
                   <button
                     onClick={this.handleRetry}
-                    className="w-full flex justify-center items-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+                    className="w-full flex justify-center items-center py-2 px-4 border border-transparent rounded-md shadow-xs text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
                   >
                     <RefreshCw className="h-4 w-4 mr-2" />
                     Try Again
@@ -98,7 +98,7 @@ class ErrorBoundary extends React.Component {
                   
                   <button
                     onClick={() => window.location.href = '/'}
-                    className="w-full flex justify-center items-center py-2 px-4 border border-gray-300 rounded-md shadow-sm text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+                    className="w-full flex justify-center items-center py-2 px-4 border border-gray-300 rounded-md shadow-xs text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
                   >
                     <Home className="h-4 w-4 mr-2" />
                     Go Home

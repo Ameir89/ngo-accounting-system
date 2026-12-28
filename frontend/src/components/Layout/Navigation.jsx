@@ -50,11 +50,11 @@ const NavigationItem = memo(({ item, sectionColor, onItemClick }) => {
       onClick={onItemClick}
       className={`
         group flex items-center justify-between px-3 py-2.5 text-sm rounded-lg 
-        transition-all duration-200 hover:scale-[1.02] hover:shadow-sm focus:outline-none
+        transition-all duration-200 hover:scale-[1.02] hover:shadow-xs focus:outline-hidden
         focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800
         ${
           isActive
-            ? `${colorClasses.bg} ${colorClasses.text} shadow-sm border ${colorClasses.border}`
+            ? `${colorClasses.bg} ${colorClasses.text} shadow-xs border ${colorClasses.border}`
             : `hover:bg-gray-50 dark:hover:bg-gray-700/50 text-gray-600 dark:text-gray-400`
         }
       `}
@@ -62,7 +62,7 @@ const NavigationItem = memo(({ item, sectionColor, onItemClick }) => {
     >
       <div className="flex items-center space-x-3 min-w-0 flex-1">
         <ItemIcon
-          className={`h-4 w-4 flex-shrink-0 ${
+          className={`h-4 w-4 shrink-0 ${
             isActive
               ? colorClasses.icon
               : "text-gray-500 dark:text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300"
@@ -144,11 +144,11 @@ const NavigationSection = memo(
             className={`
             w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg 
             transition-all duration-200 group hover:bg-gray-50 dark:hover:bg-gray-700/50
-            focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
+            focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
             dark:focus:ring-offset-gray-800 
             ${
               isParentActive
-                ? `${colorClasses.bg} ${colorClasses.text} shadow-sm border ${colorClasses.border}`
+                ? `${colorClasses.bg} ${colorClasses.text} shadow-xs border ${colorClasses.border}`
                 : "text-gray-700 dark:text-gray-300"
             }
           `}
@@ -265,8 +265,8 @@ const SearchResults = memo(
                 onItemClick();
                 onClearSearch();
               }}
-              className={`block px-2 py-1.5 text-sm rounded hover:bg-gray-100 dark:hover:bg-gray-600 
-              transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-blue-500
+              className={`block px-2 py-1.5 text-sm rounded-sm hover:bg-gray-100 dark:hover:bg-gray-600 
+              transition-colors duration-150 focus:outline-hidden focus:ring-2 focus:ring-blue-500
               ${index === selectedIndex ? "bg-gray-100 dark:bg-gray-600" : ""}
             `}
             >
@@ -609,7 +609,7 @@ const EnhancedNavigation = ({ isMobile = false, onItemClick }) => {
           className="
             w-full flex items-center space-x-3 px-3 py-2.5 text-sm text-gray-600 dark:text-gray-400
             rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors duration-200
-            focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
+            focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 
             dark:focus:ring-offset-gray-800
           "
           aria-label="Help and support"

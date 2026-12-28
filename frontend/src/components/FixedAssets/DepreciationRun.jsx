@@ -252,9 +252,9 @@ const RunResult = ({ result, discarded, canDiscard, discarding, onDiscard }) => 
     >
       <div className="flex items-start gap-2">
         {result.posted ? (
-          <CheckCircle className="h-5 w-5 text-green-600 flex-shrink-0" />
+          <CheckCircle className="h-5 w-5 text-green-600 shrink-0" />
         ) : (
-          <Clock className="h-5 w-5 text-yellow-600 flex-shrink-0" />
+          <Clock className="h-5 w-5 text-yellow-600 shrink-0" />
         )}
         <div className="text-gray-800 dark:text-gray-200">
           <p className="font-medium">

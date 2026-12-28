@@ -491,6 +491,16 @@ Change `package-lock.json` with the npm that CI uses (npm 10, bundled with Node 
 `npx npm@10 install <package>`: npm 11 writes optional peer dependencies differently, and `npm ci` in
 CI then refuses the lock file as out of sync.
 
+**Styles (Tailwind CSS 4, Phase 12).** There is no `tailwind.config.js` or `postcss.config.js`: Tailwind
+runs as a Vite plugin and is configured at the top of `src/index.css` (`@import 'tailwindcss'`, `@plugin`,
+`@custom-variant dark`, and `@theme` for breakpoints, fonts, colors and animations). The `@theme` block pins
+the Tailwind 3 colors for the families the app uses (gray, red, indigo, green, yellow, blue, purple,
+orange, teal, pink, amber); add a family there before using a new one, or it renders with Tailwind 4's more
+saturated default. Write custom CSS inside the `@layer utilities { ... }` block at the end of the file:
+unlayered CSS outranks every Tailwind class in Tailwind 4, so a global rule outside the layer (such as the
+`:focus-visible` outline) would override classes like `focus:outline-hidden`. `@apply` accepts Tailwind
+classes only; to reuse a custom class, declare it with `@utility`.
+
 `REACT_APP_API_URL` is read at build time; the production build defaults to the relative `/api/v1`, which
 nginx proxies. CI builds with `REACT_APP_API_URL=/api/v1`. The name is kept from Create React App (Phase 11
 moved to Vite): `vite.config.mjs` exposes variables starting with `VITE_` or `REACT_APP_`, and the code
@@ -605,7 +615,7 @@ Runs on pushes to `main` and on every pull request, with `permissions: contents:
 | `backend` (Backend tests) | Python 3.11, `pip install -r requirements-dev.txt`, `flake8 --select=F --exclude=migrations .`, then `python -m pytest --cov --cov-fail-under=70` in `backend/` with `DATABASE_URL=sqlite:///:memory:` |
 | `migrations` (Migrations on PostgreSQL) | `postgres:15` service; `pytest tests/test_migrations.py` with `MIGRATION_TEST_DATABASE_URL`; then `pytest tests/test_restore.py -rs` with `RESTORE_TEST_DATABASE_URL` (real backup/restore round trips) |
 | `frontend` (Frontend tests and build) | Node 22, `npm ci`, `npm run lint` (ESLint, no warning allowed), `npm run test:ci` (Vitest), `npm run build` with `REACT_APP_API_URL=/api/v1`, then `npm run check:csp`: fails on an inline script or inline event handler in `build/index.html` (the CSP allows neither) |
-| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins); in `frontend/`, `npm audit --omit=dev` (any advisory in what ships to the browser fails) and `npm audit --audit-level=high` (build tools included) |
+| `audit` (Dependency audit) | `pip-audit -r requirements.txt` (fails on any known vulnerability in the production pins); in `frontend/`, `npm audit --omit=dev` (any advisory in what ships to the browser fails) and `npm audit --audit-level=moderate` (build tools included) |
 
 The actions are on their current major versions (`checkout`, `setup-python`, `setup-node` v7, running on
 Node 24).

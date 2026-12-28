@@ -27,7 +27,7 @@ const TwoFactorSetupRequired = () => {
 
   return (
     <div className="min-h-screen bg-gray-50 px-4 py-12 dark:bg-gray-900">
-      <div className="mx-auto max-w-xl rounded-lg bg-white p-6 shadow dark:bg-gray-800">
+      <div className="mx-auto max-w-xl rounded-lg bg-white p-6 shadow-sm dark:bg-gray-800">
         <div className="flex items-start gap-3">
           <div className="rounded-lg bg-yellow-100 p-2 dark:bg-yellow-900/30">
             <ShieldAlert className="h-6 w-6 text-yellow-700 dark:text-yellow-400" />
