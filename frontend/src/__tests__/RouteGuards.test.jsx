@@ -4,9 +4,9 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { ProtectedRoute, RequirePermission } from '../components/Auth/RouteGuards';
 import { useAuth } from '../hooks/useAuth';
 
-jest.mock('../hooks/useAuth', () => ({ useAuth: jest.fn() }));
-jest.mock('../components/Security/PasswordChangeRequired', () => () => 'password change screen');
-jest.mock('../components/Security/TwoFactorSetupRequired', () => () => '2FA setup screen');
+vi.mock('../hooks/useAuth', () => ({ useAuth: vi.fn() }));
+vi.mock('../components/Security/PasswordChangeRequired', () => ({ default: () => 'password change screen' }));
+vi.mock('../components/Security/TwoFactorSetupRequired', () => ({ default: () => '2FA setup screen' }));
 
 const signedIn = (overrides = {}) => ({
   user: { username: 'clerk' },

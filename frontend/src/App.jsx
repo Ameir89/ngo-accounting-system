@@ -142,7 +142,7 @@ const App = () => {
         </LanguageProvider>
 
         {/* React Query DevTools - Only in development */}
-        {process.env.NODE_ENV === "development" && (
+        {import.meta.env.MODE === "development" && (
           <ReactQueryDevtools initialIsOpen={false} position="bottom-right" />
         )}
       </QueryClientProvider>

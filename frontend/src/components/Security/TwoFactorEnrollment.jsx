@@ -45,6 +45,9 @@ const TwoFactorEnrollment = ({ onComplete, onCancel, autoStart = false, doneLabe
       startedRef.current = true;
       start();
     }
+    // Once, on mount, when autoStart is set (startedRef guards against StrictMode's second run);
+    // start is recreated every render and must not re-trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStart]);
 
   const verify = async (e) => {

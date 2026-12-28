@@ -1,6 +1,6 @@
 // frontend/src/components/UI/Modal.jsx - Optimized Version
 import { X } from 'lucide-react';
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLanguage } from '../../contexts/LanguageContext';
 

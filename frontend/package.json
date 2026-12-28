@@ -16,26 +16,30 @@
     "recharts": "^3.11.3"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/forms": "^0.5.7",
     "@tailwindcss/typography": "^0.5.10",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^14.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "autoprefixer": "^10.4.16",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.1",
+    "jsdom": "^31.3.0",
     "postcss": "^8.4.32",
-    "react-scripts": "^5.0.1",
-    "tailwindcss": "^3.3.6"
+    "tailwindcss": "^3.3.6",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   },
   "scripts": {
-    "start": "react-scripts start",
-    "build": "react-scripts build",
-    "test": "react-scripts test",
-    "test:ci": "react-scripts test --watchAll=false --ci",
-    "eject": "react-scripts eject"
-  },
-  "jest": {
-    "moduleNameMapper": {
-      "^axios$": "axios/dist/node/axios.cjs"
-    }
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest",
+    "test:ci": "vitest run",
+    "lint": "eslint . --max-warnings=0",
+    "check:csp": "node scripts/check-no-inline-script.mjs"
   },
   "browserslist": {
     "production": [
@@ -50,6 +54,6 @@
     ]
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   }
 }

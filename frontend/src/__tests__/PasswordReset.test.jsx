@@ -5,14 +5,14 @@ import { LanguageProvider } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
 import { ForgotPasswordPage, ResetPasswordPage } from '../pages/PasswordReset';
 
-jest.mock('../hooks/useAuth', () => ({ useAuth: jest.fn() }));
-jest.mock('react-hot-toast', () => ({ __esModule: true, default: { success: jest.fn(), error: jest.fn() } }));
+vi.mock('../hooks/useAuth', () => ({ useAuth: vi.fn() }));
+vi.mock('react-hot-toast', () => ({ __esModule: true, default: { success: vi.fn(), error: vi.fn() } }));
 
 const renderAt = (path, auth) => {
   const value = {
     isAuthenticated: false,
-    requestPasswordReset: jest.fn().mockResolvedValue({}),
-    resetPassword: jest.fn().mockResolvedValue({}),
+    requestPasswordReset: vi.fn().mockResolvedValue({}),
+    resetPassword: vi.fn().mockResolvedValue({}),
     ...auth,
   };
   useAuth.mockReturnValue(value);
@@ -45,7 +45,7 @@ describe('<ForgotPasswordPage />', () => {
   });
 
   it('shows an error when the request fails', async () => {
-    renderAt('/forgot-password', { requestPasswordReset: jest.fn().mockRejectedValue(new Error('Too many requests')) });
+    renderAt('/forgot-password', { requestPasswordReset: vi.fn().mockRejectedValue(new Error('Too many requests')) });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'someone@example.org' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests');
@@ -85,7 +85,7 @@ describe('<ResetPasswordPage />', () => {
   it('explains an expired or reused link', async () => {
     window.history.replaceState(null, '', '/reset-password?token=used');
     renderAt('/reset-password', {
-      resetPassword: jest.fn().mockRejectedValue(new Error('Invalid or expired reset token')),
+      resetPassword: vi.fn().mockRejectedValue(new Error('Invalid or expired reset token')),
     });
     fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'N3w!Password' } });
     fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'N3w!Password' } });

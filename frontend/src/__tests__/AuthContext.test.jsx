@@ -3,18 +3,19 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { AuthProvider, useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/auth';
+import { queryClient } from '../services/queryClient';
 
-jest.mock('../services/auth', () => ({
+vi.mock('../services/auth', () => ({
   getRoleName: (user) => user?.role?.name || user?.role || null,
   authService: {
-    restoreSession: jest.fn(),
-    refreshUserData: jest.fn(),
-    login: jest.fn(),
-    logout: jest.fn(),
-    hasPermission: jest.fn(() => false),
+    restoreSession: vi.fn(),
+    refreshUserData: vi.fn(),
+    login: vi.fn(),
+    logout: vi.fn(),
+    hasPermission: vi.fn(() => false),
   },
 }));
-jest.mock('../services/queryClient', () => ({ queryClient: { clear: jest.fn(), invalidateQueries: jest.fn() } }));
+vi.mock('../services/queryClient', () => ({ queryClient: { clear: vi.fn(), invalidateQueries: vi.fn() } }));
 
 const State = () => {
   const auth = useAuth();
@@ -44,7 +45,7 @@ const renderProvider = () =>
 const fire = (name) => act(() => { window.dispatchEvent(new CustomEvent(name)); });
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  vi.clearAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
@@ -103,7 +104,6 @@ describe('<AuthProvider />', () => {
     authService.logout.mockResolvedValue(false); // authService.logout reports failure, never throws
     renderProvider();
     await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('clerk'));
-    const { queryClient } = jest.requireMock('../services/queryClient');
     await act(async () => {
       screen.getByText('logout').click();
     });

@@ -491,15 +491,19 @@ From the README ("Dependency audit"):
 - **Frontend.** axios is raised to 1.23. Phase 10 moved routing from react-router-dom 6 to react-router
   7.18.8, which fixes the remaining react-router advisories (open redirect through `<Link>` / `navigate`,
   SSR hydration). `npm audit --omit=dev` reports no vulnerabilities.
-- **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
-  part of the static build that nginx serves.
+- **Build tooling.** Since Phase 11 (Vite instead of `react-scripts`) the full `npm audit` has no high or
+  critical finding; two moderate ones (`postcss-selector-parser` through Tailwind 3) remain in build
+  tooling, which is not part of the static build that nginx serves.
 
 CI runs both on every push and pull request (the `audit` job in `.github/workflows/ci.yml`):
 
 - `pip-audit -r requirements.txt` fails on any known vulnerability in the production pins, except the
   Pillow advisory above, which is ignored by its ID until a fixed release exists.
-- `npm audit --omit=dev --audit-level=high` fails on a high or critical advisory in the packages that
-  ship in the browser build (raised from `critical` in Phase 10, after the move to react-router 7).
+- `npm audit --omit=dev` fails on any advisory, of any level, in the packages that ship in the browser
+  build (gate `critical` until Phase 10, `high` in Phase 10, any level since Phase 11).
+- `npm audit --audit-level=high` fails on a high or critical advisory in the build tools as well (Phase 11).
+- `npm run check:csp` fails the build when `build/index.html` holds an inline script or event handler,
+  which the Content-Security-Policy would block (Dockerfile and CI).
 - Phase 9 removed the one critical runtime finding: `recharts` 3.5 listed `eslint` (and through it
   `cross-spawn`, `minimatch`, `js-yaml`, `flatted`) as a runtime dependency. 3.11 does not, and
   `react-scripts` is now a development dependency.
