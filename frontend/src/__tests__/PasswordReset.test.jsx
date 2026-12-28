@@ -1,6 +1,6 @@
 // "Forgot password" and the reset page the e-mail links to (Phase 7).
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { LanguageProvider } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
 import { ForgotPasswordPage, ResetPasswordPage } from '../pages/PasswordReset';

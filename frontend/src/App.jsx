@@ -1,15 +1,10 @@
-// frontend/src/App.jsx - Optimized Version
+// frontend/src/App.jsx - providers, the public pages and the signed-in shell.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./services/queryClient";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Toaster } from "react-hot-toast";
-import {
-  Navigate,
-  Route,
-  BrowserRouter as Router,
-  Routes,
-} from "react-router-dom";
+import { Route, BrowserRouter as Router, Routes } from "react-router";
 
 // Context Providers
 import { AuthProvider } from "./contexts/AuthContext";
@@ -20,75 +15,12 @@ import { SecurityProvider } from "./contexts/SecurityContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./components/Layout/Layout";
 import LoadingSpinner from "./components/UI/LoadingSpinner";
-import TwoFactorSetupRequired from "./components/Security/TwoFactorSetupRequired";
-import PasswordChangeRequired from "./components/Security/PasswordChangeRequired";
+import { ProtectedRoute } from "./components/Auth/RouteGuards";
 import LoginPage from "./pages/Login";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordReset";
-
-// Hooks
-import { useAuth } from "./hooks/useAuth";
-
-// Lazy load pages for better performance
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const ChartOfAccounts = lazy(() => import("./pages/ChartOfAccounts"));
-const JournalEntries = lazy(() => import("./pages/JournalEntries"));
-const CostCenters = lazy(() => import("./pages/CostCenters"));
-const Suppliers = lazy(() => import("./pages/Suppliers"));
-const Projects = lazy(() => import("./pages/Projects"));
-const Grants = lazy(() => import("./pages/Grants"));
-const FixedAssets = lazy(() => import("./pages/FixedAssets"));
-const Reports = lazy(() => import("./pages/Reports"));
-const Settings = lazy(() => import("./pages/Settings"));
-const BudgetManagement = lazy(() => import("./pages/BudgetManagement"));
-const AuditTrail = lazy(() => import("./pages/AuditTrail"));
-const UserManagement = lazy(() => import("./pages/UserManagement"));
-const Treasury = lazy(() => import("./pages/Treasury"));
-const Procurement = lazy(() => import("./pages/Procurement"));
+import { AuthenticatedRoutes } from "./routes";
 
 // The app's QueryClient is shared with non-React code (services/queryClient.js)
-
-// Route-level permission guard. The server enforces permissions on every
-// API call; this keeps users from landing on pages they cannot use.
-// anyOf: the page is open with at least one of these permissions.
-const RequirePermission = ({ permission, anyOf, children }) => {
-  const { hasPermission } = useAuth();
-  const denied =
-    (permission && !hasPermission(permission)) ||
-    (anyOf && !anyOf.some((p) => hasPermission(p)));
-  if (denied) {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 text-center">
-        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-          Access denied
-        </h2>
-        <p className="mt-2 text-gray-600 dark:text-gray-400">
-          You do not have permission to view this page.
-        </p>
-      </div>
-    );
-  }
-  return children;
-};
-
-// Protected Route: waits for the session check (GET /auth/me), then shows the
-// app, the mandatory password change or 2FA setup, or sends the visitor to
-// the login page.
-const ProtectedRoute = ({ children }) => {
-  const { user, loading, twoFactorSetupRequired, passwordChangeRequired } = useAuth();
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <LoadingSpinner size="lg" message="Loading your dashboard..." />
-      </div>
-    );
-  }
-
-  if (!user) return <Navigate to="/login" replace />;
-  if (passwordChangeRequired) return <PasswordChangeRequired />;
-  if (twoFactorSetupRequired) return <TwoFactorSetupRequired />;
-  return children;
-};
 
 // Page Loading Fallback
 const PageFallback = () => (
@@ -167,118 +99,7 @@ const App = () => {
                             isDarkMode={isDarkMode}
                           >
                             <Suspense fallback={<PageFallback />}>
-                              <Routes>
-                                <Route path="/" element={
-                                    <RequirePermission permission="dashboard_read">
-                                      <Dashboard />
-                                    </RequirePermission>
-                                  } />
-                                <Route
-                                  path="/accounts"
-                                  element={
-                                    <RequirePermission permission="account_read">
-                                      <ChartOfAccounts />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/journal-entries"
-                                  element={
-                                    <RequirePermission permission="journal_read">
-                                      <JournalEntries />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/cost-centers"
-                                  element={
-                                    <RequirePermission permission="cost_center_read">
-                                      <CostCenters />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/audit-trail"
-                                  element={
-                                    <RequirePermission permission="audit_read">
-                                      <AuditTrail />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/users"
-                                  element={
-                                    <RequirePermission permission="user_read">
-                                      <UserManagement />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/projects"
-                                  element={
-                                    <RequirePermission permission="project_read">
-                                      <Projects />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/budgets"
-                                  element={
-                                    <RequirePermission permission="budget_read">
-                                      <BudgetManagement />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/suppliers"
-                                  element={
-                                    <RequirePermission permission="supplier_read">
-                                      <Suppliers />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/treasury"
-                                  element={
-                                    <RequirePermission anyOf={["bank_account_read", "voucher_read", "advance_read"]}>
-                                      <Treasury />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route
-                                  path="/procurement"
-                                  element={
-                                    <RequirePermission anyOf={["requisition_read", "purchase_order_read"]}>
-                                      <Procurement />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route path="/grants" element={
-                                    <RequirePermission permission="grant_read">
-                                      <Grants />
-                                    </RequirePermission>
-                                  } />
-                                <Route
-                                  path="/fixed-assets"
-                                  element={
-                                    <RequirePermission permission="asset_read">
-                                      <FixedAssets />
-                                    </RequirePermission>
-                                  }
-                                />
-                                <Route path="/reports" element={
-                                    <RequirePermission permission="reports_read">
-                                      <Reports />
-                                    </RequirePermission>
-                                  } />
-                                {/* Open to every user: profile, password and
-                                    2FA tabs; the other tabs check permissions. */}
-                                <Route path="/settings" element={<Settings />} />
-                                <Route
-                                  path="*"
-                                  element={<Navigate to="/" replace />}
-                                />
-                              </Routes>
+                              <AuthenticatedRoutes />
                             </Suspense>
                           </Layout>
                         </ProtectedRoute>

@@ -488,10 +488,9 @@ From the README ("Dependency audit"):
   are pinned to fixed versions now.
 - **Pillow.** One Pillow advisory (CVE-2026-137940) has no fixed release yet. Pillow is only used to write
   QR codes and PDFs from data the server generates.
-- **Frontend.** axios is raised to 1.23 and react-router-dom to 6.30.6.
-- **Remaining react-router advisories** are fixed only in v7: an open redirect when untrusted paths are
-  passed to `<Link>` / `navigate`, plus SSR hydration issues. The app never navigates to a path from the URL
-  and does not use SSR.
+- **Frontend.** axios is raised to 1.23. Phase 10 moved routing from react-router-dom 6 to react-router
+  7.18.8, which fixes the remaining react-router advisories (open redirect through `<Link>` / `navigate`,
+  SSR hydration). `npm audit --omit=dev` reports no vulnerabilities.
 - **Build tooling.** The other `npm audit` entries come from `react-scripts`' build tooling, which is not
   part of the static build that nginx serves.
 
@@ -499,9 +498,8 @@ CI runs both on every push and pull request (the `audit` job in `.github/workflo
 
 - `pip-audit -r requirements.txt` fails on any known vulnerability in the production pins, except the
   Pillow advisory above, which is ignored by its ID until a fixed release exists.
-- `npm audit --omit=dev --audit-level=critical` fails on a critical advisory in the packages that ship in
-  the browser build. The gate is `critical` because of the react-router 6 advisories above; raise it to
-  `high` after the move to react-router 7.
+- `npm audit --omit=dev --audit-level=high` fails on a high or critical advisory in the packages that
+  ship in the browser build (raised from `critical` in Phase 10, after the move to react-router 7).
 - Phase 9 removed the one critical runtime finding: `recharts` 3.5 listed `eslint` (and through it
   `cross-spawn`, `minimatch`, `js-yaml`, `flatted`) as a runtime dependency. 3.11 does not, and
   `react-scripts` is now a development dependency.

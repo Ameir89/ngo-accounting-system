@@ -7,7 +7,7 @@
 //                             so it is not kept in the browser history.
 import { ArrowLeft, Loader, MailCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router';
 import toast from 'react-hot-toast';
 import PasswordRules, { passwordMeetsRules } from '../components/Security/PasswordRules';
 import { useLanguage } from '../contexts/LanguageContext';

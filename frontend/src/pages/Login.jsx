@@ -5,7 +5,7 @@
 import { ArrowLeft, Eye, EyeOff, Loader, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import toast from 'react-hot-toast';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router';
 import { cleanRecoveryCode, cleanTotpCode } from '../components/Security/TwoFactorEnrollment';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useAuth } from '../hooks/useAuth';
